@@ -43,8 +43,25 @@ bandwidth = "11 kHz"
 
 [[profiles.rainier-2m.lockouts]]
 start  = "144.000 MHz"
+stop   = "144.100 MHz"
+reason = "CW and EME; no CW mode yet"
+
+# SSB weak-signal segment: unlisted signals here are watched as USB on a
+# 2.7 kHz grid and recorded on the carrier found from the speech, not as FM.
+[[profiles.rainier-2m.segments]]
+start = "144.100 MHz"
+stop  = "144.275 MHz"
+mode  = "usb"
+name  = "SSB"
+
+[[profiles.rainier-2m.channels]]
+freq = "144.2000 MHz"
+name = "SSB calling"          # usb, from the segment
+
+[[profiles.rainier-2m.lockouts]]
+start  = "144.275 MHz"
 stop   = "144.300 MHz"
-reason = "CW, SSB and weak signal; not useful as NBFM (Phase 7)"
+reason = "Beacons"
 
 # TODO: WWARA 2 m band plan simplex channels (listed explicitly so they get
 # names; until then the 25 kHz grid covers them).

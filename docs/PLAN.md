@@ -545,6 +545,25 @@ a 12.5 kHz channel, with two TDMA timeslots.
   and detection, and wider dynamic range from strong broadcast signals.
 - The 144.00–144.30 segment becomes recordable on 2 m once these modes exist.
 
+*Status (2026-11-30): USB/LSB built.* A slot's `freq` is the suppressed
+carrier; the detector window and the extracted channel are the 2.7 kHz
+passband beside it (200–2900 Hz audio). The demodulator resamples I and Q
+to the audio rate through a low-pass the width of the passband (which also
+takes out the other sideband), shifts the carrier to 0 Hz and keeps the
+real part; a hang AGC (fast attack, 0.5 s hold, 20 dB/s recovery) levels
+it, capped so the noise between words stays near -26 dBFS. Detection reads
+an SSB slot's SNR as its mean over 100 ms, so a syllable reads as one rise,
+with its own hang (`--ssb-hang`, 2 s) and a 0.6 s audio hold over gaps
+between words. Explicit SSB slots open only for power centred inside their
+window. Profiles take `segments` (start, stop, mode, optional spacing and
+bandwidth) whose grid replaces the profile's; an SSB grid slot that opens is
+retuned to the carrier found from the lower (USB) or upper (LSB) edge of the
+speech in the smoothed spectrum, 300 Hz beyond it, to 100 Hz. The 2 m
+profiles record 144.100–144.275 as USB with 144.200 listed; 144.000–144.100
+(CW, EME) and 144.275–144.300 (beacons) stay locked out. The synthetic
+generator makes `usb`/`lsb` signals and scores them phase-blind (a receiver
+cannot know the carrier phase). Not done: CW, HF profiles, real captures.
+
 ---
 
 ## 4. Testing strategy

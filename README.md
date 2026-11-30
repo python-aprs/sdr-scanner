@@ -16,6 +16,17 @@ Every NBFM channel, listed or on the fallback grid, also listens for DMR, System
 
 DMR channels (`mode = "dmr"`) are decoded natively: calls are recorded per timeslot with their talkgroup, radio ids and talker alias, and the raw AMBE+2 voice frames are kept beside each recording (`.amb`). Turning those frames into audio needs an AMBE+2 decoder, which is not in the default build. Install [mbelib-neo](https://github.com/arancormonk/mbelib-neo) (or classic mbelib) and build with `--features mbelib`; set `MBELIB_DIR` to its install prefix if it isn't under `/usr/local`, `/opt/homebrew` or `/usr`. `scanner ambe <file.amb>...` converts kept frames to WAV later. mbelib is GPL and its patent status is unclear, so a binary built with it is yours to use, not to redistribute.
 
+SSB channels (`mode = "usb"` or `"lsb"`) are demodulated as single sideband voice. Their `freq` is the suppressed carrier, the dial frequency hams give, and the channel is 2.7 kHz of audio (200–2900 Hz) above or below it. SSB has no carrier for the detector to see, so an SSB channel opens on speech energy, averaged over 100 ms, and stays open over pauses for `--ssb-hang` seconds (default 2). A `segments` entry gives part of a band its own mode, so unlisted signals there are watched on a grid of that mode instead of as FM:
+
+```toml
+[[profiles.2m.segments]]
+start = "144.100 MHz"
+stop  = "144.275 MHz"
+mode  = "usb"            # bandwidth 2.7 kHz and a 2.7 kHz grid unless set
+```
+
+A USB signal found by that grid is recorded on its carrier, worked out from where its speech starts (about 300 Hz above the carrier), to the nearest 100 Hz. Listed channels inside a segment take its mode unless they set their own. The 2 m example profiles now record 144.100–144.275 as USB, with 144.200 listed.
+
 ## Run
 
 Make an admin account, then start the scanner:

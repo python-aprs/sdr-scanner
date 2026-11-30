@@ -61,7 +61,26 @@ impl Mode {
     pub fn is_tdma(self) -> bool {
         matches!(self, Mode::Dmr)
     }
+
+    /// Single sideband voice: no carrier, power only while someone speaks.
+    pub fn is_ssb(self) -> bool {
+        matches!(self, Mode::Usb | Mode::Lsb)
+    }
+
+    /// The channel bandwidth a slot of this mode gets when its entry (or
+    /// segment) does not give one, or `None` to use the profile's.
+    pub fn default_bandwidth(self) -> Option<f64> {
+        self.is_ssb().then_some(SSB_BANDWIDTH)
+    }
 }
+
+/// Default SSB channel: the audio passband from [`SSB_LOW_HZ`] up, 2.7 kHz
+/// wide (200–2900 Hz), as most transceivers' SSB filters.
+pub const SSB_BANDWIDTH: f64 = 2700.0;
+
+/// Lowest audio frequency an SSB channel passes. The passband sits this far
+/// above the suppressed carrier (USB) or below it (LSB).
+pub const SSB_LOW_HZ: f64 = 200.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -220,6 +239,33 @@ pub struct LockoutEntry {
     pub reason: Option<String>,
 }
 
+/// A sub-band with its own mode, such as the SSB and weak-signal part of
+/// 2 m. Fallback grid slots inside it use its mode, bandwidth and spacing
+/// instead of the profile's, and listed channels inside it default to its
+/// mode and bandwidth.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SegmentEntry {
+    pub start: Hz,
+    pub stop: Hz,
+    pub mode: Mode,
+    /// Grid spacing inside the segment; defaults to the bandwidth, so the
+    /// windows tile it edge to edge.
+    pub spacing: Option<Hz>,
+    /// Channel bandwidth; defaults to the mode's (2.7 kHz for SSB), else
+    /// the profile's.
+    pub bandwidth: Option<Hz>,
+    pub name: Option<String>,
+}
+
+impl SegmentEntry {
+    /// Whether `f` is inside: start inclusive, stop exclusive, so two
+    /// segments can share an edge.
+    pub fn contains(&self, f: f64) -> bool {
+        f >= self.start.0 && f < self.stop.0
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -248,6 +294,8 @@ pub struct RawProfile {
     pub repeaters: Vec<RepeaterEntry>,
     #[serde(default)]
     pub lockouts: Vec<LockoutEntry>,
+    #[serde(default)]
+    pub segments: Vec<SegmentEntry>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -369,6 +417,7 @@ impl ConfigFile {
             base.channels.extend(add.channels);
             base.repeaters.extend(add.repeaters);
             base.lockouts.extend(add.lockouts);
+            base.segments.extend(add.segments);
         }
         Ok(())
     }
@@ -413,6 +462,7 @@ impl ConfigFile {
             merged.channels.extend(r.channels.iter().cloned());
             merged.repeaters.extend(r.repeaters.iter().cloned());
             merged.lockouts.extend(r.lockouts.iter().cloned());
+            merged.segments.extend(r.segments.iter().cloned());
         }
         Profile::from_raw(name, merged)
     }
@@ -435,6 +485,7 @@ pub struct Profile {
     pub channels: Vec<ChannelEntry>,
     pub repeaters: Vec<RepeaterEntry>,
     pub lockouts: Vec<LockoutEntry>,
+    pub segments: Vec<SegmentEntry>,
 }
 
 impl Profile {
@@ -469,6 +520,27 @@ impl Profile {
         }
         if r.simplex_spacing.is_some_and(|s| s.0 <= 0.0) {
             return Err(invalid("simplex_spacing must be positive".into()));
+        }
+        for (i, seg) in r.segments.iter().enumerate() {
+            let at = format!("segment {}–{}", seg.start, seg.stop);
+            if seg.stop.0 <= seg.start.0 {
+                return Err(invalid(format!("{at}: stop must be above start")));
+            }
+            if seg.spacing.is_some_and(|s| s.0 <= 0.0) || seg.bandwidth.is_some_and(|b| b.0 <= 0.0)
+            {
+                return Err(invalid(format!(
+                    "{at}: spacing and bandwidth must be positive"
+                )));
+            }
+            if let Some(o) = r.segments[..i]
+                .iter()
+                .find(|o| o.start.0 < seg.stop.0 && seg.start.0 < o.stop.0)
+            {
+                return Err(invalid(format!(
+                    "{at} overlaps segment {}–{}",
+                    o.start, o.stop
+                )));
+            }
         }
         for rep in &r.repeaters {
             let bad = |msg: String| invalid(format!("repeater {:?}: {msg}", rep.name));
@@ -506,15 +578,43 @@ impl Profile {
             channels: r.channels,
             repeaters: r.repeaters,
             lockouts: r.lockouts,
+            segments: r.segments,
         })
     }
 
+    /// The segment `freq` falls in, if any.
+    pub fn segment_at(&self, freq: f64) -> Option<&SegmentEntry> {
+        self.segments.iter().find(|s| s.contains(freq))
+    }
+
+    /// Mode and bandwidth for a slot at `freq` whose entry sets neither:
+    /// its segment's, else the profile's. A mode with its own default
+    /// bandwidth (SSB) gets that rather than the profile's FM channel.
+    fn defaults_at(&self, freq: f64, mode: Option<Mode>, bandwidth: Option<Hz>) -> (Mode, f64) {
+        let seg = self.segment_at(freq);
+        let mode = mode.or(seg.map(|s| s.mode)).unwrap_or(self.mode);
+        let bw = bandwidth
+            .or(seg.filter(|s| s.mode == mode).and_then(|s| s.bandwidth))
+            .map(|b| b.0)
+            .or(mode.default_bandwidth())
+            .unwrap_or(self.bandwidth.0);
+        (mode, bw)
+    }
+
+    /// Spacing of a segment's grid.
+    fn segment_spacing(&self, seg: &SegmentEntry) -> f64 {
+        seg.spacing
+            .map(|s| s.0)
+            .unwrap_or_else(|| self.defaults_at(seg.start.0, None, None).1)
+    }
+
     fn grid_slot(&self, freq: f64) -> Slot {
+        let (mode, bandwidth) = self.defaults_at(freq, None, None);
         Slot {
             freq,
-            bandwidth: self.bandwidth.0,
+            bandwidth,
             deviation: self.deviation.0,
-            mode: self.mode,
+            mode,
             priority: false,
             record: true,
             name: None,
@@ -553,12 +653,13 @@ impl Profile {
         };
 
         for c in &self.channels {
+            let (mode, bandwidth) = self.defaults_at(c.freq.0, c.mode, c.bandwidth);
             push(
                 Slot {
                     freq: c.freq.0,
-                    bandwidth: c.bandwidth.unwrap_or(self.bandwidth).0,
+                    bandwidth,
                     deviation: c.deviation.unwrap_or(self.deviation).0,
-                    mode: c.mode.unwrap_or(self.mode),
+                    mode,
                     priority: c.priority,
                     record: c.record.unwrap_or(true),
                     name: c.name.clone(),
@@ -570,11 +671,18 @@ impl Profile {
             );
         }
         for r in &self.repeaters {
+            // Repeaters are FM-family: a segment's mode is not theirs.
+            let mode = r.mode.unwrap_or(self.mode);
+            let bandwidth = r
+                .bandwidth
+                .map(|b| b.0)
+                .or(mode.default_bandwidth())
+                .unwrap_or(self.bandwidth.0);
             let base = Slot {
                 freq: r.output.0,
-                bandwidth: r.bandwidth.unwrap_or(self.bandwidth).0,
+                bandwidth,
                 deviation: r.deviation.unwrap_or(self.deviation).0,
-                mode: r.mode.unwrap_or(self.mode),
+                mode,
                 priority: r.priority,
                 record: r.record.unwrap_or(true),
                 name: Some(r.name.clone()),
@@ -626,7 +734,18 @@ impl Profile {
                         .into_iter()
                         .flat_map(|s| raster(s.0, 0.0)),
                 )
+                // A segment replaces the profile's grid with its own.
+                .filter(|&f| self.segment_at(f).is_none())
                 .collect();
+            for seg in &self.segments {
+                let step = self.segment_spacing(seg);
+                let n = ((seg.stop.0 - seg.start.0) / step).ceil() as i64;
+                freqs.extend(
+                    (0..n)
+                        .map(|k| seg.start.0 + k as f64 * step)
+                        .filter(|&f| self.span.contains(f) && seg.contains(f)),
+                );
+            }
             freqs.sort_by(f64::total_cmp);
             freqs.dedup_by(|a, b| same_freq(*a, *b));
             for f in freqs {
@@ -634,11 +753,12 @@ impl Profile {
                 // left out; one just past its edge (10 kHz from a repeater on
                 // 2 m) stays, so an off-raster signal between two explicit
                 // slots is still caught.
+                let g = self.grid_slot(f);
                 let taken = explicit
                     .iter()
-                    .any(|e| (e.freq - f).abs() < e.bandwidth / 2.0);
+                    .any(|e| (e.passband_centre() - g.passband_centre()).abs() < e.bandwidth / 2.0);
                 if !taken {
-                    slots.push(self.grid_slot(f));
+                    slots.push(g);
                 }
             }
             // Two explicit slots with no grid slot between them and a gap
@@ -649,7 +769,10 @@ impl Profile {
             let mut gaps = Vec::new();
             for w in slots.windows(2) {
                 let (a, b) = (&w[0], &w[1]);
-                let (edge_a, edge_b) = (a.freq + a.bandwidth / 2.0, b.freq - b.bandwidth / 2.0);
+                let (edge_a, edge_b) = (
+                    a.passband_centre() + a.bandwidth / 2.0,
+                    b.passband_centre() - b.bandwidth / 2.0,
+                );
                 if a.origin != SlotOrigin::Grid && b.origin != SlotOrigin::Grid && edge_b > edge_a {
                     gaps.push((a.freq + b.freq) / 2.0);
                 }
@@ -733,6 +856,24 @@ fn tone_matches(heard: &Tone, listed: &Tone) -> bool {
 }
 
 impl Slot {
+    /// Centre of the RF passband: the slot frequency, except for SSB,
+    /// where the frequency is the suppressed carrier (the dial frequency,
+    /// as hams give it) and the passband sits above it (USB) or below it
+    /// (LSB), from [`SSB_LOW_HZ`] out.
+    pub fn passband_centre(&self) -> f64 {
+        self.freq + self.passband_offset()
+    }
+
+    /// [`Slot::passband_centre`] relative to the slot frequency.
+    pub fn passband_offset(&self) -> f64 {
+        let half = SSB_LOW_HZ + self.bandwidth / 2.0;
+        match self.mode {
+            Mode::Usb => half,
+            Mode::Lsb => -half,
+            _ => 0.0,
+        }
+    }
+
     /// The channel name for a transmission on this slot that carried
     /// `tone`. On a slot shared by several repeaters, the sites whose tone
     /// matches (usually one; several when linked sites share a tone);
@@ -1245,5 +1386,66 @@ deviation = "5 kHz"
             })
         ));
         assert!(ConfigFile::parse("[profiles.x]\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn segments_set_grid_mode_spacing_and_channel_defaults() {
+        let text = r#"
+[profiles.p]
+span = { start = "144.000 MHz", stop = "144.400 MHz" }
+spacing = "25 kHz"
+bandwidth = "16 kHz"
+deviation = "5 kHz"
+[[profiles.p.segments]]
+start = "144.100 MHz"
+stop = "144.200 MHz"
+mode = "usb"
+spacing = "5 kHz"
+[[profiles.p.channels]]
+freq = "144.150 MHz"
+[[profiles.p.channels]]
+freq = "144.300 MHz"
+mode = "lsb"
+[[profiles.p.channels]]
+freq = "144.390 MHz"
+"#;
+        let p = ConfigFile::parse(text).unwrap().profile("p").unwrap();
+        let cp = p.channel_plan();
+        let plan = &cp;
+        let inside: Vec<&Slot> = cp
+            .slots
+            .iter()
+            .filter(|s| (144.1e6..144.2e6).contains(&s.freq))
+            .collect();
+        // 20 positions every 5 kHz, the listed 144.150 among them.
+        assert_eq!(inside.len(), 20);
+        assert!(
+            inside
+                .iter()
+                .all(|s| s.mode == Mode::Usb && s.bandwidth == 2700.0)
+        );
+        let listed = slot_at(plan, 144.15e6);
+        assert_eq!(
+            (listed.origin, listed.mode),
+            (SlotOrigin::Listed, Mode::Usb)
+        );
+        // No FM grid slot left inside; the one at the stop edge stays FM.
+        assert_eq!(slot_at(plan, 144.2e6).mode, Mode::Nbfm);
+        // An SSB channel outside gets the SSB bandwidth; an FM one the profile's.
+        let lsb = slot_at(plan, 144.3e6);
+        assert_eq!((lsb.mode, lsb.bandwidth), (Mode::Lsb, 2700.0));
+        assert_eq!(lsb.passband_centre(), 144.3e6 - 1550.0);
+        assert_eq!(slot_at(plan, 144.39e6).bandwidth, 16e3);
+        assert_eq!(listed.passband_centre(), 144.15e6 + 1550.0);
+
+        let overlap = text.replace(
+            "[[profiles.p.channels]]\nfreq = \"144.150 MHz\"",
+            "[[profiles.p.segments]]\nstart = \"144.190 MHz\"\nstop = \"144.250 MHz\"\nmode = \"lsb\"",
+        );
+        let err = ConfigFile::parse(&overlap)
+            .unwrap()
+            .profile("p")
+            .unwrap_err();
+        assert!(err.to_string().contains("overlaps"), "{err}");
     }
 }

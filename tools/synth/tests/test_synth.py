@@ -204,3 +204,25 @@ def test_bundled_scenarios_load():
     for p in sorted((Path(__file__).parent.parent / "scenarios").glob("*.yaml")):
         sc = scenario.load(p)
         assert sc.signals, p
+
+
+@pytest.mark.parametrize("kind", ["usb", "lsb"])
+def test_ssb_puts_the_audio_on_one_sideband(kind):
+    sc = make(
+        noise_dbfs=-100,
+        signals=[{"kind": kind, "freq": "146.05 MHz", "start": 0, "duration": 1, "level_dbfs": -20, "audio": "tone"}],
+    )
+    x = collect(sc)
+    spec = np.abs(np.fft.fftshift(np.fft.fft(x * np.hanning(len(x))))) ** 2
+    freqs = (np.arange(len(x)) - len(x) / 2) * sc.sample_rate / len(x)
+
+    def at(f):
+        return spec[np.argmin(np.abs(freqs - (50e3 + f)))]
+
+    want, other = (1000, -1000) if kind == "usb" else (-1000, 1000)
+    assert 10 * np.log10(at(want) / at(other)) > 50
+    # No carrier.
+    assert 10 * np.log10(at(want) / at(0)) > 50
+    assert sc.snr_db(sc.signals[0]) == pytest.approx(
+        10 * np.log10(sc.amplitude(sc.signals[0]) ** 2 / (sc.noise_power * 2700 / sc.sample_rate))
+    )

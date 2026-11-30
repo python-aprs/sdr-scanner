@@ -1175,6 +1175,7 @@
             h('td', { class: 'mono' }, timeFmt.format(when)),
             h('td', { class: 'mono' }, MHZ(r.freq_hz, 4)),
             h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
+              r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
               callLabel(r) ? h('div', { class: 'muted call', title: r.mode === 'ysf' ? 'System Fusion' : r.mode === 'dstar' ? 'D-STAR' : r.color_code !== null && r.color_code !== undefined ? `DMR, colour code ${r.color_code}` : 'DMR' }, callLabel(r)) : null),
             h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
             h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),

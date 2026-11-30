@@ -12,7 +12,7 @@ import numpy as np
 from scipy import signal as sps
 from scipy.io import wavfile
 
-from .analysis import align, snr_vs_reference
+from .analysis import align, align_any_phase, snr_vs_reference, snr_vs_reference_any_phase
 
 # Must match the scanner's defaults (crates/core/src/scanner.rs).
 DEEMPHASIS_TAU = 530e-6
@@ -55,13 +55,17 @@ def _read_wav(path: Path) -> tuple[int, np.ndarray]:
     return rate, np.asarray(x, dtype=np.float64)
 
 
-def reference_audio(path: Path, rate: int, preemphasis: bool) -> np.ndarray:
+def reference_audio(path: Path, rate: int, preemphasis: bool, kind: str = "nbfm") -> np.ndarray:
     """Truth audio passed through the receive-side filters the scanner applies
     (de-emphasis unless the transmitter pre-emphasised, CTCSS high-pass, audio
-    low-pass), so the comparison measures noise and distortion only."""
+    low-pass; nothing for SSB, whose truth is written as sent), so the comparison
+    measures noise and distortion only."""
     r, x = _read_wav(path)
     if r != rate:
         x = sps.resample_poly(x, rate, r)
+    if kind in ("usb", "lsb"):
+        # Written after the transmitter's speech filter: nothing to add.
+        return x
     if not preemphasis:
         b, a = sps.bilinear([1.0], [DEEMPHASIS_TAU, 1.0], fs=rate)
         x = sps.lfilter(b, a, x)
@@ -76,7 +80,7 @@ def score(truth_path: Path, result: dict, min_len: float = 0.3) -> Score:
     used: set[int] = set()
     sc = Score()
     for t in truth["transmissions"]:
-        if t["kind"] != "nbfm":
+        if t["kind"] not in ("nbfm", "usb", "lsb"):
             sc.ignored.append(f"{t['id']} ({t['kind']})")
             continue
         if t["end_s"] - t["start_s"] < min_len:
@@ -104,7 +108,7 @@ def score(truth_path: Path, result: dict, min_len: float = 0.3) -> Score:
         audio_file = t.get("audio_file")
         if audio_file and Path(x["wav"]).exists():
             rate, test = _read_wav(Path(x["wav"]))
-            ref = reference_audio(base / audio_file, rate, t.get("preemphasis", False))
+            ref = reference_audio(base / audio_file, rate, t.get("preemphasis", False), t["kind"])
             # Expected lag of the truth audio within the recording.
             lag0 = round((t["start_s"] - x["start_s"]) * rate)
             if lag0 >= 0:
@@ -121,8 +125,12 @@ def score(truth_path: Path, result: dict, min_len: float = 0.3) -> Score:
                 up = 8
                 r8 = sps.resample_poly(ref_seg[guard : n - guard], up, 1)
                 t8 = sps.resample_poly(test_seg[guard : n - guard], up, 1)
-                _, r, s = align(r8, t8, up * rate // 50)
-                m.audio_snr_db = float(snr_vs_reference(r, s))
+                if t["kind"] in ("usb", "lsb"):
+                    _, r, s = align_any_phase(r8, t8, up * rate // 50)
+                    m.audio_snr_db = float(snr_vs_reference_any_phase(r, s))
+                else:
+                    _, r, s = align(r8, t8, up * rate // 50)
+                    m.audio_snr_db = float(snr_vs_reference(r, s))
     for i, x in enumerate(txs):
         if i not in used:
             sc.false_positives.append(x)
