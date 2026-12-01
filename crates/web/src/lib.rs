@@ -13,6 +13,7 @@
 //! | `GET /api/v1/recordings/{id}/audio` | anonymous if `public.audio` (default off), else admin: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
 //! | `GET /api/v1/packets` | same as the recordings list: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `limit`) |
 //! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
+//! | `GET /api/v1/ft8` | same as the recordings list: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | same as status |
 //! | `GET /api/v1/storage` | admin: disk usage, budget, free space and what retention deleted |
 //! | `GET /api/v1/egress` | admin: bytes sent per role this month and earlier ones (see [`egress`]) |
@@ -105,6 +106,8 @@ pub struct ActiveChannel {
     pub freq_hz: f64,
     pub snr_db: f32,
     pub secs: f64,
+    /// `nbfm`, `dmr`, `usb`, ... (see `scanner_core::config::Mode`).
+    pub mode: String,
 }
 
 /// Snapshot of the running scanner, published by the DSP thread.
@@ -421,6 +424,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
         .route("/api/v1/packets", get(list_packets))
         .route("/api/v1/packets/timeline", get(packets_timeline))
+        .route("/api/v1/ft8", get(list_ft8))
         .route(
             "/api/v1/recordings/{id}",
             get(get_recording)
@@ -865,6 +869,38 @@ async fn packets_timeline(
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
     let spans = blocking(move || s.index()?.packet_timeline(&q).map_err(db_err)).await?;
     Ok(Json(timeline_json(spans, limit, t.merge)))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Ft8Params {
+    before_id: Option<i64>,
+    limit: Option<usize>,
+    call: Option<String>,
+}
+
+async fn list_ft8(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlQuery(p): UrlQuery<Ft8Params>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    s.caller(&headers).await?.require(s.public.recordings)?;
+    let limit = p.limit.unwrap_or(100);
+    let call = p
+        .call
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+    let rows = blocking(move || {
+        s.index()?
+            .ft8(p.before_id, call.as_deref(), limit)
+            .map_err(db_err)
+    })
+    .await?;
+    let next = (rows.len() == limit.clamp(1, 1000))
+        .then(|| rows.last().map(|r| r.id))
+        .flatten();
+    Ok(Json(
+        serde_json::json!({ "items": rows, "next_before_id": next }),
+    ))
 }
 
 async fn get_recording(
@@ -1622,6 +1658,7 @@ mod tests {
             ("/api/v1/live", 0),
             ("/api/v1/recordings", 1),
             ("/api/v1/packets", 1),
+            ("/api/v1/ft8", 1),
             ("/api/v1/recordings/{id}", 2),
             ("/api/v1/recordings/{id}/audio", 3),
             ("/api/v1/audio", 3),

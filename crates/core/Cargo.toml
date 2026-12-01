@@ -19,7 +19,7 @@ default = []
 # MBELIB_DIR to the install prefix if it is not /usr/local, /opt/homebrew or
 # /usr. Without the feature, DMR calls are still decoded and recorded, with
 # their voice frames kept as `.amb`.
-mbelib = ["dep:cc"]
+mbelib = []
 
 [dependencies]
 num-complex.workspace = true
@@ -30,7 +30,7 @@ thiserror.workspace = true
 rayon.workspace = true
 
 [build-dependencies]
-cc = { version = "1", optional = true }
+cc = "1"
 
 [[bench]]
 name = "pipeline"

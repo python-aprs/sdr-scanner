@@ -111,6 +111,27 @@ pub static SCHEMA: Schema = Schema {
                  CREATE INDEX dstar_calls_my ON dstar_calls(my);",
             ),
         },
+        Migration {
+            description: "FT8 messages",
+            up: Up::Sql(
+                "CREATE TABLE ft8 (
+                    id        INTEGER PRIMARY KEY,
+                    time_ns   INTEGER NOT NULL,
+                    freq_hz   REAL    NOT NULL,
+                    channel   TEXT,
+                    offset_hz REAL    NOT NULL,
+                    dt        REAL    NOT NULL,
+                    snr_db    REAL    NOT NULL,
+                    message   TEXT    NOT NULL,
+                    call_to   TEXT,
+                    call_de   TEXT,
+                    grid      TEXT,
+                    report    TEXT
+                 );
+                 CREATE INDEX ft8_time ON ft8(time_ns);
+                 CREATE INDEX ft8_de ON ft8(call_de, time_ns);",
+            ),
+        },
     ],
 };
 
@@ -553,6 +574,49 @@ impl PacketRow {
     }
 }
 
+/// A decoded FT8 message.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Ft8Row {
+    pub id: i64,
+    /// Start of the 15 s slot it was sent in.
+    pub time_ns: i64,
+    /// Dial frequency.
+    pub freq_hz: f64,
+    pub channel: Option<String>,
+    /// Audio frequency above the dial (Hz), as WSJT-X's "Freq".
+    pub offset_hz: f64,
+    /// Time offset from 0.5 s into the slot (s).
+    pub dt: f64,
+    /// SNR in 2500 Hz (dB).
+    pub snr_db: f64,
+    pub message: String,
+    pub call_to: Option<String>,
+    pub call_de: Option<String>,
+    pub grid: Option<String>,
+    pub report: Option<String>,
+}
+
+impl Ft8Row {
+    /// The row for a message the scanner decoded (`id` 0 until it is stored).
+    pub fn from_spot(s: &scanner_core::scanner::Ft8Spot) -> Self {
+        let m = &s.decode.message;
+        Ft8Row {
+            id: 0,
+            time_ns: scanner_core::clock::unix_ns(s.time),
+            freq_hz: s.slot.freq,
+            channel: s.slot.name.clone(),
+            offset_hz: s.decode.offset_hz.round() as f64,
+            dt: (s.decode.dt as f64 * 10.0).round() / 10.0,
+            snr_db: s.decode.snr_db as f64,
+            message: m.text.clone(),
+            call_to: m.to.clone(),
+            call_de: m.de.clone(),
+            grid: m.grid.clone(),
+            report: m.report.clone(),
+        }
+    }
+}
+
 pub struct NewRow<'a> {
     pub freq_hz: f64,
     pub channel: Option<&'a str>,
@@ -699,6 +763,61 @@ impl Index {
                 freq_hz: r.get(1)?,
                 start_ns: r.get(2)?,
                 secs: 0.0,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(Into::into)
+    }
+
+    pub fn insert_ft8(&self, r: &Ft8Row) -> Result<i64, IndexError> {
+        self.db.execute(
+            "INSERT INTO ft8 (time_ns, freq_hz, channel, offset_hz, dt, snr_db, message,
+                              call_to, call_de, grid, report)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                r.time_ns,
+                r.freq_hz,
+                r.channel,
+                r.offset_hz,
+                r.dt,
+                r.snr_db,
+                r.message,
+                r.call_to,
+                r.call_de,
+                r.grid,
+                r.report
+            ],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// FT8 messages newest first, optionally only those with a smaller id,
+    /// and only those from or to `call` (exact, case-insensitive).
+    pub fn ft8(
+        &self,
+        before_id: Option<i64>,
+        call: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Ft8Row>, IndexError> {
+        let mut st = self.db.prepare(
+            "SELECT * FROM ft8 WHERE (?1 IS NULL OR id < ?1)
+               AND (?2 IS NULL OR call_de = ?2 COLLATE NOCASE OR call_to = ?2 COLLATE NOCASE)
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        st.query_map(params![before_id, call, limit.clamp(1, 1000) as i64], |r| {
+            Ok(Ft8Row {
+                id: r.get("id")?,
+                time_ns: r.get("time_ns")?,
+                freq_hz: r.get("freq_hz")?,
+                channel: r.get("channel")?,
+                offset_hz: r.get("offset_hz")?,
+                dt: r.get("dt")?,
+                snr_db: r.get("snr_db")?,
+                message: r.get("message")?,
+                call_to: r.get("call_to")?,
+                call_de: r.get("call_de")?,
+                grid: r.get("grid")?,
+                report: r.get("report")?,
             })
         })?
         .collect::<rusqlite::Result<_>>()
@@ -1110,6 +1229,36 @@ mod tests {
         drop(ix);
         let ix = Index::open(&p).unwrap();
         assert_eq!(ix.get(id).unwrap().unwrap().status, "interrupted");
+    }
+
+    #[test]
+    fn ft8_messages_newest_first_and_by_call() {
+        let ix = Index::in_memory().unwrap();
+        let row = |msg: &str, to: &str, de: &str| Ft8Row {
+            id: 0,
+            time_ns: 1_000,
+            freq_hz: 144_174_000.0,
+            channel: Some("FT8".into()),
+            offset_hz: 1200.0,
+            dt: 0.1,
+            snr_db: -14.0,
+            message: msg.into(),
+            call_to: Some(to.into()),
+            call_de: Some(de.into()),
+            grid: None,
+            report: None,
+        };
+        ix.insert_ft8(&row("CQ K7ABC CN85", "CQ", "K7ABC")).unwrap();
+        ix.insert_ft8(&row("K7ABC W7XYZ -12", "K7ABC", "W7XYZ"))
+            .unwrap();
+        ix.insert_ft8(&row("CQ N7QQQ CN87", "CQ", "N7QQQ")).unwrap();
+        let all = ix.ft8(None, None, 10).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].message, "CQ N7QQQ CN87");
+        let k7 = ix.ft8(None, Some("k7abc"), 10).unwrap();
+        assert_eq!(k7.len(), 2);
+        let older = ix.ft8(Some(all[0].id), None, 1).unwrap();
+        assert_eq!(older[0].message, "K7ABC W7XYZ -12");
     }
 
     /// The schema every migration adds up to. A change here should come

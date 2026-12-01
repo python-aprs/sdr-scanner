@@ -23,6 +23,20 @@ CREATE TABLE dtmf (
     transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
     digits          TEXT    NOT NULL
 );
+CREATE TABLE ft8 (
+    id        INTEGER PRIMARY KEY,
+    time_ns   INTEGER NOT NULL,
+    freq_hz   REAL    NOT NULL,
+    channel   TEXT,
+    offset_hz REAL    NOT NULL,
+    dt        REAL    NOT NULL,
+    snr_db    REAL    NOT NULL,
+    message   TEXT    NOT NULL,
+    call_to   TEXT,
+    call_de   TEXT,
+    grid      TEXT,
+    report    TEXT
+);
 CREATE TABLE packets (
     id      INTEGER PRIMARY KEY,
     time_ns INTEGER NOT NULL,
@@ -71,6 +85,8 @@ CREATE TABLE ysf_calls (
 CREATE INDEX dmr_calls_dst ON dmr_calls(dst_id);
 CREATE INDEX dmr_calls_src ON dmr_calls(src_id);
 CREATE INDEX dstar_calls_my ON dstar_calls(my);
+CREATE INDEX ft8_de ON ft8(call_de, time_ns);
+CREATE INDEX ft8_time ON ft8(time_ns);
 CREATE INDEX packets_time ON packets(time_ns);
 CREATE INDEX transmissions_freq ON transmissions(freq_hz, start_ns);
 CREATE INDEX transmissions_start ON transmissions(start_ns);

@@ -250,10 +250,18 @@ sites (`Origin` must match `Host`). A reverse proxy must therefore pass the
 original `Host` header and forward WebSocket upgrades.
 
 **Live listening.** The Live page's speaker controls play what is on the
-air: **Follow** plays one transmission at a time, priority channels first,
-like a hardware scanner. **All** mixes everything that is open. The
-headphone button on a row listens to just that channel (pick several to mix
-them). The audio is Opus at about 12 kb/s in 40 ms frames, sent over
+air. The headphone button on an "On the air now" row cycles that channel
+through pin (always heard), mute (never heard) and back to default.
+**Selected** plays only pinned channels, **Best** plays one transmission
+at a time, the strongest one that isn't muted (pins don't matter there),
+and **All** mixes everything that isn't muted. The speaker button
+beside the volume mutes everything until it is clicked again. Pins, mutes and the mode
+belong to the browser tab (session storage), so each tab and each visitor
+has its own. A row stays 5 s after its signal drops so its buttons can
+still be clicked, and a pinned or muted channel stays listed until it is
+set back to default. A row's frequency links to that channel's
+recordings, and its name to the channel on the Channels page
+(`#/channels?freq=146.5200` scrolls to and marks it). The audio is Opus at about 12 kb/s in 40 ms frames, sent over
 `/api/v1/audio` (format in `crates/web/src/audio.rs`) and decoded by the
 browser's WebCodecs. Squelched channels send nothing. The scanner encodes
 only while someone is listening, and it uses a tap that doesn't wait for

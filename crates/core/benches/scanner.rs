@@ -5,6 +5,7 @@
 //!
 //!     cargo bench -p scanner-core --bench scanner
 //!     SERIAL=1 cargo bench -p scanner-core --bench scanner   # one thread
+//!     FT8=1 cargo bench -p scanner-core --bench scanner      # plus an FT8 slot
 //!
 //! Prints the wall-clock share of one core each scene needs at 10 MS/s (best of
 //! five runs) and a fingerprint of every [`Output`] the scanner produced. A
@@ -129,9 +130,10 @@ fn afsk_tones(seed: usize) -> Vec<bool> {
         .collect()
 }
 
-/// The 2 m plan: 161 grid slots on 25 kHz, with 144.400 a listed AFSK slot.
+/// The 2 m plan: 161 grid slots on 25 kHz, with 144.400 a listed AFSK slot
+/// (and with `FT8` set, an FT8 slot on 144.174).
 fn plan() -> Vec<Slot> {
-    (0..=160)
+    let mut plan: Vec<Slot> = (0..=160)
         .map(|k| {
             let freq = 144e6 + k as f64 * 25e3;
             let afsk = k == 16;
@@ -152,7 +154,23 @@ fn plan() -> Vec<Slot> {
                 sites: Vec::new(),
             }
         })
-        .collect()
+        .collect();
+    if std::env::var_os("FT8").is_some() {
+        plan.push(Slot {
+            freq: 144.174e6,
+            bandwidth: scanner_core::config::FT8_BANDWIDTH,
+            deviation: 0.0,
+            mode: Mode::Ft8,
+            priority: false,
+            record: true,
+            name: None,
+            origin: SlotOrigin::Listed,
+            pair: None,
+            sites: Vec::new(),
+        });
+        plan.sort_by(|a, b| a.freq.total_cmp(&b.freq));
+    }
+    plan
 }
 
 /// FNV-1a over everything the scanner output, audio by its exact bits.
