@@ -289,31 +289,48 @@ dl.kv dt { color: var(--muted); }
 dl.kv dd { margin: 0; }
 
 /* ---- player ---- */
+/* One grid at every width so the controls keep their places: the live band
+   across the top, then the recording. Wide: info, prev, audio, next, play
+   next, close on one row. Phone: info with play next and close, then prev,
+   audio, next. .player-controls only groups them in the markup. */
 .player {
+  --player-pad-x: 20px;
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-  padding: 10px 20px; background: var(--panel); border-top: 1px solid var(--line);
+  display: grid; align-items: center; gap: 8px 12px;
+  grid-template-columns: minmax(160px, max-content) auto minmax(0, 1fr) auto auto auto auto;
+  grid-template-areas:
+    "live live live live live live live"
+    "info prev audio next pn unmute close";
+  padding: 10px var(--player-pad-x); background: var(--panel); border-top: 1px solid var(--line);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.2);
 }
-.player-info { display: grid; min-width: 160px; }
+.player-controls { display: contents; }
+.player-info { grid-area: info; display: grid; min-width: 0; }
+.player-info > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#player-prev { grid-area: prev; }
+.player audio { grid-area: audio; width: 100%; min-width: 0; height: 36px; }
+#player-next { grid-area: next; }
+.player .check { grid-area: pn; white-space: nowrap; }
+#player-unmute { grid-area: unmute; }
+#player-close { grid-area: close; }
 .player-freq { font-weight: 650; font-size: 15px; }
 .player-meta { color: var(--muted); font-size: 12.5px; }
-.player-controls { display: flex; align-items: center; gap: 8px; flex: 1; flex-wrap: wrap; }
-.player audio { flex: 1; min-width: 220px; height: 36px; }
-.player { --player-pad-x: 20px; }
 /* Live calls: a tinted band across the top of the bar, set apart from the
    recording below it by colour and a rule. */
 .player-live {
-  flex-basis: calc(100% + 2 * var(--player-pad-x)); margin: -10px calc(-1 * var(--player-pad-x)) 0;
+  grid-area: live; margin: -10px calc(-1 * var(--player-pad-x)) 0;
   padding: 6px var(--player-pad-x) 4px; min-width: 0;
   background: color-mix(in srgb, var(--good) 9%, var(--panel));
   border-bottom: 1px solid color-mix(in srgb, var(--good) 35%, var(--line));
 }
+.player.no-rec { row-gap: 0; }
 .player.no-rec .player-live { margin-bottom: -10px; border-bottom: 0; }
-.player-live[hidden], .player-note[hidden], #player-unmute[hidden], .player.no-rec .player-info, .player.no-rec .player-controls, .player.no-rec .player-note { display: none; }
-.player-live-head { display: flex; align-items: center; gap: 8px; }
+.player-live[hidden], .player-note[hidden], #player-unmute[hidden], .player.no-rec .player-info, .player.no-rec .player-controls > *, .player.no-rec .player-note { display: none; }
+.player-live-head { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .player-live-head .spacer { flex: 1; }
 .player-live .live-tag { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--good); }
+.live-mute { white-space: nowrap; }
+.live-mute.off { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .live-calls li { padding: 6px 0; border-bottom-color: color-mix(in srgb, var(--good) 20%, var(--line)); }
 .live-calls .snr i { background: var(--good); }
 @media (min-width: 721px) {
@@ -324,9 +341,15 @@ dl.kv dd { margin: 0; }
   .live-calls .t { grid-column: 3; grid-row: 1; }
   .live-calls .snr { grid-column: 4; grid-row: 1; }
 }
-/* While live audio plays the recording is paused and set aside. */
-.player.ducked .player-info, .player.ducked .player-controls { opacity: 0.4; filter: grayscale(1); pointer-events: none; }
-.player-note { flex-basis: 100%; margin-top: -6px; color: var(--muted); font-size: 12px; text-align: center; }
+/* While live audio plays the recording is paused and set aside, with a
+   note laid over its controls. */
+.player.ducked .player-info, .player.ducked .player-controls > :not(#player-close) { opacity: 0.35; filter: grayscale(1); pointer-events: none; }
+.player-note {
+  grid-row: 2; grid-column: prev-start / next-end; justify-self: center; z-index: 1;
+  padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 80%, transparent); backdrop-filter: blur(2px);
+  color: var(--text); font-size: 12.5px; white-space: nowrap; pointer-events: none;
+}
 body.has-live main { padding-bottom: 200px; }
 
 @media (max-width: 720px) {
@@ -336,7 +359,18 @@ body.has-live main { padding-bottom: 200px; }
   main { padding: 16px; }
   .scope { --spec-h: 180px; }
   #waterfall { height: 200px; }
-  .player { padding: 10px 16px; gap: 8px; --player-pad-x: 16px; }
+  .player {
+    --player-pad-x: 16px;
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas:
+      "live live live live live"
+      "info info pn unmute close"
+      "prev audio audio audio next";
+  }
+  .player-note { grid-row: 3; }
+  .player-info .player-meta { white-space: normal; }
+  body.has-player main { padding-bottom: 150px; }
+  body.has-live main { padding-bottom: 300px; }
   th, td { padding: 7px 9px; }
 }
 

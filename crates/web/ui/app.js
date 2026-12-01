@@ -592,7 +592,20 @@
   const liveBar = {
     tick: null,
     rows: new Map(),   // stream id -> elements
-    row(st) {
+    /** What the bar lists: the streams playing, or while live audio is
+     * muted, what would be playing by this tab's mode, pins and mutes
+     * (from the status, since the server sends no audio then). */
+    calls() {
+      if (!listen.muted) {
+        return [...listen.streams.values()].sort((a, b) => a.started - b.started)
+          .map((st) => ({ freq: st.freq, started: st.started, row: onAir.find(st.freq) }));
+      }
+      let rows = onAir.list().filter((r) => r.active && listen.pref(r.key) !== 'mute');
+      if (listen.mode === 'selected') rows = rows.filter((r) => listen.pref(r.key) === 'pin');
+      else if (listen.mode === 'best') rows = rows.sort((a, b) => (b.snr || 0) - (a.snr || 0)).slice(0, 1);
+      return rows.map((r) => ({ freq: r.freq, started: null, row: r }));
+    },
+    row() {
       const e = {};
       e.hp = h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.cycle(e.key) }, '\u{1F3A7}');
       e.dot = h('i', { class: 'air-dot on', 'aria-hidden': 'true' });
@@ -608,19 +621,20 @@
       return e;
     },
     update(e, st, now) {
-      const r = onAir.find(st.freq);
+      const r = st.row;
       const c = channelAt(st.freq);
       // Pin and mute the channel slot, as the Live page's rows do.
       e.key = r ? r.key : c && c.kind !== 'grid' ? c.freq_hz : st.freq;
       const pref = listen.pref(e.key);
-      e.hp.className = `icon-btn hp ${pref} live`;
+      e.hp.className = `icon-btn hp ${pref}${listen.muted ? '' : ' live'}`;
       e.hp.textContent = pref === 'mute' ? '\u{1F507}' : '\u{1F3A7}';
       e.hp.title = hpTitle[pref];
       e.hp.setAttribute('aria-label', `Listen to ${MHZ(e.key, 4)}: ${pref === 'default' ? 'default' : pref === 'pin' ? 'pinned' : 'muted'}`);
       e.freq.textContent = MHZ(st.freq, 4);
       e.name.textContent = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
       const snr = r && r.active && r.snr !== null ? r.snr : null;
-      e.t.textContent = [snr !== null && snr > 0 ? fmtDb(snr) : null, fmtSecs((now - st.started) / 1000)].filter(Boolean).join(' · ');
+      const secs = st.started !== null ? (now - st.started) / 1000 : r && r.secs;
+      e.t.textContent = [snr !== null && snr > 0 ? fmtDb(snr) : null, secs != null ? fmtSecs(secs) : null].filter(Boolean).join(' · ');
       const m = (r && r.mode) || (c && c.mode);
       e.mode.textContent = m ? (modeLabel[m] || m.toUpperCase()) : '';
       e.mode.hidden = !m;
@@ -629,30 +643,37 @@
     },
     render() {
       const bar = $('#player'), box = $('#player-live'), list = $('#player-calls');
-      const ids = [...listen.streams.keys()].sort((a, b) => listen.streams.get(a).started - listen.streams.get(b).started);
-      const live = ids.length > 0;
+      const calls = this.calls();
+      const live = calls.length > 0;
       bar.hidden = !(player.open || live);
       bar.classList.toggle('no-rec', !player.open);
       bar.classList.toggle('ducked', duck.held);
-      $('#player-note').hidden = !duck.held;
+      const note = $('#player-note');
+      note.hidden = !duck.held;
+      note.textContent = duck.timer ? 'Resuming playback' : 'Playback disabled while streaming';
       document.body.classList.toggle('has-player', !bar.hidden);
       document.body.classList.toggle('has-live', live && player.open);
-      // Unmute lives with the recording once the live row is gone.
+      // With nothing on the air, unmute sits with the recording instead.
       const unmute = $('#player-unmute');
-      unmute.hidden = !(listen.muted && player.open);
-      if (!unmute.hidden) unmute.replaceChildren(speakerButton());
+      unmute.hidden = !(listen.muted && player.open && !live);
+      if (!unmute.hidden) unmute.replaceChildren(this.muteButton());
       if (live && !this.tick) this.tick = setInterval(() => this.render(), 1000);
       if (!live && this.tick) { clearInterval(this.tick); this.tick = null; }
       box.hidden = !live;
       if (!live) { this.rows.clear(); list.replaceChildren(); return; }
       const now = Date.now();
-      const keep = new Set(ids);
-      for (const id of [...this.rows.keys()]) if (!keep.has(id)) { this.rows.get(id).li.remove(); this.rows.delete(id); }
+      // Rows are keyed by channel so they survive muting and unmuting.
+      const keyed = new Map();
+      for (const c of calls) {
+        const ch = channelAt(c.freq);
+        keyed.set(c.row ? c.row.key : ch && ch.kind !== 'grid' ? ch.freq_hz : c.freq, c);
+      }
+      for (const k of [...this.rows.keys()]) if (!keyed.has(k)) { this.rows.get(k).li.remove(); this.rows.delete(k); }
       let prev = null;
-      for (const id of ids) {
-        let e = this.rows.get(id);
-        if (!e) { e = this.row(listen.streams.get(id)); this.rows.set(id, e); }
-        this.update(e, listen.streams.get(id), now);
+      for (const [k, c] of keyed) {
+        let e = this.rows.get(k);
+        if (!e) { e = this.row(); this.rows.set(k, e); }
+        this.update(e, c, now);
         if (prev ? prev.li.nextSibling !== e.li : list.firstChild !== e.li) {
           if (prev) prev.li.after(e.li); else list.prepend(e.li);
         }
@@ -662,11 +683,18 @@
         h('span', { class: 'live-tag', title: 'Live audio playing' }, 'Live'),
         h('span', { class: 'spacer' }),
         listen.audible() || listen.muted ? null : h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio'),
-        speakerButton());
+        this.muteButton());
+    },
+    muteButton() {
+      return h('button', {
+        type: 'button', class: `mini live-mute${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
+        title: listen.muted ? 'Live audio is muted in this tab' : 'Silence live audio in this tab; the recording resumes',
+        onclick: () => listen.toggleMute(),
+      }, listen.muted ? '\u{1F507} Unmute live' : '\u{1F50A} Mute live');
     },
   };
   listen.listeners.add(() => liveBar.render());
-  live.listeners.add((kind) => { if (kind === 'status' && listen.streams.size) liveBar.render(); });
+  live.listeners.add((kind) => { if (kind === 'status' && (listen.streams.size || listen.muted || liveBar.rows.size)) liveBar.render(); });
   $('#player-prev').onclick = () => player.step(-1);
   $('#player-next').onclick = () => player.step(1);
   $('#player-close').onclick = () => player.close();
