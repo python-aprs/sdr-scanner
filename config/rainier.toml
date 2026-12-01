@@ -58,6 +58,26 @@ name  = "SSB"
 freq = "144.2000 MHz"
 name = "SSB calling"          # usb, from the segment
 
+[[profiles.rainier-2m.channels]]
+freq = "144.2200 MHz"
+name = "SSB 144.220"
+mode = "usb"
+
+[[profiles.rainier-2m.channels]]
+freq = "144.2250 MHz"
+name = "SSB 144.225"
+mode = "usb"
+
+[[profiles.rainier-2m.channels]]
+freq = "144.2400 MHz"
+name = "SSB 144.240"
+mode = "usb"
+
+[[profiles.rainier-2m.channels]]
+freq = "144.2500 MHz"
+name = "SSB 144.250"
+mode = "usb"
+
 [[profiles.rainier-2m.lockouts]]
 start  = "144.275 MHz"
 stop   = "144.300 MHz"
