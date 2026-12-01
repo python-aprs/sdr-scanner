@@ -1228,9 +1228,11 @@
         // A run of calls merged at this zoom: when it began and ended.
         const end = new Date(sp[2] + sp[3] * 1000);
         const sameDay = dayLabel(end) === dayLabel(when);
+        // To the second when it's all within a few minutes.
+        const fmt = sp[3] < 300 ? timeFmt : hmFmt;
         out.push(
           h('span', {}, `${fmtCount(n)} ${o.noun[1]}`),
-          h('span', { class: 'muted' }, `${dayLabel(when)} ${hmFmt.format(when)}–${sameDay ? '' : dayLabel(end) + ' '}${hmFmt.format(end)}`),
+          h('span', { class: 'muted' }, `${dayLabel(when)} ${fmt.format(when)}–${sameDay ? '' : dayLabel(end) + ' '}${fmt.format(end)}`),
           h('span', { class: 'muted' }, 'click to zoom in'));
       } else {
         out.push(h('span', { class: 'muted' }, `${dayLabel(when)} ${timeFmt.format(when)}`));
@@ -1239,7 +1241,11 @@
       }
       return out;
     }
-    function showDetail(sp) { fill(detail, sp ? detailOf(sp) : idle()); }
+    function showDetail(sp) {
+      fill(detail, sp ? detailOf(sp) : idle());
+      // The whole line, for when the ellipsis cuts it off.
+      detail.title = detail.textContent;
+    }
     /** Narrow the page to a time range (ms). */
     function zoomTo(a, b) {
       const p = new URLSearchParams(params);
