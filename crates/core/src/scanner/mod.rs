@@ -259,7 +259,8 @@ impl Scanner {
         t0: SystemTime,
         plan: &[Slot],
     ) -> Self {
-        let detector = Detector::new(cfg.detector.clone(), params, center_freq, plan);
+        let mut detector = Detector::new(cfg.detector.clone(), params, center_freq, plan);
+        detector.set_parallel(cfg.parallel);
         let history_len = detector.preroll_blocks() as usize + 1;
         Scanner {
             bank: FilterBank::new(params, cfg.min_channel_rate),
