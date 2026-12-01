@@ -195,8 +195,6 @@ td.actions a + button { margin-left: 10px; }
 .star-btn:hover { color: var(--warn); }
 .star-btn.on, .star.on { color: var(--warn); }
 td.star-cell { padding-left: 2px; padding-right: 2px; text-align: center; }
-.active-list li.with-action .snr { grid-column: 1 / 3; }
-.active-list .lock-btn { grid-column: 3; grid-row: 2; justify-self: end; }
 .check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .form { display: grid; gap: 12px; max-width: 380px; }
 .form label { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); }
@@ -217,7 +215,8 @@ th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color
 td.grow { white-space: normal; min-width: 140px; }
 tbody tr:hover { background: var(--panel-2); }
 tr.day td { background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 12px; }
-tr.playing td { background: var(--active); }
+tr.playing td, tr.selected td { background: var(--active); }
+tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.is-active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.clickable { cursor: pointer; }
 .num { text-align: right; }
@@ -235,6 +234,31 @@ tr.clickable { cursor: pointer; }
 .active-list .f { font-family: var(--mono); font-size: 15px; font-weight: 600; }
 .active-list .n { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .active-list .t { font-family: var(--mono); color: var(--muted); }
+.active-list li { grid-template-columns: 1fr auto; }
+.active-list .info { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.active-list .info .n { min-width: 0; flex: 0 1 auto; }
+.active-list .info .badge { margin-right: 0; flex: none; }
+.active-list .info .spacer { flex: 1; }
+.active-list .freq-link { color: inherit; }
+.active-list .freq-link:hover { color: var(--accent); }
+.active-list a.n { color: var(--muted); }
+.active-list a.n:hover { color: var(--accent); }
+.active-list .snr { grid-row: 3; }
+.active-list li.hanging .f, .active-list li.hanging .n, .active-list li.hanging .snr { opacity: 0.55; }
+.active-list li.hanging .snr i { background: var(--muted); }
+.active-list li.idle .f, .active-list li.idle .n { opacity: 0.55; }
+.listen { flex: 1 1 100%; }
+.listen .spacer { flex: 1; }
+.speaker { padding: 2px 6px; font-size: 14px; border-color: transparent; background: transparent; }
+.speaker:hover { border-color: var(--line); }
+.speaker.off { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+/* Receiving now (solid, pulsing), signal ended and aging out (hollow), or
+   a pinned or muted channel that hasn't been heard (faint). */
+.air-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 8px; vertical-align: middle; position: relative; top: -1px; }
+.air-dot.on { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); animation: pulse 1.6s ease-in-out infinite; }
+.air-dot.hang { border: 1.5px solid var(--muted); }
+.air-dot.idle { border: 1.5px dashed color-mix(in srgb, var(--muted) 60%, transparent); }
+@media (prefers-reduced-motion: reduce) { .air-dot.on { animation: none; } }
 .snr { grid-column: 1 / -1; height: 4px; background: var(--panel-2); border-radius: 2px; overflow: hidden; }
 .snr i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.4s; }
 .empty { padding: 22px 16px; color: var(--muted); text-align: center; }
@@ -287,7 +311,6 @@ dl.kv dd { margin: 0; }
 
 /* ---- listening ---- */
 .listen { gap: 8px; font-size: 12.5px; }
-.listen .k { font-size: 14px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; padding: 3px 10px; font-size: 12.5px; background: transparent; }
 .seg button + button { border-left: 1px solid var(--line); }
@@ -295,8 +318,9 @@ dl.kv dd { margin: 0; }
 .vol { width: 80px; accent-color: var(--accent); }
 .now-playing { color: var(--accent); font-size: 12px; }
 .hp { padding: 1px 5px; font-size: 13px; margin-right: 6px; opacity: 0.55; border-color: transparent; background: transparent; }
-.hp:hover, .hp.on { opacity: 1; border-color: var(--line); }
-.hp.on { background: var(--active); border-color: var(--active-edge); }
+.hp:hover { opacity: 1; border-color: var(--line); }
+.hp.pin { opacity: 1; background: var(--active); border-color: var(--active-edge); }
+.hp.mute { opacity: 1; border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .hp.live { box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
 
 /* Storage use on the admin page. */

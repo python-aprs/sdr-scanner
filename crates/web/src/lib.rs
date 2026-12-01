@@ -105,6 +105,8 @@ pub struct ActiveChannel {
     pub freq_hz: f64,
     pub snr_db: f32,
     pub secs: f64,
+    /// `nbfm`, `dmr`, `usb`, ... (see `scanner_core::config::Mode`).
+    pub mode: String,
 }
 
 /// Snapshot of the running scanner, published by the DSP thread.
