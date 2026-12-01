@@ -136,6 +136,8 @@ body.has-player main { padding-bottom: 110px; }
 .scope canvas { display: block; width: 100%; }
 #spectrum { height: var(--spec-h); cursor: crosshair; }
 #waterfall { height: 260px; image-rendering: auto; border-top: 1px solid var(--line); cursor: crosshair; }
+.wf-wrap { position: relative; }
+.scope canvas.wf-times { position: absolute; left: 0; right: 0; bottom: 0; top: 1px; width: 100%; height: calc(100% - 1px); pointer-events: none; }
 .scope-tip {
   position: absolute; pointer-events: none; z-index: 2;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px;
