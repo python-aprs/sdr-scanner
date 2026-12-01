@@ -4,6 +4,7 @@
 //! packet channel.
 //!
 //!     cargo bench -p scanner-core --bench scanner
+//!     SERIAL=1 cargo bench -p scanner-core --bench scanner   # one thread
 //!
 //! Prints the wall-clock share of one core each scene needs at 10 MS/s (best of
 //! five runs) and a fingerprint of every [`Output`] the scanner produced. A
@@ -183,13 +184,12 @@ fn run(name: &str, txs: &[Tx]) {
     let mut best = f64::MAX;
     let mut result: Option<(u64, ScannerStats, usize)> = None;
     for _ in 0..RUNS {
-        let mut s = Scanner::new(
-            ScannerConfig::default(),
-            FS,
-            CENTER,
-            SystemTime::UNIX_EPOCH,
-            &plan,
-        );
+        let cfg = ScannerConfig {
+            // SERIAL=1: everything on one thread, for comparison.
+            parallel: std::env::var_os("SERIAL").is_none(),
+            ..ScannerConfig::default()
+        };
+        let mut s = Scanner::new(cfg, FS, CENTER, SystemTime::UNIX_EPOCH, &plan);
         let mut out = Vec::new();
         let mut all = Vec::new();
         let t = Instant::now();
@@ -208,7 +208,7 @@ fn run(name: &str, txs: &[Tx]) {
     }
     let (fp, st, n) = result.unwrap();
     println!(
-        "{name:<26} {:>6.1} % of a core at 10 MS/s  ({} recorded, {} packets, up to {} channels, {} outputs, fingerprint {fp:016x})",
+        "{name:<26} {:>6.1} % of a core (wall) at 10 MS/s  ({} recorded, {} packets, up to {} channels, {} outputs, fingerprint {fp:016x})",
         best / SECS * 100.0,
         st.recorded,
         st.packets,
