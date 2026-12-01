@@ -799,7 +799,7 @@
       e.freq = canRecordings()
         ? h('a', { class: 'freq-link', href: `#/recordings?freq=${MHZ(r.key, 4)}`, title: 'Recordings on this channel' })
         : h('span', {});
-      e.name = h('span', { class: 'n' });
+      e.name = h('a', { class: 'n', href: `#/channels?freq=${MHZ(r.key, 4)}` });
       e.t = h('span', { class: 't' });
       e.mode = h('span', { class: 'badge mode' });
       e.info = h('div', { class: 'info' }, e.name, h('span', { class: 'spacer' }),
@@ -826,7 +826,7 @@
       e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
       e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
       e.name.textContent = c && c.name ? c.name : (c ? kindLabel[c.kind] : '');
-      e.name.title = e.name.textContent;
+      e.name.title = e.name.textContent ? `${e.name.textContent}: show in Channels` : '';
       e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
         : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';
       const m = r.mode || (c && c.mode);
@@ -1491,10 +1491,13 @@
   }
 
   // ----- Channels -----
-  function viewChannels(root) {
+  function viewChannels(root, params) {
     root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Channels'), h('span', { class: 'muted', id: 'ch-count' })));
     const filters = [['named', 'Named'], ['repeaters', 'Repeaters'], ['all', 'All'], ['grid', 'Grid'], ['priority', 'Priority'], ['locked', 'Locked out']];
     let filter = 'named';
+    // #/channels?freq=146.5200 (from a Live row): show and mark that channel.
+    const linked = channelAt(parseFloat(params.get('freq')) * 1e6);
+    let selectedHz = linked ? linked.freq_hz : null;
     const search = h('input', { type: 'search', placeholder: 'Search name, tone or MHz', 'aria-label': 'Search channels' });
     const chips = h('div', { class: 'chips' }, filters.map(([k, t]) =>
       h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === filter), onclick: () => { filter = k; chips.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(filters[i][0] === k))); render(); } }, t)));
@@ -1529,7 +1532,7 @@
       $('#ch-count').textContent = `${fmtCount(rows.length)} of ${fmtCount(state.channels.length)} watched`;
       tbody.replaceChildren(...(rows.length ? rows.map((c) => h('tr', {
         id: `ch-${Math.round(c.freq_hz)}`,
-        class: `${canRecordings() ? 'clickable' : ''}${active.has(c.freq_hz) ? ' is-active' : ''}`,
+        class: `${canRecordings() ? 'clickable' : ''}${active.has(c.freq_hz) ? ' is-active' : ''}${c.freq_hz === selectedHz ? ' selected' : ''}`,
         title: canRecordings() ? 'Show recordings' : null,
         onclick: canRecordings() ? () => { location.hash = `#/recordings?freq=${MHZ(c.freq_hz, 4)}`; } : null,
       },
@@ -1574,6 +1577,14 @@
     const listener = (kind) => { if (kind === 'status') render(); };
     live.listeners.add(listener);
     render();
+    if (selectedHz !== null) {
+      // A channel the current filter hides: show them all.
+      if (!document.getElementById(`ch-${Math.round(selectedHz)}`)) {
+        filter = 'all'; chips.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(filters[i][0] === 'all'))); render();
+      }
+      const r = document.getElementById(`ch-${Math.round(selectedHz)}`);
+      if (r) r.scrollIntoView({ block: 'center' });
+    }
     return () => live.listeners.delete(listener);
   }
 

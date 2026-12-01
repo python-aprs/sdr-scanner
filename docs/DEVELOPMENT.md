@@ -250,7 +250,8 @@ belong to the browser tab (session storage), so each tab and each visitor
 has its own. A row stays 5 s after its signal drops so its buttons can
 still be clicked, and a pinned or muted channel stays listed until it is
 set back to default. A row's frequency links to that channel's
-recordings. The audio is Opus at about 12 kb/s in 40 ms frames, sent over
+recordings, and its name to the channel on the Channels page
+(`#/channels?freq=146.5200` scrolls to and marks it). The audio is Opus at about 12 kb/s in 40 ms frames, sent over
 `/api/v1/audio` (format in `crates/web/src/audio.rs`) and decoded by the
 browser's WebCodecs. Squelched channels send nothing. The scanner encodes
 only while someone is listening, and it uses a tap that doesn't wait for
