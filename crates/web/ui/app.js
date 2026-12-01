@@ -574,6 +574,8 @@
   const waterfallTimes = [];
   // A waterfall click opens recordings this long either side of the row's time.
   const REC_AROUND_MS = 10 * 60e3;
+  // Crosshair lines' dash pattern, CSS px.
+  const CROSS_DASH = [5, 4];
   const waterfallLabels = h('canvas', { class: 'wf-times', 'aria-hidden': 'true' });
   const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallLabels);
 
@@ -658,6 +660,17 @@
       const hx = hover ? hover.x * dpr : null;
       const hy = hover && hover.target === spec && hover.y * dpr < axisY ? hover.y * dpr : null;
       ctx.font = `${11 * dpr}px ${css('--mono')}`;
+      // The signal's peak at the hovered frequency: the highest bin across
+      // its channel, or the bins within 5 kHz off-channel.
+      let peak = -Infinity;
+      if (hy !== null) {
+        const hz = frame.start + (hx / w) * (frame.stop - frame.start);
+        const ch = channelAt(hz);
+        const lo2 = ch ? ch.freq_hz - ch.bandwidth_hz / 2 : hz - 5e3, hi2 = ch ? ch.freq_hz + ch.bandwidth_hz / 2 : hz + 5e3;
+        const nb = frame.db.length, binOf = (f) => Math.floor(((f - frame.start) / (frame.stop - frame.start)) * nb);
+        for (let i = Math.max(0, binOf(lo2)); i <= Math.min(nb - 1, binOf(hi2)); i++) peak = Math.max(peak, frame.db[i]);
+      }
+      const peakY = peak > -Infinity ? Math.min(axisY, yOf(peak)) : null;
       let fTag = null;
       if (hx !== null) {
         const text = MHZ(frame.start + (hx / w) * (frame.stop - frame.start), 4);
@@ -671,7 +684,7 @@
       for (let db = Math.ceil(lo / 10) * 10; db <= hi; db += 10) {
         const y = Math.round(yOf(db)) + 0.5;
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-        if (hy === null || Math.abs(y - 8 * dpr - hy) > 16 * dpr) ctx.fillText(`${db}`, 4 * dpr, y - 3 * dpr);
+        if ((hy === null || Math.abs(y - 8 * dpr - hy) > 16 * dpr) && (peakY === null || Math.abs(y - 8 * dpr - peakY) > 16 * dpr)) ctx.fillText(`${db}`, 4 * dpr, y - 3 * dpr);
       }
       const spanHz = frame.stop - frame.start;
       const steps = [10e3, 25e3, 50e3, 100e3, 250e3, 500e3, 1e6, 2e6];
@@ -721,27 +734,22 @@
       // Crosshair.
       if (fTag) {
         const accent = css('--accent');
-        ctx.strokeStyle = accent; ctx.lineWidth = 1 * dpr;
+        ctx.strokeStyle = accent; ctx.lineWidth = 1 * dpr; ctx.setLineDash(CROSS_DASH.map((d) => d * dpr));
         const x = Math.round(hx) + 0.5;
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, axisY); ctx.stroke();
+        ctx.setLineDash([]);
         axisTag(ctx, fTag.text, fTag.cx, H - 8 * dpr, 'center', dpr);
         if (hy !== null) {
-          // The pointer's level, and (dashed) the signal's peak at the hovered
-          // frequency: the highest bin across its channel, or the bins
-          // within 5 kHz off-channel.
+          // The pointer's level, and (dotted) the signal's peak.
           const y = Math.round(hy) + 0.5;
+          ctx.setLineDash(CROSS_DASH.map((d) => d * dpr));
           ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+          ctx.setLineDash([]);
           const db = lo + ((H - 18 * dpr - hy) / (H - 18 * dpr)) * (hi - lo);
-          const hz = frame.start + (hx / w) * (frame.stop - frame.start);
-          const ch = channelAt(hz);
-          const lo2 = ch ? ch.freq_hz - ch.bandwidth_hz / 2 : hz - 5e3, hi2 = ch ? ch.freq_hz + ch.bandwidth_hz / 2 : hz + 5e3;
-          const nb = frame.db.length, binOf = (f) => Math.floor(((f - frame.start) / (frame.stop - frame.start)) * nb);
-          let peak = -Infinity;
-          for (let i = Math.max(0, binOf(lo2)); i <= Math.min(nb - 1, binOf(hi2)); i++) peak = Math.max(peak, frame.db[i]);
           const tagY = Math.max(hy, 9 * dpr);
-          if (peak > -Infinity) {
-            const py = Math.min(axisY, yOf(peak));
-            ctx.setLineDash([4 * dpr, 3 * dpr]);
+          if (peakY !== null) {
+            const py = peakY;
+            ctx.setLineDash([1 * dpr, 3 * dpr]);
             ctx.beginPath(); ctx.moveTo(0, Math.round(py) + 0.5); ctx.lineTo(w, Math.round(py) + 0.5); ctx.stroke();
             ctx.setLineDash([]);
             // Kept clear of the pointer's tag.
@@ -762,7 +770,7 @@
       const x0 = align === 'center' ? x - tw / 2 - pad : x;
       ctx.fillStyle = css('--panel');
       ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1 * dpr;
-      if (dashed) ctx.setLineDash([3 * dpr, 2 * dpr]);
+      if (dashed) ctx.setLineDash([1 * dpr, 2 * dpr]);
       ctx.beginPath(); ctx.roundRect(x0, y - bh / 2, tw + 2 * pad, bh, 3 * dpr); ctx.fill(); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = css('--accent'); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
@@ -770,11 +778,15 @@
       ctx.textBaseline = 'alphabetic';
     }
 
-    /** When the waterfall row at `y` (CSS px from its top) arrived, or undefined. */
-    function rowTime(y) {
-      const H = fall.getBoundingClientRect().height;
-      return waterfallTimes[Math.floor((y / H) * WF_ROWS)];
+    /** The waterfall row at `y` (CSS px from its top): when it arrived and
+     * the y of its middle. Below the oldest row, that row. Undefined t when
+     * there are no rows. */
+    function rowAt(y) {
+      const H = fall.getBoundingClientRect().height, n = waterfallTimes.length;
+      const row = Math.min(Math.max(0, Math.floor((y / H) * WF_ROWS)), n - 1);
+      return row < 0 ? { t: undefined } : { t: waterfallTimes[row], y: Math.min(y, ((row + 0.5) / WF_ROWS) * H) };
     }
+    function rowTime(y) { return rowAt(y).t; }
 
     function pushWaterfall() {
       const n = frame.db.length;
@@ -811,15 +823,16 @@
       // waterfall a horizontal one with the row's time on the time axis.
       let hTag = null;
       if (hover) {
-        ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1 * dpr;
+        ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1 * dpr; ctx.setLineDash(CROSS_DASH.map((d) => d * dpr));
         const x = Math.round(hover.x * dpr) + 0.5;
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
-        const t = hover.target === fall ? rowTime(hover.y) : undefined;
-        if (t !== undefined) {
-          const y = Math.round(hover.y * dpr) + 0.5;
+        const r = hover.target === fall ? rowAt(hover.y) : { t: undefined };
+        if (r.t !== undefined) {
+          const y = Math.round(r.y * dpr) + 0.5;
           ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-          hTag = { t, labelY: Math.min(Math.max(hover.y * dpr, half + dpr), H - half - dpr) };
+          hTag = { t: r.t, labelY: Math.min(Math.max(r.y * dpr, half + dpr), H - half - dpr) };
         }
+        ctx.setLineDash([]);
       }
       const placed = [];
       if (hTag) placed.push(hTag);
