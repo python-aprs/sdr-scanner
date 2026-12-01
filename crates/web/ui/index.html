@@ -45,18 +45,20 @@
     <button type="button" class="icon-btn" id="player-close" title="Close player" aria-label="Close player">&#x2715;</button>
   </div>
   <div class="player-controls">
-    <input type="range" id="player-seek" min="0" max="0" step="0.01" value="0" aria-label="Seek">
+    <div class="player-seekrow">
+      <input type="range" id="player-seek" min="0" max="0" step="0.01" value="0" aria-label="Seek">
+      <span class="player-time mono" id="player-time">0:00 / 0:00</span>
+    </div>
     <div class="player-transport">
       <button type="button" class="icon-btn" id="player-prev" aria-label="Previous (older)">&#x23EE;&#xFE0E;</button>
       <button type="button" class="icon-btn" id="player-toggle" aria-label="Play">&#x25B6;&#xFE0E;</button>
       <button type="button" class="icon-btn" id="player-next" aria-label="Next (newer)">&#x23ED;&#xFE0E;</button>
-      <span class="player-track mono" id="player-track" title=""></span>
-      <span class="player-time mono" id="player-time">0:00 / 0:00</span>
       <span class="spacer"></span>
       <label class="player-vol" title="Recording volume">
-        <span aria-hidden="true">&#x1F50A;&#xFE0E;</span>
+        <span class="vol-icon" id="player-vol-icon" aria-hidden="true"></span>
         <input type="range" id="player-vol" min="0" max="1" step="0.05" value="1" aria-label="Recording volume">
       </label>
+      <span class="player-track mono" id="player-track" title=""></span>
       <label class="switch" title="Autoplay: when a call ends, play the next (newer) one">
         <input type="checkbox" role="switch" id="player-auto">
         <span class="track" aria-hidden="true"><span class="knob"></span></span>

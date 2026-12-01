@@ -612,6 +612,7 @@
     pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
     prev: 'M6 5h2.5v14H6zM19 5.5v13L9.5 12z',
     next: 'M15.5 5H18v14h-2.5zM5 5.5v13l9.5-6.5z',
+    volume: 'M4 9h4l5-4.5v15L8 15H4zM15.5 8.5a5 5 0 0 1 0 7l-1.2-1.2a3.3 3.3 0 0 0 0-4.6zM17.8 6.2a8.2 8.2 0 0 1 0 11.6l-1.2-1.2a6.5 6.5 0 0 0 0-9.2z',
   };
   function icon(name) {
     const NS = 'http://www.w3.org/2000/svg';
@@ -627,6 +628,7 @@
   }
   $('#player-prev').replaceChildren(icon('prev'));
   $('#player-next').replaceChildren(icon('next'));
+  $('#player-vol-icon').replaceChildren(icon('volume'));
 
   /** m:ss for the player's clock. */
   function clock(secs) {

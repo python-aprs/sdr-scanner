@@ -318,8 +318,9 @@ dl.kv dd { margin: 0; }
 .player-transport .icon-btn:focus:not(:focus-visible) { border-color: transparent; }
 #player-toggle { width: 36px; height: 36px; border-radius: 50%; font-size: 15px; background: var(--accent); color: var(--accent-ink); }
 #player-toggle:hover { filter: brightness(1.08); }
-.player-track { font-size: 12px; color: var(--text); margin-left: 6px; white-space: nowrap; }
-.player-time { font-size: 12px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+.player-track { font-size: 12px; color: var(--text); margin: 0 6px; white-space: nowrap; }
+.player-seekrow { display: flex; align-items: center; gap: 12px; }
+.player-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
 /* Range inputs drawn as thin tracks filled to --pct in the accent colour.
    The seek bar is the thick one; click or drag anywhere on it to seek. */
 .player input[type="range"] { margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; --h: 4px; --thumb: 12px; }
@@ -328,19 +329,20 @@ dl.kv dd { margin: 0; }
 .player input[type="range"]::-moz-range-progress { height: var(--h); border-radius: 999px; background: var(--accent); }
 .player input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: var(--thumb); height: var(--thumb); margin-top: calc((var(--h) - var(--thumb)) / 2); border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); }
 .player input[type="range"]::-moz-range-thumb { width: var(--thumb); height: var(--thumb); border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); }
-#player-seek { width: 100%; height: 20px; --h: 8px; --thumb: 16px; }
-.player-vol { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
-#player-vol { width: 80px; height: 16px; }
+#player-seek { flex: 1; min-width: 0; height: 20px; --h: 8px; --thumb: 16px; }
+.player-vol { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.player-vol .vol-icon { display: inline-grid; }
+#player-vol { width: 140px; height: 18px; --h: 6px; --thumb: 14px; }
 /* Autoplay switch: the knob shows pause on the left when off and play on
    the right when on. */
 .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: var(--muted); white-space: nowrap; user-select: none; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .switch .track { position: relative; width: 36px; height: 16px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); transition: background 0.15s; }
 .switch .knob { position: absolute; top: 50%; left: -2px; width: 20px; height: 20px; border-radius: 50%; transform: translateY(-50%); background: var(--muted); color: var(--panel); display: grid; place-items: center; font-size: 9px; transition: left 0.15s, background 0.15s; }
-.switch .knob::before { content: '\23F8\FE0E'; }
+.switch .knob::before { content: ''; width: 9px; height: 10px; background: linear-gradient(to right, currentColor 0 3px, transparent 3px 6px, currentColor 6px 9px); }
 .switch input:checked + .track { background: color-mix(in srgb, var(--bad) 30%, var(--panel-2)); border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
 .switch input:checked + .track .knob { left: 18px; background: var(--bad); color: #fff; }
-.switch input:checked + .track .knob::before { content: '\25B6\FE0E'; }
+.switch input:checked + .track .knob::before { width: 9px; height: 10px; margin-left: 2px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
 .switch input:checked ~ .switch-label { color: var(--text); }
 .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .switch .track, .switch .knob { transition: none; } }
@@ -391,8 +393,9 @@ body.has-live main { padding-bottom: 240px; }
   .player { --player-pad-x: 16px; }
   .player-info .player-meta { white-space: normal; }
   .player .switch-label { display: none; }
-  #player-vol { width: 56px; }
-  .player-track, .player-time { margin-left: 2px; font-size: 11.5px; }
+  #player-vol { width: 72px; }
+  .player-track, .player-time { font-size: 11.5px; }
+  .player-track { margin: 0 2px; }
   body.has-player main { padding-bottom: 170px; }
   body.has-live main { padding-bottom: 320px; }
   th, td { padding: 7px 9px; }
