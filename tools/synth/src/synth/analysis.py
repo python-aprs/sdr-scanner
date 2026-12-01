@@ -82,6 +82,33 @@ def snr_vs_reference(ref: np.ndarray, test: np.ndarray) -> float:
     return 10 * np.log10(np.dot(g * ref, g * ref) / max(np.dot(err, err), 1e-30))
 
 
+def snr_vs_reference_any_phase(ref: np.ndarray, test: np.ndarray) -> float:
+    """Like `snr_vs_reference`, for SSB audio: a receiver cannot know the
+    suppressed carrier's phase, so its audio is the speech rotated by an
+    unknown phase (a mix of the speech and its Hilbert transform), which
+    sounds the same. Fit both and measure what is left."""
+    basis = np.stack([ref, np.imag(sps.hilbert(ref))], axis=1)
+    coef, *_ = np.linalg.lstsq(basis, test, rcond=None)
+    fit = basis @ coef
+    err = test - fit
+    return 10 * np.log10(np.dot(fit, fit) / max(np.dot(err, err), 1e-30))
+
+
+def align_any_phase(ref: np.ndarray, test: np.ndarray, max_lag: int) -> tuple[int, np.ndarray, np.ndarray]:
+    """`align` for SSB audio (see `snr_vs_reference_any_phase`): correlates
+    the analytic signals and takes the lag of the largest magnitude."""
+    c = np.abs(sps.correlate(sps.hilbert(test), sps.hilbert(ref), mode="full", method="fft"))
+    mid = len(ref) - 1
+    lo, hi = max(0, mid - max_lag), min(len(c), mid + max_lag + 1)
+    lag = int(np.argmax(c[lo:hi]) + lo - mid)
+    if lag >= 0:
+        t, r = test[lag:], ref
+    else:
+        t, r = test, ref[-lag:]
+    n = min(len(t), len(r))
+    return lag, r[:n], t[:n]
+
+
 def tone_sinad(audio: np.ndarray, rate: float, tone_hz: float) -> float:
     """SINAD (dB) of a single-tone audio signal: total power over power with
     the tone notched out."""

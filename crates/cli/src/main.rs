@@ -300,6 +300,9 @@ struct Tuning {
     /// Seconds below the close threshold before a transmission ends.
     #[arg(long, default_value_t = 1.5)]
     hang: f64,
+    /// The same for SSB channels, whose power drops between every phrase.
+    #[arg(long, default_value_t = 2.0)]
+    ssb_hang: f64,
     /// Noise squelch: play audio only while the noise above the voice band
     /// is this many dB quieter than no signal at all (a signal quiets by
     /// about its SNR plus 4 dB). Keeps wideband noise and hash that lift a
@@ -409,6 +412,7 @@ impl Tuning {
                 open_db: self.open_db,
                 close_db: self.close_db,
                 hang: self.hang,
+                ssb_hang: self.ssb_hang,
                 max_active: self.max_active,
                 dc_notch_hz: self.dc_notch,
                 grid_window_hz: profile.spacing.map(|s| s.0).unwrap_or(0.0),

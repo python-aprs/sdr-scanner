@@ -14,7 +14,7 @@ import numpy as np
 from scipy import signal as sps
 from scipy.io import wavfile
 
-from .scenario import Scenario, Signal
+from .scenario import SSB_PASSBAND, Scenario, Signal
 
 AUDIO_RATE = 48_000  # internal modulating-audio rate
 
@@ -106,11 +106,27 @@ def modulating_audio(sc: Scenario, s: Signal, index: int) -> np.ndarray:
     return x
 
 
+def ssb_envelope(audio: np.ndarray, lower: bool) -> np.ndarray:
+    """Complex envelope of single sideband audio, relative to the suppressed
+    carrier: the speech filter, then the analytic signal (upper sideband) or
+    its conjugate (lower). Peak magnitude 1, so the signal's amplitude is its
+    peak envelope."""
+    sos = sps.butter(6, SSB_PASSBAND, btype="band", fs=AUDIO_RATE, output="sos")
+    a = sps.hilbert(sps.sosfilt(sos, audio))
+    if lower:
+        a = np.conj(a)
+    peak = np.max(np.abs(a)) if len(a) else 0.0
+    return a / peak if peak > 0 else a
+
+
 @dataclass
 class _Prepared:
     sig: Signal
     audio: np.ndarray  # truth audio (no CTCSS), AUDIO_RATE
     phase: np.ndarray  # cumulative modulation phase (rad) at AUDIO_RATE, from tx start
+    # SSB: complex envelope at AUDIO_RATE (peak magnitude 1), multiplied by
+    # exp(j * phase); None for FM and carriers.
+    envelope: np.ndarray | None
     amplitude: float
     first: int  # first sample index (inclusive)
     last: int  # last sample index (exclusive)
@@ -126,11 +142,13 @@ def _prepare(sc: Scenario, s: Signal, index: int) -> _Prepared:
     inst = (s.deviation * mod if s.kind == "nbfm" else 0.0) + s.freq_error + s.drift * t
     # Phase at the start of each audio sample: integral of instantaneous frequency.
     phase = np.concatenate(([0.0], np.cumsum(inst)[:-1])) * (2 * np.pi / AUDIO_RATE)
+    envelope = ssb_envelope(audio, s.kind == "lsb") if s.kind in ("usb", "lsb") else None
     fs = sc.sample_rate
     return _Prepared(
         sig=s,
         audio=audio,
         phase=phase,
+        envelope=envelope,
         amplitude=sc.amplitude(s),
         first=round(s.start * fs),
         last=min(round(s.end * fs), sc.num_samples),
@@ -174,7 +192,12 @@ class Generator:
                 df = p.sig.freq - sc.center_freq
                 car = 2 * np.pi * np.mod(df * (idx[sl].astype(np.float64) / fs), 1.0)
                 env = _ramp(tx_t, p.sig.duration, p.sig.ramp)
-                x[sl] += p.amplitude * env * np.exp(1j * (car + mod_phase))
+                tone = np.exp(1j * (car + mod_phase))
+                if p.envelope is not None:
+                    pos = tx_t * AUDIO_RATE
+                    grid = np.arange(len(p.envelope))
+                    tone = tone * (np.interp(pos, grid, p.envelope.real) + 1j * np.interp(pos, grid, p.envelope.imag))
+                x[sl] += p.amplitude * env * tone
             for sp in imp.spurs:
                 df = sp.freq - sc.center_freq
                 ph = 2 * np.pi * np.mod(df * (idx / fs), 1.0)

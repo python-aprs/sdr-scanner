@@ -1,0 +1,26 @@
+# SSB in the 2 m weak-signal segment: one over on the calling frequency,
+# one off any raster that the USB grid has to find the carrier of.
+description: USB speech around 144.2 MHz, 2.5 MS/s
+sample_rate: 2.5e6
+center_freq: 144.6 MHz
+duration: 4.0
+seed: 3
+format: ci16
+adc_bits: 12
+noise_dbfs: -45
+start_time: "2026-11-30T04:00:00Z"
+signals:
+  - label: calling
+    kind: usb
+    freq: 144.200 MHz
+    start: 0.3
+    duration: 1.6
+    snr_db: 25
+    audio: {kind: speechlike}
+  - label: off-raster
+    kind: usb
+    freq: 144.2373 MHz
+    start: 2.0
+    duration: 1.7
+    snr_db: 20
+    audio: {kind: speechlike}

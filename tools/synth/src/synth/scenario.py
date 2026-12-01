@@ -52,6 +52,12 @@ def parse_freq(v: Any) -> float:
     return float(num.replace("_", "")) * mult
 
 
+SIGNAL_KINDS = ("nbfm", "carrier", "usb", "lsb")
+
+# Audio passband of a synthetic SSB transmitter (Hz): its speech filter.
+SSB_PASSBAND = (300.0, 2700.0)
+
+
 @dataclass
 class Audio:
     kind: str = "tone"  # tone | speechlike | wav | silence | dtmf
@@ -65,7 +71,7 @@ class Audio:
 
 @dataclass
 class Signal:
-    kind: str  # nbfm | carrier
+    kind: str  # nbfm | carrier | usb | lsb
     freq: float
     start: float
     duration: float
@@ -147,10 +153,11 @@ class Scenario:
         half = self.sample_rate / 2
         for i, s in enumerate(self.signals):
             name = s.label or f"signal {i}"
-            if s.kind not in ("nbfm", "carrier"):
+            if s.kind not in SIGNAL_KINDS:
                 raise ValueError(f"{name}: unknown kind {s.kind!r}")
             off = s.freq - self.center_freq
-            if abs(off) + s.deviation > half:
+            reach = s.deviation if s.kind == "nbfm" else SSB_PASSBAND[1]
+            if abs(off) + reach > half:
                 raise ValueError(f"{name}: {s.freq} Hz is outside the captured bandwidth")
             if s.start < 0 or s.duration <= 0:
                 raise ValueError(f"{name}: start must be >= 0 and duration > 0")
@@ -181,6 +188,9 @@ def from_dict(d: dict, base_dir: Path | None = None) -> Scenario:
         audio = _freq_keys(audio, ("freq",))
         if raw.get("kind") == "carrier":
             audio.setdefault("kind", "silence")
+        if raw.get("kind") in ("usb", "lsb"):
+            # SNR over the SSB channel, not an FM one.
+            raw.setdefault("snr_bandwidth", 2700.0)
         signals.append(Signal(audio=Audio(**audio), **raw))
     imp = d.pop("impairments", None) or {}
     spurs = [Spur(freq=parse_freq(s["freq"]), level_dbfs=s["level_dbfs"]) for s in imp.pop("spurs", [])]

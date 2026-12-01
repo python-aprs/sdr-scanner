@@ -11,7 +11,7 @@ from scipy import signal as sps
 from scipy.io import wavfile
 
 from . import __version__
-from .scenario import Scenario
+from .scenario import SSB_PASSBAND, Scenario
 from .signals import AUDIO_RATE, Generator, quantize_ci16
 
 TRUTH_AUDIO_RATE = 8000
@@ -57,13 +57,21 @@ def write(sc: Scenario, out_base: str | Path, block_size: int = 1 << 20) -> Resu
         s = p.sig
         tx_id = s.label or f"tx{i:03d}"
         audio_file = None
-        if s.kind == "nbfm" and s.audio.kind != "silence":
-            audio = sps.resample_poly(p.audio, TRUTH_AUDIO_RATE, AUDIO_RATE)
+        if s.kind in ("nbfm", "usb", "lsb") and s.audio.kind != "silence":
+            # SSB: the speech as sent, after the transmitter's speech filter
+            # (filtering it again at the truth rate would not match its phase).
+            sent = p.envelope.real if p.envelope is not None else p.audio
+            audio = sps.resample_poly(sent, TRUTH_AUDIO_RATE, AUDIO_RATE)
             n = round(s.duration * TRUTH_AUDIO_RATE)
             pcm = np.clip(audio[:n] * 32767, -32768, 32767).astype("<i2")
             audio_file = audio_dir / f"{tx_id}.wav"
             wavfile.write(audio_file, TRUTH_AUDIO_RATE, pcm)
         half_bw = s.deviation + 3000 if s.kind == "nbfm" else 500
+        lower, upper = s.freq - half_bw, s.freq + half_bw
+        if s.kind == "usb":
+            lower, upper = s.freq + SSB_PASSBAND[0], s.freq + SSB_PASSBAND[1]
+        elif s.kind == "lsb":
+            lower, upper = s.freq - SSB_PASSBAND[1], s.freq - SSB_PASSBAND[0]
         transmissions.append(
             {
                 "id": tx_id,
@@ -89,8 +97,8 @@ def write(sc: Scenario, out_base: str | Path, block_size: int = 1 << 20) -> Resu
             {
                 "core:sample_start": p.first,
                 "core:sample_count": max(0, p.last - p.first),
-                "core:freq_lower_edge": s.freq - half_bw,
-                "core:freq_upper_edge": s.freq + half_bw,
+                "core:freq_lower_edge": lower,
+                "core:freq_upper_edge": upper,
                 "core:label": tx_id,
                 "core:comment": f"{s.kind} {s.audio.kind}, SNR {sc.snr_db(s):.1f} dB",
             }

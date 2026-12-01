@@ -32,6 +32,10 @@ pub struct DetectorParams {
     pub attack: f64,
     /// Time below `close_db` before an active slot closes.
     pub hang: f64,
+    /// The same for SSB slots. Speech is all the power SSB has, so every
+    /// pause between phrases drops it to the floor; a hang that rides over
+    /// those keeps one over in one recording.
+    pub ssb_hang: f64,
     /// Audio before detection to include.
     pub preroll: f64,
     /// Power spectrum smoothing for the noise floor estimate (EMA time
@@ -94,6 +98,7 @@ impl Default for DetectorParams {
             close_db: 3.0,
             attack: 0.06,
             hang: 1.5,
+            ssb_hang: 2.0,
             preroll: 0.2,
             smoothing: 0.1,
             floor_smoothing: 2.0,
@@ -143,10 +148,23 @@ pub struct WatchedSlot {
 ///    their raised threshold, not held back by a guard ([`BurstGuard`]).
 /// 6. The per-slot state machine (idle → attack → active → hang → idle).
 ///
-/// TDMA slots (DMR) read their peak SNR over [`TDMA_HOLD_SECS`].
+/// TDMA slots (DMR) read their peak SNR over [`TDMA_HOLD_SECS`], SSB
+/// slots their mean over [`SSB_MEAN_SECS`].
+///
 /// How long a TDMA slot's SNR holds its peak: a 60 ms TDMA cycle plus a
 /// block's slack.
 pub const TDMA_HOLD_SECS: f64 = 0.065;
+
+/// How long an SSB slot's SNR is averaged over. SSB power follows the
+/// speech envelope, dipping between syllables and on every unvoiced sound;
+/// read block by block it would break up attacks and hold-opens that a
+/// voice clearly makes. Averaged over 100 ms, a syllable reads as one rise.
+pub const SSB_MEAN_SECS: f64 = 0.1;
+
+/// Below the lowest voice frequency an SSB transmitter passes, Hz, used to
+/// find the suppressed carrier from the edge of the speech spectrum.
+/// Transmit audio filters start around 300 Hz.
+pub const SSB_VOICE_LOW_HZ: f64 = 300.0;
 
 pub struct Detector {
     params: DetectorParams,
@@ -160,6 +178,7 @@ pub struct Detector {
     /// [`TDMA_HOLD_SECS`]).
     recent: Vec<Vec<f32>>,
     tdma_blocks: usize,
+    ssb_blocks: usize,
     smooth_alpha: f32,
     spectrum: Spectrum,
     floor: NoiseFloor,
@@ -187,6 +206,7 @@ pub struct Detector {
     returning: Vec<u64>,
     attack_blocks: u64,
     hang_blocks: u64,
+    ssb_hang_blocks: u64,
     preroll_blocks: u64,
     skipped: Vec<String>,
 }
@@ -207,7 +227,7 @@ impl Detector {
         let mut slots = Vec::new();
         let mut skipped = Vec::new();
         for s in plan {
-            let off = s.freq - center_freq;
+            let off = s.passband_centre() - center_freq;
             if off.abs() + s.bandwidth / 2.0 > half_usable {
                 skipped.push(format!("{:.4} MHz outside the capture", s.freq / 1e6));
                 continue;
@@ -312,6 +332,7 @@ impl Detector {
             ),
             attack_blocks,
             hang_blocks: blocks(params.hang).max(1),
+            ssb_hang_blocks: blocks(params.ssb_hang).max(1),
             preroll_blocks: blocks(params.preroll),
             params,
             bank,
@@ -321,6 +342,7 @@ impl Detector {
             smooth: vec![0.0; count],
             recent: vec![Vec::new(); count],
             tdma_blocks: (TDMA_HOLD_SECS / block).ceil().max(1.0) as usize,
+            ssb_blocks: (SSB_MEAN_SECS / block).round().max(1.0) as usize,
             smooth_alpha: (block / SQUELCH_SMOOTHING.max(block)).min(1.0) as f32,
             blocks_seen: 0,
             opens: vec![false; count],
@@ -382,14 +404,71 @@ impl Detector {
     }
 
     /// Whether the excess power in an explicit slot's own window is centred
-    /// within a quarter of its bandwidth.
+    /// within a quarter of its bandwidth. SSB speech is not centred in its
+    /// passband (most of a voice's power is in the lowest kHz), so an SSB
+    /// slot asks instead that the power around its window, half a channel
+    /// either side, is centred inside the window: a neighbour's skirt
+    /// reaching in is centred outside it.
     fn is_centred(&self, i: usize) -> bool {
         let s = &self.slots[i];
         let floor = self.floor.floor[s.segment];
+        if s.slot.mode.is_ssb() {
+            let pad = s.hi - s.lo;
+            let lo = s.lo.saturating_sub(pad / 2);
+            let hi = (s.hi + pad / 2).min(self.spectrum.raw.len());
+            let Some(off) = self.spectrum.excess_centroid(lo, hi, floor) else {
+                return false;
+            };
+            return (off - s.offset_hz).abs() < s.slot.bandwidth / 2.0;
+        }
         let Some(off) = self.spectrum.excess_centroid(s.lo, s.hi, floor) else {
             return false;
         };
         (off - s.offset_hz).abs() < s.slot.bandwidth / 4.0
+    }
+
+    /// Where an SSB signal in slot `i`'s window (or half a channel either
+    /// side) has its suppressed carrier, as an offset from the capture
+    /// centre, or `None` if nothing there is over the floor. There is no
+    /// carrier to see, so it is found from the edge of the speech: the
+    /// lowest frequency (USB) or highest (LSB) where the smoothed spectrum
+    /// stands clear of the floor and within 20 dB of the strongest bin,
+    /// less [`SSB_VOICE_LOW_HZ`]. Good to a hundred Hz or so, which is
+    /// about as close as an operator tunes by ear.
+    pub fn ssb_carrier_hz(&self, i: usize) -> Option<f64> {
+        let s = &self.slots[i];
+        let upper = match s.slot.mode {
+            crate::config::Mode::Usb => true,
+            crate::config::Mode::Lsb => false,
+            _ => return None,
+        };
+        let floor = self.floor.floor[s.segment] * self.floor.common;
+        let pad = (s.hi - s.lo) / 2;
+        let lo = s.lo.saturating_sub(pad);
+        let hi = (s.hi + pad).min(self.spectrum.psd.len());
+        // Three-bin average, so one speech harmonic or one noisy bin does
+        // not set the edge.
+        let psd = &self.spectrum.psd;
+        let avg = |k: usize| {
+            let a = k.saturating_sub(1).max(lo);
+            let b = (k + 2).min(hi);
+            psd[a..b].iter().sum::<f32>() / (b - a) as f32
+        };
+        let excess: Vec<f32> = (lo..hi).map(|k| avg(k) - floor).collect();
+        let peak = excess.iter().copied().fold(0.0f32, f32::max);
+        let level = (2.0 * floor).max(peak * 0.01);
+        if peak <= level {
+            return None;
+        }
+        let bin_hz = self.bank.bin_hz();
+        let at = |k: usize| ((lo + k) as f64 - (self.bank.n / 2) as f64) * bin_hz;
+        if upper {
+            let k = excess.iter().position(|&e| e >= level)?;
+            Some(at(k) - SSB_VOICE_LOW_HZ)
+        } else {
+            let k = excess.iter().rposition(|&e| e >= level)?;
+            Some(at(k) + SSB_VOICE_LOW_HZ)
+        }
     }
 
     /// Plan slots that were not watched, and why.
@@ -421,8 +500,22 @@ impl Detector {
             }
     }
 
+    /// The longest hang of any slot (see [`Self::hang_blocks_of`]).
     pub fn hang_blocks(&self) -> u64 {
-        self.hang_blocks
+        if self.slots.iter().any(|s| s.slot.mode.is_ssb()) {
+            self.hang_blocks.max(self.ssb_hang_blocks)
+        } else {
+            self.hang_blocks
+        }
+    }
+
+    /// Blocks slot `i` stays open after its signal drops.
+    pub fn hang_blocks_of(&self, i: usize) -> u64 {
+        if self.slots[i].slot.mode.is_ssb() {
+            self.ssb_hang_blocks
+        } else {
+            self.hang_blocks
+        }
     }
 
     /// Spread the per-block noise-floor work over the rayon pool (off by
@@ -480,6 +573,16 @@ impl Detector {
                     r.remove(0);
                 }
                 snr = r.iter().copied().fold(f32::MIN, f32::max);
+            } else if s.slot.mode.is_ssb() {
+                // See SSB_MEAN_SECS. Averaged as power, so a loud syllable
+                // carries over the quiet blocks around it.
+                let r = &mut self.recent[i];
+                r.push(10f32.powf(snr / 10.0));
+                if r.len() > self.ssb_blocks {
+                    r.remove(0);
+                }
+                let mean = r.iter().sum::<f32>() / r.len() as f32;
+                snr = 10.0 * mean.max(1e-12).log10();
             }
             self.stats[i].snr_db = snr;
             if !held && noise > 0.0 {
@@ -565,6 +668,7 @@ impl Detector {
                 open && (self.slots[i].slot.origin == SlotOrigin::Grid || self.is_centred(i));
             let stay = self.squelch_db(i) >= self.close_db[i];
             let sustain = self.sustain_blocks(i);
+            let hang_blocks = self.hang_blocks_of(i);
             if !stay || !matches!(self.states[i], SlotState::Hang { .. }) {
                 self.returning[i] = 0;
             }
@@ -606,7 +710,7 @@ impl Detector {
                     // a pulse of interference, and letting it restart the
                     // hang held slots open for minutes.
                     self.returning[i] += 1;
-                    if b - since >= self.hang_blocks {
+                    if b - since >= hang_blocks {
                         events.push(st.close(i, start, since.saturating_sub(1)));
                         active -= 1;
                         self.returning[i] = 0;
@@ -621,7 +725,7 @@ impl Detector {
                     SlotState::Active { start }
                 }
                 SlotState::Hang { start, since } => {
-                    if b - since >= self.hang_blocks {
+                    if b - since >= hang_blocks {
                         events.push(st.close(i, start, since.saturating_sub(1)));
                         active -= 1;
                         SlotState::Idle

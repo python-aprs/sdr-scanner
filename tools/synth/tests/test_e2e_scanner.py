@@ -224,3 +224,49 @@ def test_scanner_tags_dtmf_digits(tmp_path):
     assert out.strip().endswith("\t*73 0#D"), out
     digits = db.execute("SELECT digits FROM transmissions LEFT JOIN dtmf ON transmission_id = id ORDER BY freq_hz")
     assert [d for (d,) in digits] == ["*73 0#D", None]
+
+
+def test_scanner_run_records_ssb_overs(tmp_path):
+    """USB overs in the example profile's SSB segment are recorded once each,
+    on their carrier (the listed calling frequency, and one off any raster
+    that the USB grid tunes to from the speech)."""
+    from synth import score
+
+    sc = scenario.load(Path(__file__).parent.parent / "scenarios" / "ssb_2m.yaml")
+    res = writer.write(sc, tmp_path / "ssb")
+    out = subprocess.run(
+        [
+            SCANNER,
+            "run",
+            str(tmp_path / "ssb.sigmf-meta"),
+            "--config",
+            str(REPO / "config" / "example-2m.toml"),
+            "--profile",
+            "2m-25k",
+            "--out",
+            str(tmp_path / "out"),
+            "--json",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    result = json.loads(out)
+    s = score.score(res.truth_path, result)
+    print(score.report(s))
+    assert s.recall == 1.0
+    assert not s.false_positives
+    for m in s.matches:
+        assert abs(m.found_freq_hz - m.freq_hz) <= 200, m
+        assert abs(m.start_err) < 0.2 and abs(m.end_err) < 0.2, m
+    # On frequency, the audio is the speech sent. (The SNR is given at the
+    # speech peaks; averaged over the words it is about 10 dB lower, and an
+    # ideal receiver gets ~9 dB here.) Off by the tuning estimate's 100 Hz,
+    # the pitch moves and the comparison means nothing.
+    calling = next(m for m in s.matches if m.truth_id == "calling")
+    assert calling.audio_snr_db > 9, calling
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "out" / "index.sqlite")
+    modes = {row[0] for row in db.execute("SELECT mode FROM transmissions")}
+    assert modes == {"usb"}, modes

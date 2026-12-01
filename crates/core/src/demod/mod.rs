@@ -4,8 +4,9 @@
 //! FFT blocks into channel IQ, the transmission id and timing, pre-roll
 //! catch-up, the minimum-length check, hang-time trimming and live audio.
 //! What depends on the mode sits behind [`Demod`]: NBFM voice turns the IQ
-//! into audio, AFSK1200 into AX.25 frames, DMR into calls. Further modes
-//! (SSB, CW) are further implementations, built by [`build`].
+//! into audio, AFSK1200 into AX.25 frames, DMR into calls, USB/LSB into
+//! single sideband audio. Further modes (CW) are further implementations,
+//! built by [`build`].
 //!
 //! NBFM slots run [`AutoDetect`] unless `auto_detect` is off: FM voice plus
 //! every digital and packet decoder, so a digital repeater or a packet
@@ -18,6 +19,7 @@ mod auto;
 mod dmr;
 mod dstar;
 mod nbfm;
+mod ssb;
 mod ysf;
 
 pub use afsk::AfskPacket;
@@ -26,6 +28,7 @@ pub use auto::AutoDetect;
 pub use dmr::DmrVoice;
 pub use dstar::DstarVoice;
 pub use nbfm::NbfmVoice;
+pub use ssb::{SsbAgc, SsbVoice};
 pub use ysf::YsfVoice;
 
 use crate::afsk::Decoded;
@@ -154,7 +157,7 @@ pub trait Demod: Send {
 pub fn supports(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Nbfm | Mode::Afsk1200 | Mode::Dmr | Mode::Ysf | Mode::Dstar
+        Mode::Nbfm | Mode::Afsk1200 | Mode::Dmr | Mode::Ysf | Mode::Dstar | Mode::Usb | Mode::Lsb
     )
 }
 
@@ -168,6 +171,7 @@ pub fn build(slot: &Slot, rate: f64, cfg: &ScannerConfig) -> Option<Box<dyn Demo
         Mode::Dmr => Some(Box::new(DmrVoice::new(rate))),
         Mode::Ysf => Some(Box::new(YsfVoice::new(rate))),
         Mode::Dstar => Some(Box::new(DstarVoice::new(rate))),
+        Mode::Usb | Mode::Lsb => Some(Box::new(SsbVoice::new(slot, rate, cfg))),
         _ => None,
     }
 }

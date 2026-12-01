@@ -70,6 +70,10 @@ pub struct ScannerConfig {
     /// Fallback grid slots retune to the signal's measured centre, rounded
     /// to this step (Hz). 0 keeps the grid frequency.
     pub grid_tune_step: f64,
+    /// SSB grid slots retune to the carrier estimated from the edge of the
+    /// speech (see [`Detector::ssb_carrier_hz`]), rounded to this step.
+    /// 0 keeps the grid frequency.
+    pub ssb_tune_step: f64,
     /// NBFM slots also run the DMR, System Fusion, D-STAR and AFSK1200
     /// decoders and switch to whichever finds its mode (see
     /// [`crate::demod::AutoDetect`]).
@@ -97,6 +101,7 @@ impl Default for ScannerConfig {
             min_channel_rate: 25_000.0,
             parallel: true,
             grid_tune_step: 2500.0,
+            ssb_tune_step: 100.0,
             auto_detect: true,
         }
     }
@@ -827,9 +832,22 @@ impl Scanner {
                 }
                 let mut tuned = ws.slot.clone();
                 let mut offset = ws.offset_hz;
-                if ws.slot.origin == SlotOrigin::Grid && self.cfg.grid_tune_step > 0.0 {
+                // Capture centre frequency.
+                let fc = ws.slot.passband_centre() - ws.offset_hz;
+                if ws.slot.origin == SlotOrigin::Grid
+                    && ws.slot.mode.is_ssb()
+                    && self.cfg.ssb_tune_step > 0.0
+                {
+                    // SSB: tune the carrier found from the speech's edge.
+                    if let Some(carrier) = self.detector.ssb_carrier_hz(slot) {
+                        let step = self.cfg.ssb_tune_step;
+                        let snapped = ((fc + carrier) / step).round() * step;
+                        offset += snapped - ws.slot.freq;
+                        tuned.freq = snapped;
+                    }
+                } else if ws.slot.origin == SlotOrigin::Grid && self.cfg.grid_tune_step > 0.0 {
                     let centre = self.detector.centroid_hz(slot);
-                    let rf = ws.slot.freq - ws.offset_hz + centre;
+                    let rf = fc + centre;
                     let snapped = (rf / self.cfg.grid_tune_step).round() * self.cfg.grid_tune_step;
                     offset += snapped - ws.slot.freq;
                     tuned.freq = snapped;
@@ -2105,5 +2123,183 @@ mod tests {
             },
         );
         assert_eq!(a, b);
+    }
+
+    /// Speech-like SSB on `sideband` with its carrier at `carrier` (offset
+    /// Hz): three voice tones (400, 900, 1700 Hz, the 900 strongest) in
+    /// 250 ms words with 100 ms gaps, from `on` to `off`, silent over
+    /// `pause`. Added to `x` at amplitude `amp`.
+    fn add_ssb(
+        x: &mut [Complex32],
+        carrier: f64,
+        sideband: Mode,
+        amp: f32,
+        (on, off): (f64, f64),
+        pause: (f64, f64),
+    ) {
+        let fs = params().sample_rate;
+        let sign = if sideband == Mode::Usb { 1.0 } else { -1.0 };
+        for (i, v) in x.iter_mut().enumerate() {
+            let t = i as f64 / fs;
+            if t < on || t >= off || (t >= pause.0 && t < pause.1) {
+                continue;
+            }
+            let w = (t - on) % 0.35;
+            if w >= 0.25 {
+                continue;
+            }
+            let env = (PI * w / 0.25).sin() as f32;
+            for (f, a) in [(400.0, 0.5f32), (900.0, 1.0), (1700.0, 0.4)] {
+                let ph = 2.0 * PI * (carrier + sign * f) * t;
+                *v += Complex32::from_polar(amp * a * env, ph as f32);
+            }
+        }
+    }
+
+    fn tone_db(x: &[f32], rate: f64, f: f64) -> f64 {
+        let (mut c, mut s) = (0.0f64, 0.0f64);
+        for (k, &v) in x.iter().enumerate() {
+            let ph = 2.0 * PI * f * k as f64 / rate;
+            c += v as f64 * ph.cos();
+            s += v as f64 * ph.sin();
+        }
+        10.0 * ((c * c + s * s) / (x.len() as f64).powi(2))
+            .max(1e-30)
+            .log10()
+    }
+
+    /// A profile around 144.2 MHz (capture centre 144.5 MHz) with an FM
+    /// grid and a USB segment 144.150–144.250.
+    fn ssb_plan(extra: &str) -> Vec<Slot> {
+        let toml = format!(
+            "[profiles.p]\nspan = {{ start = \"144.000 MHz\", stop = \"144.400 MHz\" }}\n\
+             spacing = \"25 kHz\"\nbandwidth = \"16 kHz\"\ndeviation = \"5 kHz\"\n\
+             [[profiles.p.segments]]\nstart = \"144.150 MHz\"\nstop = \"144.250 MHz\"\nmode = \"usb\"\n\
+             {extra}"
+        );
+        crate::config::ConfigFile::parse(&toml)
+            .unwrap()
+            .profile("p")
+            .unwrap()
+            .channel_plan()
+            .slots
+    }
+
+    fn ssb_run(x: &[Complex32], plan: &[Slot]) -> (Vec<Output>, ScannerStats) {
+        let cfg = ScannerConfig {
+            detector: DetectorParams {
+                grid_window_hz: 25e3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut s = Scanner::with_params(cfg, params(), 144.5e6, SystemTime::UNIX_EPOCH, plan);
+        let mut out = Vec::new();
+        for c in x.chunks(50_000) {
+            s.push(c, &mut out);
+        }
+        s.finish(&mut out);
+        (out, s.stats())
+    }
+
+    #[test]
+    fn ssb_segment_records_one_over_on_its_carrier() {
+        let plan = ssb_plan("");
+        assert!(
+            plan.iter()
+                .filter(|s| (144.15e6..144.25e6).contains(&s.freq))
+                .all(|s| s.mode == Mode::Usb && s.bandwidth == 2700.0)
+        );
+        // Off any raster, with a 0.8 s pause mid-over that the hang rides.
+        let dial = 144.2073e6;
+        let mut x = scene(4.0, &[]);
+        add_ssb(
+            &mut x,
+            dial - 144.5e6,
+            Mode::Usb,
+            1e-3,
+            (0.5, 3.0),
+            (1.4, 2.2),
+        );
+        let (out, stats) = ssb_run(&x, &plan);
+        let opens = kept_opens(&out);
+        assert_eq!(opens.len(), 1, "{stats:?}");
+        let o = opens[0];
+        assert_eq!(o.slot.mode, Mode::Usb);
+        assert!((o.slot.freq - dial).abs() <= 150.0, "tuned {}", o.slot.freq);
+        // The voice at its own pitch: 900 Hz loudest, nothing at the
+        // pitches a kHz-off tuning would give.
+        let a = audio_of(&out, o.id);
+        let rate = 8000.0;
+        let p900 = tone_db(&a, rate, 900.0 + (dial - o.slot.freq));
+        assert!(p900 - tone_db(&a, rate, 400.0 + (dial - o.slot.freq)) > 3.0);
+        assert!(p900 - tone_db(&a, rate, 1250.0) > 20.0);
+        assert!(p900 - tone_db(&a, rate, 2450.0) > 20.0);
+        // About the over's length, not cut at the pause.
+        let secs = a.len() as f64 / rate;
+        assert!((2.3..3.3).contains(&secs), "{secs} s");
+    }
+
+    #[test]
+    fn ssb_noise_alone_records_nothing() {
+        let plan = ssb_plan("");
+        let x = scene(6.0, &[]);
+        let (out, stats) = ssb_run(&x, &plan);
+        assert_eq!(s_opens(&out), 0, "{stats:?}");
+        assert_eq!(stats.opened, 0, "{stats:?}");
+    }
+
+    #[test]
+    fn listed_lsb_and_usb_channels_record_their_own_sideband() {
+        // 144.200 USB is listed (in the segment); 144.300 LSB is listed
+        // outside it, among the FM grid.
+        let plan = ssb_plan(
+            "[[profiles.p.channels]]\nfreq = \"144.200 MHz\"\nname = \"Calling\"\n\
+             [[profiles.p.channels]]\nfreq = \"144.300 MHz\"\nmode = \"lsb\"\n",
+        );
+        let calling = plan.iter().find(|s| s.freq == 144.2e6).unwrap();
+        assert_eq!((calling.mode, calling.bandwidth), (Mode::Usb, 2700.0));
+        let lsb = plan.iter().find(|s| s.freq == 144.3e6).unwrap();
+        assert_eq!((lsb.mode, lsb.bandwidth), (Mode::Lsb, 2700.0));
+        let mut x = scene(3.5, &[]);
+        add_ssb(
+            &mut x,
+            144.2e6 - 144.5e6,
+            Mode::Usb,
+            1e-3,
+            (0.5, 2.0),
+            (9.0, 9.0),
+        );
+        add_ssb(
+            &mut x,
+            144.3e6 - 144.5e6,
+            Mode::Lsb,
+            1e-3,
+            (1.0, 2.5),
+            (9.0, 9.0),
+        );
+        let (out, stats) = ssb_run(&x, &plan);
+        let opens = kept_opens(&out);
+        let mut got: Vec<(f64, Mode)> = opens.iter().map(|o| (o.slot.freq, o.slot.mode)).collect();
+        got.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(
+            got,
+            [(144.2e6, Mode::Usb), (144.3e6, Mode::Lsb)],
+            "{stats:?}"
+        );
+        for o in opens {
+            let a = audio_of(&out, o.id);
+            let p900 = tone_db(&a, 8000.0, 900.0);
+            assert!(
+                p900 - tone_db(&a, 8000.0, 1300.0) > 20.0,
+                "{:?}",
+                o.slot.mode
+            );
+            assert!(
+                p900 - tone_db(&a, 8000.0, 2200.0) > 20.0,
+                "{:?}",
+                o.slot.mode
+            );
+        }
     }
 }
