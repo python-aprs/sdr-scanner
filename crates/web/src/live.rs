@@ -9,6 +9,11 @@
 //! - Text `{"type":"packet", ...}` (the `/api/v1/packets` row fields) as
 //!   each AX.25 frame is decoded, to callers allowed to see packets
 //!   (`"packets": true` in the hello) while not paused.
+//! - Text `{"type":"stored","recordings":12,"packets":34,"ft8":5}` at most
+//!   once a second, naming the newest row of each kind the recorder has
+//!   stored since the last one (kinds with nothing new are left out), to
+//!   callers allowed to see recordings, paused or not: the Recordings and
+//!   Packets pages fetch what's new when it comes.
 //! - Binary spectrum frames, little-endian: `u8` kind (1), three reserved
 //!   bytes, `f64` start Hz, `f64` stop Hz, `f32` dB of value 0, `f32` dB per
 //!   step of 255, then one `u8` per bin from start to stop.
@@ -25,6 +30,7 @@ use axum::extract::ws::{
 };
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use scanner_store::Stored;
 use scanner_store::index::PacketRow;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
@@ -187,6 +193,8 @@ async fn run(
         .require(s.public.recordings)
         .is_ok()
         .then(|| s.packets.subscribe());
+    let mut stored = packets.as_ref().map(|_| s.stored.subscribe());
+    let mut news = News::default();
     let hello = serde_json::json!({
         "type": "hello",
         "role": caller.role,
@@ -242,6 +250,12 @@ async fn run(
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => packets = None,
             },
+            row = next_stored(&mut stored) => match row {
+                Ok(r) => news.add(r),
+                // Missed some: the next one names a later row anyway.
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => stored = None,
+            },
             _ = tick.tick() => {
                 let now = tokio::time::Instant::now();
                 let private_packets = packets.is_some() && !s.public.recordings;
@@ -255,6 +269,8 @@ async fn run(
                     }
                     if !allowed(s.public.recordings) {
                         packets = None;
+                        stored = None;
+                        news = News::default();
                     }
                 }
                 if now >= next_status {
@@ -264,6 +280,11 @@ async fn run(
                     v["type"] = "status".into();
                     v["budget"] = serde_json::to_value(sock.meter.level()).unwrap_or_default();
                     sock.send(Message::Text(v.to_string().into())).await?;
+                    if let Some(v) = news.take()
+                        && sock.meter.level() != Level::Spent
+                    {
+                        sock.send(Message::Text(v.to_string().into())).await?;
+                    }
                 }
                 // Near the data budget, anonymous viewers get one frame a
                 // second; once it is spent, none.
@@ -289,6 +310,54 @@ async fn run(
     }
 }
 
+/// The newest row of each kind stored since the last `stored` message.
+#[derive(Default)]
+struct News {
+    recordings: Option<i64>,
+    packets: Option<i64>,
+    ft8: Option<i64>,
+}
+
+impl News {
+    fn add(&mut self, r: Stored) {
+        let (slot, id) = match r {
+            Stored::Recording(id) => (&mut self.recordings, id),
+            Stored::Packet(id) => (&mut self.packets, id),
+            Stored::Ft8(id) => (&mut self.ft8, id),
+        };
+        *slot = Some(slot.map_or(id, |o| o.max(id)));
+    }
+
+    /// The `stored` message, when there is anything new.
+    fn take(&mut self) -> Option<serde_json::Value> {
+        let n = std::mem::take(self);
+        if n.recordings.is_none() && n.packets.is_none() && n.ft8.is_none() {
+            return None;
+        }
+        let mut v = serde_json::json!({ "type": "stored" });
+        for (k, id) in [
+            ("recordings", n.recordings),
+            ("packets", n.packets),
+            ("ft8", n.ft8),
+        ] {
+            if let Some(id) = id {
+                v[k] = id.into();
+            }
+        }
+        Some(v)
+    }
+}
+
+/// The next stored row, or never when this client gets none.
+async fn next_stored(
+    rx: &mut Option<broadcast::Receiver<Stored>>,
+) -> Result<Stored, broadcast::error::RecvError> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The next decoded packet, or never when this client gets none.
 async fn next_packet(
     rx: &mut Option<broadcast::Receiver<Arc<PacketRow>>>,
@@ -302,6 +371,22 @@ async fn next_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_news_names_the_newest_of_each_kind() {
+        let mut n = News::default();
+        assert!(n.take().is_none());
+        n.add(Stored::Packet(5));
+        n.add(Stored::Recording(9));
+        n.add(Stored::Packet(7));
+        n.add(Stored::Packet(6));
+        let v = n.take().unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"type": "stored", "recordings": 9, "packets": 7})
+        );
+        assert!(n.take().is_none(), "taken");
+    }
 
     #[test]
     fn spectrum_frames_round_trip_within_a_step() {
