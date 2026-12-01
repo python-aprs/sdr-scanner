@@ -289,50 +289,48 @@ dl.kv dt { color: var(--muted); }
 dl.kv dd { margin: 0; }
 
 /* ---- player ---- */
-/* One grid at every width so the controls keep their places: the live band
-   across the top, then the recording. Wide: info, prev, play, seek, next,
-   autoplay, close on one row. Phone: info and close, then the transport
-   row. .player-controls only groups them in the markup. Our own controls
-   (not the browser's audio widget) so they look like the rest of the app. */
+/* Three rows at every width: the recording's details with close at the
+   right, the seek bar on its own, then the transport (prev, play, next,
+   track n/total, time, volume, autoplay). The live band sits above them
+   all. Our own controls, not the browser's audio widget. */
 .player {
   --player-pad-x: 20px;
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-  display: grid; align-items: center; gap: 8px 10px;
-  grid-template-columns: minmax(160px, max-content) auto auto minmax(0, 1fr) auto auto auto auto;
-  grid-template-areas:
-    "live live live live live live live live"
-    "info prev play seek next pn unmute close";
-  padding: 10px var(--player-pad-x); background: var(--panel); border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px var(--player-pad-x) 8px; background: var(--panel); border-top: 1px solid var(--line);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.2);
 }
-.player-controls { display: contents; }
-.player-info { grid-area: info; display: grid; min-width: 0; justify-items: start; }
+.player-head { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.player-info { flex: 1; display: grid; min-width: 0; justify-items: start; }
 .player-info > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player audio { display: none; }
-#player-prev { grid-area: prev; }
-#player-toggle { grid-area: play; }
-.player-seek { grid-area: seek; display: flex; align-items: center; gap: 10px; min-width: 0; }
-#player-next { grid-area: next; }
-.player .switch { grid-area: pn; }
-#player-unmute { grid-area: unmute; }
-#player-close { grid-area: close; }
 .player-freq { font-weight: 650; font-size: 15px; }
 .player-meta { color: var(--muted); font-size: 12.5px; }
 .player-source { margin-top: 3px; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .player-source[hidden] { display: none; }
-.player .nav { display: inline-flex; align-items: center; gap: 4px; min-width: 40px; justify-content: center; }
-.player .nav small { font-size: 10.5px; font-family: var(--mono); color: var(--muted); }
-.player .nav small:empty { display: none; }
-#player-toggle { width: 38px; height: 38px; border-radius: 50%; padding: 0; font-size: 17px; background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+#player-close { width: 28px; height: 26px; padding: 0; font-size: 12px; flex: none; }
+.player-controls { position: relative; display: flex; flex-direction: column; gap: 4px; }
+.player-transport { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.player-transport .spacer { flex: 1; }
+.player-transport .icon-btn { width: 34px; height: 30px; padding: 0; border-color: transparent; background: transparent; font-size: 15px; }
+.player-transport .icon-btn:hover:not(:disabled) { border-color: var(--line); }
+.player-transport .icon-btn { display: inline-grid; place-items: center; color: var(--text); }
+.player-transport .icon-btn:focus:not(:focus-visible) { border-color: transparent; }
+#player-toggle { width: 36px; height: 36px; border-radius: 50%; font-size: 15px; background: var(--accent); color: var(--accent-ink); }
 #player-toggle:hover { filter: brightness(1.08); }
-.player-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
-/* Seek bar: a thin track filled to --pct in the accent colour. */
-#player-seek { flex: 1; min-width: 60px; height: 18px; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
-#player-seek::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--pct, 0%), var(--panel-2) var(--pct, 0%)); }
-#player-seek::-moz-range-track { height: 4px; border-radius: 2px; background: var(--panel-2); }
-#player-seek::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
-#player-seek::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--accent); border: 0; }
-#player-seek::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); border: 0; }
+.player-track { font-size: 12px; color: var(--text); margin-left: 6px; white-space: nowrap; }
+.player-time { font-size: 12px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+/* Range inputs drawn as thin tracks filled to --pct in the accent colour.
+   The seek bar is the thick one; click or drag anywhere on it to seek. */
+.player input[type="range"] { margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; --h: 4px; --thumb: 12px; }
+.player input[type="range"]::-webkit-slider-runnable-track { height: var(--h); border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--pct, 0%), var(--panel-2) var(--pct, 0%)); }
+.player input[type="range"]::-moz-range-track { height: var(--h); border-radius: 999px; background: var(--panel-2); }
+.player input[type="range"]::-moz-range-progress { height: var(--h); border-radius: 999px; background: var(--accent); }
+.player input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: var(--thumb); height: var(--thumb); margin-top: calc((var(--h) - var(--thumb)) / 2); border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); }
+.player input[type="range"]::-moz-range-thumb { width: var(--thumb); height: var(--thumb); border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); }
+#player-seek { width: 100%; height: 20px; --h: 8px; --thumb: 16px; }
+.player-vol { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
+#player-vol { width: 80px; height: 16px; }
 /* Autoplay switch: the knob shows pause on the left when off and play on
    the right when on. */
 .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: var(--muted); white-space: nowrap; user-select: none; }
@@ -349,14 +347,13 @@ dl.kv dd { margin: 0; }
 /* Live calls: a tinted band across the top of the bar, set apart from the
    recording below it by colour and a rule. */
 .player-live {
-  grid-area: live; margin: -10px calc(-1 * var(--player-pad-x)) 0;
+  margin: -10px calc(-1 * var(--player-pad-x)) 0;
   padding: 6px var(--player-pad-x) 4px; min-width: 0;
   background: color-mix(in srgb, var(--good) 9%, var(--panel));
   border-bottom: 1px solid color-mix(in srgb, var(--good) 35%, var(--line));
 }
-.player.no-rec { row-gap: 0; }
-.player.no-rec .player-live { margin-bottom: -10px; border-bottom: 0; }
-.player-live[hidden], .player-note[hidden], #player-unmute[hidden], .player.no-rec .player-info, .player.no-rec .player-controls > *, .player.no-rec .player-note { display: none; }
+.player.no-rec .player-live { margin-bottom: -8px; border-bottom: 0; }
+.player-live[hidden], .player-note[hidden], #player-unmute[hidden], .player.no-rec .player-head, .player.no-rec .player-controls { display: none; }
 .player-live-head { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .player-live-head .spacer { flex: 1; }
 .player-live .live-tag { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--good); }
@@ -374,14 +371,15 @@ dl.kv dd { margin: 0; }
 }
 /* While live audio plays the recording is paused and set aside, with a
    note laid over its controls. */
-.player.ducked .player-info, .player.ducked .player-controls > :not(#player-close) { opacity: 0.35; filter: grayscale(1); pointer-events: none; }
+.player.ducked .player-info, .player.ducked .player-controls > :not(.player-note) { opacity: 0.35; filter: grayscale(1); pointer-events: none; }
 .player-note {
-  grid-row: 2; grid-column: prev-start / next-end; justify-self: center; z-index: 1;
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1;
   padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
   background: color-mix(in srgb, var(--panel) 80%, transparent); backdrop-filter: blur(2px);
   color: var(--text); font-size: 12.5px; white-space: nowrap; pointer-events: none;
 }
-body.has-live main { padding-bottom: 200px; }
+body.has-player main { padding-bottom: 150px; }
+body.has-live main { padding-bottom: 240px; }
 
 @media (max-width: 720px) {
   .top { gap: 10px; padding: 0 16px; height: auto; flex-wrap: wrap; padding-top: 8px; }
@@ -390,25 +388,13 @@ body.has-live main { padding-bottom: 200px; }
   main { padding: 16px; }
   .scope { --spec-h: 180px; }
   #waterfall { height: 200px; }
-  .player {
-    --player-pad-x: 16px;
-    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
-    grid-template-areas:
-      "live live live live live"
-      "info info info unmute close"
-      "prev play seek next pn";
-  }
-  .player-note { grid-row: 3; }
+  .player { --player-pad-x: 16px; }
   .player-info .player-meta { white-space: normal; }
-  /* Close sits top right, level with the frequency, however many lines
-     the details wrap to. */
-  #player-unmute, #player-close { align-self: start; }
   .player .switch-label { display: none; }
-  .player-seek { flex-direction: column; align-items: stretch; gap: 3px; }
-  .player-time { font-size: 10.5px; text-align: center; line-height: 1.2; }
-  #player-close { justify-self: end; width: 28px; height: 26px; padding: 0; font-size: 12px; }
-  body.has-player main { padding-bottom: 150px; }
-  body.has-live main { padding-bottom: 300px; }
+  #player-vol { width: 56px; }
+  .player-track, .player-time { margin-left: 2px; font-size: 11.5px; }
+  body.has-player main { padding-bottom: 170px; }
+  body.has-live main { padding-bottom: 320px; }
   th, td { padding: 7px 9px; }
 }
 

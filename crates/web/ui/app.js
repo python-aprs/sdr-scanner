@@ -558,16 +558,20 @@
     },
     newer() { return Math.max(0, this.index); },
     older() { return Math.max(0, this.list.length - 1 - this.index); },
+    /** Track n of total, counted from the oldest call in the list: going
+     * back past 1 fetches older calls, which renumbers the same call. */
     renderNav() {
       const more = !!(this.source && this.source.hasMore && this.source.hasMore());
       const older = this.older(), newer = this.newer();
       const prev = $('#player-prev'), next = $('#player-next');
       prev.disabled = older === 0 && !more;
       next.disabled = newer === 0;
-      $('#player-prev-n').textContent = older || more ? `${fmtCount(older)}${more ? '+' : ''}` : '';
-      $('#player-next-n').textContent = newer ? fmtCount(newer) : '';
-      prev.title = older || more ? `Previous: ${older}${more ? '+' : ''} older` : 'No older calls';
-      next.title = newer ? `Next: ${newer} newer` : 'No newer calls';
+      prev.title = older ? 'Previous (older)' : more ? 'Previous: loads older calls' : 'No older calls';
+      next.title = newer ? 'Next (newer)' : 'No newer calls';
+      const track = $('#player-track');
+      const n = this.list.length;
+      track.textContent = n ? `${fmtCount(n - this.index)}/${fmtCount(n)}` : '';
+      track.title = `${older} older and ${newer} newer in this list${more ? ', and more older ones to load' : ''}`;
       const src = $('#player-source');
       src.hidden = !this.source;
       if (this.source) {
@@ -586,7 +590,10 @@
       $('#player-time').textContent = `${clock(t)} / ${clock(dur)}`;
       const toggle = $('#player-toggle');
       const playing = !audio.paused && !audio.ended;
-      toggle.textContent = playing ? '⏸' : '▶';
+      if (toggle.dataset.icon !== (playing ? 'pause' : 'play')) {
+        toggle.dataset.icon = playing ? 'pause' : 'play';
+        toggle.replaceChildren(icon(toggle.dataset.icon));
+      }
       toggle.title = playing ? 'Pause' : 'Play';
       toggle.setAttribute('aria-label', toggle.title);
     },
@@ -598,6 +605,29 @@
       liveBar.render();
     },
   };
+  // Transport icons as inline SVG, so they share one size and weight
+  // (the Unicode glyphs differ from font to font).
+  const ICONS = {
+    play: 'M8 5.5v13l11-6.5z',
+    pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
+    prev: 'M6 5h2.5v14H6zM19 5.5v13L9.5 12z',
+    next: 'M15.5 5H18v14h-2.5zM5 5.5v13l9.5-6.5z',
+  };
+  function icon(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '18'); svg.setAttribute('height', '18');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', ICONS[name]);
+    path.setAttribute('fill', 'currentColor');
+    svg.append(path);
+    return svg;
+  }
+  $('#player-prev').replaceChildren(icon('prev'));
+  $('#player-next').replaceChildren(icon('next'));
+
   /** m:ss for the player's clock. */
   function clock(secs) {
     const s = Math.max(0, Math.floor(secs || 0));
@@ -761,6 +791,7 @@
     const seek = $('#player-seek');
     seek.addEventListener('input', () => { player.seeking = true; $('#audio').currentTime = Number(seek.value); player.renderTime(); });
     seek.addEventListener('change', () => { player.seeking = false; });
+    seek.addEventListener('pointerup', () => { player.seeking = false; });
     for (const ev of ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'loadedmetadata']) {
       $('#audio').addEventListener(ev, () => player.renderTime());
     }
@@ -768,6 +799,15 @@
     const auto = $('#player-auto');
     try { auto.checked = localStorage.getItem(AUTOPLAY_KEY) === '1'; } catch (_) { /* storage blocked */ }
     auto.addEventListener('change', () => { try { localStorage.setItem(AUTOPLAY_KEY, auto.checked ? '1' : '0'); } catch (_) { /* storage blocked */ } });
+    // Recording volume, separate from live audio's. Remembered.
+    const vol = $('#player-vol');
+    try { const v = parseFloat(localStorage.getItem('scanner.playerVolume')); if (Number.isFinite(v)) vol.value = String(v); } catch (_) { /* storage blocked */ }
+    const setVol = () => {
+      $('#audio').volume = Number(vol.value);
+      vol.style.setProperty('--pct', `${Number(vol.value) * 100}%`);
+    };
+    setVol();
+    vol.addEventListener('input', () => { setVol(); try { localStorage.setItem('scanner.playerVolume', vol.value); } catch (_) { /* storage blocked */ } });
   }
   $('#audio').addEventListener('ended', () => { if ($('#player-auto').checked) player.step(1); });
 
