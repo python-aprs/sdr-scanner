@@ -2311,8 +2311,43 @@ mod tests {
             assert!(again.body.is_empty());
         }
         let html = send(&state, Request::get("/").body(Body::empty()).unwrap()).await;
+        assert_eq!(html.headers[header::CACHE_CONTROL], "no-cache");
         let text = String::from_utf8(html.body).unwrap();
-        assert!(text.contains("/assets/app.js"));
+        // Every asset link carries a content version, so a deploy changes
+        // the URL and no cache (browser or Cloudflare) serves the old file.
+        for asset in ["/assets/app.js", "/assets/app.css", "/assets/icon.svg"] {
+            let start = text
+                .find(&format!("\"{asset}?v="))
+                .unwrap_or_else(|| panic!("{asset} is linked with ?v="))
+                + 1;
+            let url = &text[start..start + text[start..].find('"').unwrap()];
+            let r = send(&state, Request::get(url).body(Body::empty()).unwrap()).await;
+            assert_eq!(r.status, StatusCode::OK, "{url}");
+            assert_eq!(
+                r.headers[header::CACHE_CONTROL],
+                "public, max-age=31536000, immutable",
+                "{url}"
+            );
+            // Cloudflare weakens the ETag when it compresses; still a 304.
+            let weak = format!("W/{}", r.headers[header::ETAG].to_str().unwrap());
+            let again = send(
+                &state,
+                Request::get(url)
+                    .header(header::IF_NONE_MATCH, weak)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(again.status, StatusCode::NOT_MODIFIED, "{url}");
+            // A stale or unknown version is revalidated, never cached long.
+            let stale = format!("{asset}?v=0000000000000000");
+            let r = send(
+                &state,
+                Request::get(stale.as_str()).body(Body::empty()).unwrap(),
+            )
+            .await;
+            assert_eq!(r.headers[header::CACHE_CONTROL], "no-cache", "{stale}");
+        }
         assert!(
             !text.contains("<script>"),
             "no inline script (CSP forbids it)"

@@ -45,36 +45,93 @@ pub fn paths() -> impl Iterator<Item = &'static str> {
     ASSETS.iter().map(|a| a.path)
 }
 
-fn etags() -> &'static [String] {
-    static TAGS: OnceLock<Vec<String>> = OnceLock::new();
-    TAGS.get_or_init(|| {
+/// Short content hash of a body, used both as its ETag and as the `?v=`
+/// version in the URLs `index.html` links to.
+fn hash(body: &[u8]) -> String {
+    let d = Sha256::digest(body);
+    d[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Each file's `?v=` version: the hash of its embedded content.
+fn versions() -> &'static [String] {
+    static V: OnceLock<Vec<String>> = OnceLock::new();
+    V.get_or_init(|| ASSETS.iter().map(|a| hash(a.body)).collect())
+}
+
+/// Bodies as served. `index.html` is rewritten once so every link to an
+/// asset carries that asset's content hash (`/assets/app.js?v=…`): a
+/// deploy that changes a file changes its URL, so neither a browser nor
+/// Cloudflare can hand back the old copy.
+fn bodies() -> &'static [Vec<u8>] {
+    static BODIES: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    BODIES.get_or_init(|| {
         ASSETS
             .iter()
             .map(|a| {
-                let d = Sha256::digest(a.body);
-                let hex: String = d[..8].iter().map(|b| format!("{b:02x}")).collect();
-                format!("\"{hex}\"")
+                if a.path != "/" {
+                    return a.body.to_vec();
+                }
+                let mut html = String::from_utf8(a.body.to_vec()).expect("index.html is UTF-8");
+                for (other, v) in ASSETS.iter().zip(versions()).filter(|(o, _)| o.path != "/") {
+                    let quoted = format!("\"{}\"", other.path);
+                    let versioned = format!("\"{}?v={v}\"", other.path);
+                    html = html.replace(&quoted, &versioned);
+                }
+                html.into_bytes()
             })
             .collect()
     })
 }
 
-/// Serve one embedded file. Browsers revalidate each time (`no-cache`) and
-/// get `304 Not Modified` while it is unchanged, which keeps repeat visits
-/// to a few hundred bytes on a metered uplink.
+fn etags() -> &'static [String] {
+    static TAGS: OnceLock<Vec<String>> = OnceLock::new();
+    TAGS.get_or_init(|| {
+        bodies()
+            .iter()
+            .map(|b| format!("\"{}\"", hash(b)))
+            .collect()
+    })
+}
+
+/// One year: the most any cache honours, for URLs whose content can't change.
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+/// Serve one embedded file.
+///
+/// A request whose `?v=` matches the file's current hash gets a one-year
+/// immutable lifetime, so repeat visits cost nothing on the metered uplink.
+/// Everything else, `index.html` above all, is `no-cache`: revalidated each
+/// time and answered `304 Not Modified` while unchanged. Cloudflare adds a
+/// 4-hour browser lifetime to `.js`/`.css` responses below that, which is
+/// why the bare asset URLs went stale after a deploy and why `index.html`
+/// links only to versioned ones.
 pub async fn asset(uri: axum::http::Uri, headers: HeaderMap) -> Response {
     let Some(i) = ASSETS.iter().position(|a| a.path == uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let a = &ASSETS[i];
     let tag = &etags()[i];
+    let versioned = a.path != "/"
+        && uri.query().is_some_and(|q| {
+            q.split('&')
+                .any(|kv| kv.strip_prefix("v=") == Some(versions()[i].as_str()))
+        });
     let mut h = HeaderMap::new();
     h.insert(header::ETAG, HeaderValue::from_str(tag).expect("ascii"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if versioned { IMMUTABLE } else { "no-cache" }),
+    );
+    // Weak comparison (RFC 9110 13.1.2): Cloudflare marks the tag weak
+    // (`W/"…"`) when it compresses, and browsers send that back.
     let matches = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+        .is_some_and(|v| {
+            v.split(',')
+                .map(|t| t.trim())
+                .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag)
+        });
     if matches {
         return (StatusCode::NOT_MODIFIED, h).into_response();
     }
@@ -82,7 +139,7 @@ pub async fn asset(uri: axum::http::Uri, headers: HeaderMap) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static(a.content_type),
     );
-    (StatusCode::OK, h, a.body).into_response()
+    (StatusCode::OK, h, bodies()[i].as_slice()).into_response()
 }
 
 /// Content Security Policy: only this origin's own scripts, styles, media
