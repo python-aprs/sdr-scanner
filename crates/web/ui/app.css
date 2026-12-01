@@ -290,31 +290,62 @@ dl.kv dd { margin: 0; }
 
 /* ---- player ---- */
 /* One grid at every width so the controls keep their places: the live band
-   across the top, then the recording. Wide: info, prev, audio, next, play
-   next, close on one row. Phone: info with play next and close, then prev,
-   audio, next. .player-controls only groups them in the markup. */
+   across the top, then the recording. Wide: info, prev, play, seek, next,
+   autoplay, close on one row. Phone: info and close, then the transport
+   row. .player-controls only groups them in the markup. Our own controls
+   (not the browser's audio widget) so they look like the rest of the app. */
 .player {
   --player-pad-x: 20px;
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-  display: grid; align-items: center; gap: 8px 12px;
-  grid-template-columns: minmax(160px, max-content) auto minmax(0, 1fr) auto auto auto auto;
+  display: grid; align-items: center; gap: 8px 10px;
+  grid-template-columns: minmax(160px, max-content) auto auto minmax(0, 1fr) auto auto auto auto;
   grid-template-areas:
-    "live live live live live live live"
-    "info prev audio next pn unmute close";
+    "live live live live live live live live"
+    "info prev play seek next pn unmute close";
   padding: 10px var(--player-pad-x); background: var(--panel); border-top: 1px solid var(--line);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.2);
 }
 .player-controls { display: contents; }
-.player-info { grid-area: info; display: grid; min-width: 0; }
-.player-info > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-info { grid-area: info; display: grid; min-width: 0; justify-items: start; }
+.player-info > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player audio { display: none; }
 #player-prev { grid-area: prev; }
-.player audio { grid-area: audio; width: 100%; min-width: 0; height: 36px; }
+#player-toggle { grid-area: play; }
+.player-seek { grid-area: seek; display: flex; align-items: center; gap: 10px; min-width: 0; }
 #player-next { grid-area: next; }
-.player .check { grid-area: pn; white-space: nowrap; }
+.player .switch { grid-area: pn; }
 #player-unmute { grid-area: unmute; }
 #player-close { grid-area: close; }
 .player-freq { font-weight: 650; font-size: 15px; }
 .player-meta { color: var(--muted); font-size: 12.5px; }
+.player-source { margin-top: 3px; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.player-source[hidden] { display: none; }
+.player .nav { display: inline-flex; align-items: center; gap: 4px; min-width: 40px; justify-content: center; }
+.player .nav small { font-size: 10.5px; font-family: var(--mono); color: var(--muted); }
+.player .nav small:empty { display: none; }
+#player-toggle { width: 38px; height: 38px; border-radius: 50%; padding: 0; font-size: 17px; background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+#player-toggle:hover { filter: brightness(1.08); }
+.player-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
+/* Seek bar: a thin track filled to --pct in the accent colour. */
+#player-seek { flex: 1; min-width: 60px; height: 18px; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
+#player-seek::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--pct, 0%), var(--panel-2) var(--pct, 0%)); }
+#player-seek::-moz-range-track { height: 4px; border-radius: 2px; background: var(--panel-2); }
+#player-seek::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+#player-seek::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--accent); border: 0; }
+#player-seek::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); border: 0; }
+/* Autoplay switch: the knob shows pause on the left when off and play on
+   the right when on. */
+.switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: var(--muted); white-space: nowrap; user-select: none; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track { position: relative; width: 36px; height: 16px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); transition: background 0.15s; }
+.switch .knob { position: absolute; top: 50%; left: -2px; width: 20px; height: 20px; border-radius: 50%; transform: translateY(-50%); background: var(--muted); color: var(--panel); display: grid; place-items: center; font-size: 9px; transition: left 0.15s, background 0.15s; }
+.switch .knob::before { content: '\23F8\FE0E'; }
+.switch input:checked + .track { background: color-mix(in srgb, var(--bad) 30%, var(--panel-2)); border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
+.switch input:checked + .track .knob { left: 18px; background: var(--bad); color: #fff; }
+.switch input:checked + .track .knob::before { content: '\25B6\FE0E'; }
+.switch input:checked ~ .switch-label { color: var(--text); }
+.switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .switch .track, .switch .knob { transition: none; } }
 /* Live calls: a tinted band across the top of the bar, set apart from the
    recording below it by colour and a rule. */
 .player-live {
@@ -361,18 +392,20 @@ body.has-live main { padding-bottom: 200px; }
   #waterfall { height: 200px; }
   .player {
     --player-pad-x: 16px;
-    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
     grid-template-areas:
       "live live live live live"
-      "info info pn unmute close"
-      "prev audio audio audio next";
+      "info info info unmute close"
+      "prev play seek next pn";
   }
   .player-note { grid-row: 3; }
   .player-info .player-meta { white-space: normal; }
-  /* Play next and close sit top right, level with the frequency, however
-     many lines the details wrap to. */
-  .player .check, #player-unmute, #player-close { align-self: start; }
-  .player .check { justify-self: end; min-height: 30px; }
+  /* Close sits top right, level with the frequency, however many lines
+     the details wrap to. */
+  #player-unmute, #player-close { align-self: start; }
+  .player .switch-label { display: none; }
+  .player-seek { flex-direction: column; align-items: stretch; gap: 3px; }
+  .player-time { font-size: 10.5px; text-align: center; line-height: 1.2; }
   #player-close { justify-self: end; width: 28px; height: 26px; padding: 0; font-size: 12px; }
   body.has-player main { padding-bottom: 150px; }
   body.has-live main { padding-bottom: 300px; }

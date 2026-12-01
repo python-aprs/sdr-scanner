@@ -515,11 +515,17 @@
     try { return document.createElement('audio').canPlayType('audio/ogg; codecs=opus') !== ''; } catch (_) { return false; }
   })();
   const playUrl = (r) => (r.opus_path && playsOpus ? r.audio_url : r.wav_url);
+  // The playlist is the list a recording was started from (newest first),
+  // with a source saying which filters made it and how to fetch more of
+  // it: "next" is newer (index - 1), "previous" older (index + 1).
+  const AUTOPLAY_KEY = 'scanner.autoplay';
   const player = {
     list: [], index: -1,
+    source: null,  // { label, title, more?: () => Promise<boolean>, hasMore?: () => bool }
     open: false,   // a recording is loaded (the bar can also be up for live audio alone)
-    play(list, index) {
+    play(list, index, source) {
       this.list = list; this.index = index;
+      if (source !== undefined) this.source = source || null;
       const r = list[index];
       if (!r) return;
       const audio = $('#audio');
@@ -530,15 +536,59 @@
       liveBar.render();
       $('#player-freq').textContent = `${MHZ(r.freq_hz)} MHz`;
       const when = nsDate(r.start_ns);
-      $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, fmtSecs(r.audio_secs), callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`]
+      $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`]
         .filter(Boolean).join(' · ');
+      this.dur = r.audio_secs || 0;
+      this.renderNav();
+      this.renderTime();
       document.querySelectorAll('tr.playing, li.playing').forEach((el) => el.classList.remove('playing'));
       document.querySelectorAll(`[data-rec="${r.id}"]`).forEach((el) => el.classList.add('playing'));
     },
-    step(d) {
-      // The list is newest first, so "next" (newer) is index - 1.
-      const i = this.index - d;
+    /** d = +1 for newer, -1 for older; fetches more of the list at the old end. */
+    async step(d) {
+      let i = this.index - d;
+      if (i >= this.list.length && this.source && this.source.hasMore && this.source.hasMore()) {
+        const btn = $('#player-prev');
+        btn.disabled = true;
+        try { await this.source.more(); } catch (_) { /* stays put */ }
+        i = this.index - d;
+      }
       if (i >= 0 && i < this.list.length) this.play(this.list, i);
+      else this.renderNav();
+    },
+    newer() { return Math.max(0, this.index); },
+    older() { return Math.max(0, this.list.length - 1 - this.index); },
+    renderNav() {
+      const more = !!(this.source && this.source.hasMore && this.source.hasMore());
+      const older = this.older(), newer = this.newer();
+      const prev = $('#player-prev'), next = $('#player-next');
+      prev.disabled = older === 0 && !more;
+      next.disabled = newer === 0;
+      $('#player-prev-n').textContent = older || more ? `${fmtCount(older)}${more ? '+' : ''}` : '';
+      $('#player-next-n').textContent = newer ? fmtCount(newer) : '';
+      prev.title = older || more ? `Previous: ${older}${more ? '+' : ''} older` : 'No older calls';
+      next.title = newer ? `Next: ${newer} newer` : 'No newer calls';
+      const src = $('#player-source');
+      src.hidden = !this.source;
+      if (this.source) {
+        src.textContent = this.source.filtered ? `Filtered: ${this.source.label}` : this.source.label;
+        src.title = this.source.title || `Previous and next follow: ${this.source.label}`;
+      }
+    },
+    renderTime() {
+      const audio = $('#audio');
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : this.dur;
+      const t = Math.min(audio.currentTime || 0, dur || Infinity);
+      const seek = $('#player-seek');
+      seek.max = String(dur || 0);
+      if (!this.seeking) seek.value = String(t);
+      seek.style.setProperty('--pct', `${dur ? (t / dur) * 100 : 0}%`);
+      $('#player-time').textContent = `${clock(t)} / ${clock(dur)}`;
+      const toggle = $('#player-toggle');
+      const playing = !audio.paused && !audio.ended;
+      toggle.textContent = playing ? '⏸' : '▶';
+      toggle.title = playing ? 'Pause' : 'Play';
+      toggle.setAttribute('aria-label', toggle.title);
     },
     close() {
       const audio = $('#audio');
@@ -548,6 +598,11 @@
       liveBar.render();
     },
   };
+  /** m:ss for the player's clock. */
+  function clock(secs) {
+    const s = Math.max(0, Math.floor(secs || 0));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
 
   // A live transmission interrupts a recording: pause it while live audio
   // plays, and pick it up again RESUME_MS after the last of it is heard.
@@ -698,10 +753,26 @@
   $('#player-prev').onclick = () => player.step(-1);
   $('#player-next').onclick = () => player.step(1);
   $('#player-close').onclick = () => player.close();
+  $('#player-toggle').onclick = () => {
+    const audio = $('#audio');
+    if (audio.paused || audio.ended) audio.play().catch(() => {}); else audio.pause();
+  };
+  {
+    const seek = $('#player-seek');
+    seek.addEventListener('input', () => { player.seeking = true; $('#audio').currentTime = Number(seek.value); player.renderTime(); });
+    seek.addEventListener('change', () => { player.seeking = false; });
+    for (const ev of ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'loadedmetadata']) {
+      $('#audio').addEventListener(ev, () => player.renderTime());
+    }
+    // Autoplay: when a call ends, play the next (newer) one. Remembered.
+    const auto = $('#player-auto');
+    try { auto.checked = localStorage.getItem(AUTOPLAY_KEY) === '1'; } catch (_) { /* storage blocked */ }
+    auto.addEventListener('change', () => { try { localStorage.setItem(AUTOPLAY_KEY, auto.checked ? '1' : '0'); } catch (_) { /* storage blocked */ } });
+  }
   $('#audio').addEventListener('ended', () => { if ($('#player-auto').checked) player.step(1); });
 
-  function playButton(list, index) {
-    return h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); player.play(list, index); } }, '▶');
+  function playButton(list, index, source) {
+    return h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); player.play(list, index, source); } }, '▶');
   }
 
   // ---------- views ----------
@@ -1037,7 +1108,7 @@
         recentBody.replaceChildren(items.length ? h('ul', { class: 'rec-list' }, items.map((r, i) => {
           const when = nsDate(r.start_ns);
           return h('li', { dataset: { rec: r.id } },
-            canAudio() ? playButton(items, i) : null,
+            canAudio() ? playButton(items, i, { label: 'Latest recordings', title: 'Previous and next follow the latest recordings on the Live page' }) : null,
             h('span', { class: 'f' }, MHZ(r.freq_hz, 4)),
             h('span', { class: 'meta' }, [timeFmt.format(when), r.channel || channelName(r.freq_hz), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')));
         })) : h('div', { class: 'empty' }, 'No recordings yet.'));
@@ -1122,6 +1193,27 @@
     if (params.get('call')) q.set('callsign', params.get('call'));
     if (params.get('starred') === '1') q.set('starred', 'true');
     return q;
+  }
+
+  /** The Recordings filters in a few words, for the player's playlist
+   * chip ("All recordings" with none). `full` spells out every filter. */
+  function recordingFilterLabel(params, full) {
+    const parts = [];
+    const f = parseFloat(params.get('freq'));
+    if (!isNaN(f)) {
+      const name = channelName(f * 1e6);
+      parts.push(name && !full ? name : `${MHZ(f * 1e6, 4)} ±${Math.round(parseFloat(params.get('tol') || '0.005') * 1000)} kHz`);
+    }
+    if (params.get('since') || params.get('until')) parts.push('time range');
+    if (params.get('min')) parts.push(`≥ ${params.get('min')} s`);
+    if (params.get('tone')) parts.push(`tone ${params.get('tone')}`);
+    if (params.get('dtmf')) parts.push(`DTMF ${params.get('dtmf')}`);
+    if (params.get('tg')) parts.push(`TG ${params.get('tg')}`);
+    if (params.get('radio')) parts.push(`radio ${params.get('radio')}`);
+    if (params.get('call')) parts.push(params.get('call'));
+    if (params.get('starred') === '1') parts.push('starred');
+    if (!parts.length) return 'All recordings';
+    return full || parts.length <= 2 ? parts.join(' · ') : `${parts.slice(0, 2).join(' · ')} +${parts.length - 2}`;
   }
 
   /** What a digital call said about itself, as one line. DMR: timeslot,
@@ -1569,7 +1661,16 @@
 
     const items = [];
     let next = null, lastDay = null;
+    // What previous/next in the player follow when a call is played here.
+    const source = {
+      label: recordingFilterLabel(params),
+      filtered: recordingFilterLabel(params) !== 'All recordings',
+      title: `Previous and next follow the Recordings list: ${recordingFilterLabel(params, true)}`,
+      hasMore: () => next !== null,
+      more: () => load(),
+    };
     async function load() {
+      if (more.disabled) return;
       const q = recordingQuery(params);
       q.set('limit', '100');
       if (next !== null) q.set('before_id', String(next));
@@ -1584,7 +1685,7 @@
           const day = dayLabel(when);
           if (day !== lastDay) { lastDay = day; tbody.append(h('tr', { class: 'day' }, h('td', { colspan: 10 }, day))); }
           // Rows can be deleted, so look the index up when clicked.
-          const play = () => player.play(items, items.indexOf(r));
+          const play = () => player.play(items, items.indexOf(r), source);
           const tr = h('tr', { dataset: { rec: r.id }, class: canAudio() ? 'clickable' : '', onclick: canAudio() ? play : null },
             h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
             h('td', { class: 'star-cell' }, starControl(r)),
@@ -1611,6 +1712,7 @@
         if (player.list.length && player.open) {
           const cur = player.list[player.index];
           if (cur) document.querySelectorAll(`[data-rec="${cur.id}"]`).forEach((el) => el.classList.add('playing'));
+          if (player.list === items) player.renderNav();
         }
       } catch (e) {
         status.hidden = false; status.textContent = e.message;
@@ -1649,6 +1751,7 @@
       if (player.list === items && player.open) {
         if (player.index === i) player.close();
         else if (player.index > i) player.index -= 1;
+        player.renderNav();
       }
       items.splice(i, 1);
       // Drop the day heading too when this was its last row.
@@ -1671,8 +1774,8 @@
       const row = tbody.querySelector(`[data-rec="${id}"]`);
       if (row) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       if (!canAudio()) return;
-      if (i >= 0) { player.play(items, i); return; }
-      try { player.play([await api(`/recordings/${id}`)], 0); } catch (_) { /* gone since */ }
+      if (i >= 0) { player.play(items, i, source); return; }
+      try { player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the table, so there is no previous or next' }); } catch (_) { /* gone since */ }
     }
     return () => timeline.dispose();
   }
