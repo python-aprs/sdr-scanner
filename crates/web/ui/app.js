@@ -795,13 +795,16 @@
         ? h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.cycle(r.key) }, '\u{1F3A7}')
         : null;
       e.dot = h('i', { class: 'air-dot', 'aria-hidden': 'true' });
-      e.freq = h('span', {});
+      // The frequency opens this channel's recordings, where they're visible.
+      e.freq = canRecordings()
+        ? h('a', { class: 'freq-link', href: `#/recordings?freq=${MHZ(r.key, 4)}`, title: 'Recordings on this channel' })
+        : h('span', {});
       e.name = h('span', { class: 'n' });
       e.t = h('span', { class: 't' });
       e.mode = h('span', { class: 'badge mode' });
-      e.info = h('div', { class: 'info' }, e.name, e.mode, h('span', { class: 'spacer' }),
+      e.info = h('div', { class: 'info' }, e.name, h('span', { class: 'spacer' }),
         isAdmin() ? confirmButton('Lock out', 'Sure?', () => editChannel(r.key, { locked_out: true }), 'mini danger lock-btn') : null,
-        canRecordings() ? h('a', { class: 'icon-btn tape', href: `#/recordings?freq=${MHZ(r.key, 4)}`, title: 'Recordings on this channel', 'aria-label': 'Recordings on this channel' }, '\u{1F4FC}') : null);
+        e.mode);
       e.bar = h('i', {});
       e.snr = h('div', { class: 'snr' }, e.bar);
       e.li = h('li', {},

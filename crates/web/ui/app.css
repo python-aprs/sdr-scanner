@@ -238,8 +238,8 @@ tr.clickable { cursor: pointer; }
 .active-list .info .n { min-width: 0; flex: 0 1 auto; }
 .active-list .info .badge { margin-right: 0; flex: none; }
 .active-list .info .spacer { flex: 1; }
-.active-list .tape { padding: 2px 6px; font-size: 13px; text-decoration: none; flex: none; }
-.active-list .tape:hover { text-decoration: none; }
+.active-list .freq-link { color: inherit; }
+.active-list .freq-link:hover { color: var(--accent); }
 .active-list .snr { grid-row: 3; }
 .active-list li.hanging .f, .active-list li.hanging .n, .active-list li.hanging .snr { opacity: 0.55; }
 .active-list li.hanging .snr i { background: var(--muted); }
