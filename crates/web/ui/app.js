@@ -576,6 +576,8 @@
   const REC_AROUND_MS = 10 * 60e3;
   // Crosshair lines' dash pattern, CSS px.
   const CROSS_DASH = [5, 4];
+  // The dark theme's --muted and --grid, for labels on the (always dark) waterfall.
+  const WF_MUTED = '#8c9bb0', WF_GRID = 'rgba(140, 155, 176, 0.16)';
   const waterfallLabels = h('canvas', { class: 'wf-times', 'aria-hidden': 'true' });
   const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallLabels);
 
@@ -681,11 +683,15 @@
       // Grid: every 10 dB, and a frequency step that gives ~6-10 labels.
       ctx.strokeStyle = css('--grid'); ctx.lineWidth = 1; ctx.fillStyle = css('--muted');
       ctx.font = `${11 * dpr}px ${css('--mono')}`;
+      const right = labelsRight();
+      const ax = right ? w - 4 * dpr : 4 * dpr, tagAlign = right ? 'right' : 'left', tagX = right ? w - 2 * dpr : 2 * dpr;
+      ctx.textAlign = tagAlign;
       for (let db = Math.ceil(lo / 10) * 10; db <= hi; db += 10) {
         const y = Math.round(yOf(db)) + 0.5;
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-        if ((hy === null || Math.abs(y - 8 * dpr - hy) > 16 * dpr) && (peakY === null || Math.abs(y - 8 * dpr - peakY) > 16 * dpr)) ctx.fillText(`${db}`, 4 * dpr, y - 3 * dpr);
+        if ((hy === null || Math.abs(y - 8 * dpr - hy) > 16 * dpr) && (peakY === null || Math.abs(y - 8 * dpr - peakY) > 16 * dpr)) ctx.fillText(`${db}`, ax, y - 3 * dpr);
       }
+      ctx.textAlign = 'left';
       const spanHz = frame.stop - frame.start;
       const steps = [10e3, 25e3, 50e3, 100e3, 250e3, 500e3, 1e6, 2e6];
       const step = steps.find((s) => spanHz / s <= (w / dpr) / 90) || 5e6;
@@ -749,7 +755,7 @@
           // Kept clear of the pointer's tag.
           let pty = Math.max(peakY, 9 * dpr);
           if (tagY !== null && Math.abs(pty - tagY) < 17 * dpr) pty = pty <= tagY ? tagY - 17 * dpr : tagY + 17 * dpr;
-          axisTag(ctx, `${Math.round(peak)} dB peak`, 2 * dpr, Math.min(Math.max(pty, 9 * dpr), axisY - 9 * dpr), 'left', dpr, true);
+          axisTag(ctx, `${Math.round(peak)} dB peak`, tagX, Math.min(Math.max(pty, 9 * dpr), axisY - 9 * dpr), tagAlign, dpr, true);
         }
         if (hy !== null) {
           const y = Math.round(hy) + 0.5;
@@ -757,17 +763,18 @@
           ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
           ctx.setLineDash([]);
           const db = lo + ((H - 18 * dpr - hy) / (H - 18 * dpr)) * (hi - lo);
-          axisTag(ctx, `${Math.round(db)} dB`, 2 * dpr, tagY, 'left', dpr);
+          axisTag(ctx, `${Math.round(db)} dB`, tagX, tagY, tagAlign, dpr);
         }
       }
     }
 
     /** A crosshair's value on an axis: accent text on a box of the panel
-     * colour, `align` 'left' (x is the box's left edge) or 'center'. */
+     * colour, `align` 'left' (x is the box's left edge), 'right' (its
+     * right edge) or 'center'. */
     function axisTag(ctx, text, x, y, align, dpr, dashed) {
       ctx.font = `${11 * dpr}px ${css('--mono')}`;
       const tw = ctx.measureText(text).width, pad = 4 * dpr, bh = 15 * dpr;
-      const x0 = align === 'center' ? x - tw / 2 - pad : x;
+      const x0 = align === 'center' ? x - tw / 2 - pad : align === 'right' ? x - tw - 2 * pad : x;
       ctx.fillStyle = css('--panel');
       ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1 * dpr;
       if (dashed) ctx.setLineDash([1 * dpr, 2 * dpr]);
@@ -777,6 +784,10 @@
       ctx.fillText(text, x0 + pad, y + 0.5 * dpr);
       ctx.textBaseline = 'alphabetic';
     }
+
+    /** Axis labels move to the right edge while the pointer is on the left
+     * half, so they never sit under it. */
+    function labelsRight() { return !!hover && hover.x < spec.getBoundingClientRect().width / 2; }
 
     /** The waterfall row at `y` (CSS px from its top): when it arrived and
      * the y of its middle. Below the oldest row, that row. Undefined t when
@@ -869,8 +880,9 @@
         for (const pass of [true, false]) {
           for (const l of labels) {
             if (l.pause !== pass) continue;
-            // A pause's label names the older rows, so it sits just under the line.
-            l.labelY = Math.min(Math.max(l.y + (l.pause ? half + dpr : 0), half), H - half);
+            // Like the dB axis, a round time sits just above its grid line; a
+            // pause's label names the older rows, so it sits just under its line.
+            l.labelY = Math.min(Math.max(l.y + (l.pause ? half + dpr : -8 * dpr), half), H - half);
             if (clear(l.labelY, near) && placed.every((p) => p === hTag || Math.abs(p.labelY - l.labelY) >= minGap * 0.6)) placed.push(l);
           }
         }
@@ -882,22 +894,24 @@
           ctx.setLineDash([]);
         }
       }
-      ctx.font = `${10.5 * dpr}px ${css('--mono')}`;
+      // The same type as the dB axis. The waterfall is dark in either theme,
+      // so its colours are the dark theme's.
+      const right = labelsRight();
+      ctx.font = `${11 * dpr}px ${css('--mono')}`;
       ctx.textBaseline = 'middle';
+      ctx.textAlign = right ? 'right' : 'left';
+      const ax = right ? w - 4 * dpr : 4 * dpr;
       for (const l of placed) {
         if (l === hTag) continue;
-        const text = (l.fmt || timeFmt).format(new Date(l.t));
-        const x = 7 * dpr, y = l.labelY;
-        if (!l.top) {
-          ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1 * dpr;
-          ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(4 * dpr, Math.round(l.y) + 0.5); ctx.stroke();
+        if (!l.top && !l.pause) {
+          ctx.strokeStyle = WF_GRID; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(w, Math.round(l.y) + 0.5); ctx.stroke();
         }
-        ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-        ctx.strokeText(text, x, y);
-        ctx.fillStyle = 'rgba(255,255,255,0.82)';
-        ctx.fillText(text, x, y);
+        ctx.fillStyle = WF_MUTED;
+        ctx.fillText((l.fmt || timeFmt).format(new Date(l.t)), ax, l.labelY);
       }
-      if (hTag) axisTag(ctx, timeFmt.format(new Date(hTag.t)), 2 * dpr, hTag.labelY, 'left', dpr);
+      ctx.textAlign = 'left';
+      if (hTag) axisTag(ctx, timeFmt.format(new Date(hTag.t)), right ? w - 2 * dpr : 2 * dpr, hTag.labelY, right ? 'right' : 'left', dpr);
     }
 
     function onSpectrum(f) {
