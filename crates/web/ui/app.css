@@ -133,14 +133,11 @@ body.has-player main { padding-bottom: 110px; }
 
 /* ---- spectrum ---- */
 .scope { position: relative; user-select: none; --spec-h: 230px; }
-.scope canvas { display: block; width: 100%; }
+.scope canvas { display: block; width: 100%; -webkit-touch-callout: none; }
 #spectrum { height: var(--spec-h); cursor: crosshair; }
 #waterfall { height: 260px; image-rendering: auto; border-top: 1px solid var(--line); cursor: crosshair; }
-.scope-tip {
-  position: absolute; pointer-events: none; z-index: 2;
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px;
-  padding: 5px 8px; font-size: 12px; white-space: nowrap; box-shadow: var(--shadow);
-}
+.wf-wrap { position: relative; }
+.scope canvas.wf-times { position: absolute; left: 0; right: 0; bottom: 0; top: 1px; width: 100%; height: calc(100% - 1px); pointer-events: none; }
 .scope-empty {
   position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 20px;
 }
