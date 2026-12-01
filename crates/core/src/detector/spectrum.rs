@@ -54,16 +54,10 @@ impl Spectrum {
         };
         let (neg, pos) = self.raw.split_at_mut(h);
         // Bins 0..h (DC and positive) go to the upper half, h..n to the lower.
+        // Interior bins in two branch-free runs the compiler can vectorise.
         pos[0] = hann(x[n - 1], x[0], x[1]);
-        for (k, w) in x.windows(3).enumerate() {
-            let k = k + 1;
-            let v = hann(w[0], w[1], w[2]);
-            if k < h {
-                pos[k] = v;
-            } else {
-                neg[k - h] = v;
-            }
-        }
+        hann_run(&x[..=h], &mut pos[1..]);
+        hann_run(&x[h - 1..], &mut neg[..h - 1]);
         neg[h - 1] = hann(x[n - 2], x[n - 1], x[0]);
         let w = self.notch;
         if w > 0 && h > w + 1 {
@@ -126,5 +120,18 @@ impl Spectrum {
                 10.0 * (p / n2).max(1e-30).log10()
             })
             .collect()
+    }
+}
+
+/// `out[i]` = Hann-windowed power of bin `x[i + 1]` from it and its two
+/// neighbours, for `out.len() == x.len() - 2`. The same operations, in the
+/// same order, as `Complex32` arithmetic, written on the parts so the loop
+/// vectorises.
+fn hann_run(x: &[Complex32], out: &mut [f32]) {
+    debug_assert_eq!(out.len() + 2, x.len());
+    for (o, ((p, c), nx)) in out.iter_mut().zip(x.iter().zip(&x[1..]).zip(&x[2..])) {
+        let re = (c.re - (p.re + nx.re) * 0.5) * 0.5;
+        let im = (c.im - (p.im + nx.im) * 0.5) * 0.5;
+        *o = re * re + im * im;
     }
 }

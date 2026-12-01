@@ -116,8 +116,7 @@ impl Receiver {
         self.hist.extend_from_slice(&self.tmp2);
         for i in 0..self.tmp2.len() {
             let w = &self.hist[i..i + n];
-            self.buf
-                .push(w.iter().zip(&self.rrc).map(|(a, b)| a * b).sum());
+            self.buf.push(crate::dsp::dot(w, &self.rrc));
         }
         let drop = self.hist.len() - (n - 1);
         self.hist.drain(..drop);

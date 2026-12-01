@@ -3,6 +3,7 @@
 
 use super::spectrum::Spectrum;
 use crate::channelizer::BankParams;
+use rayon::prelude::*;
 
 /// Median of an exponential-ish smoothed noise PSD sits below its mean; this
 /// converts the per-segment median to a mean estimate. Measured by
@@ -23,6 +24,12 @@ pub(super) struct NoiseFloor {
     /// Per segment: its level this block (from its median bin).
     level: Vec<f32>,
     scratch: Vec<f32>,
+    /// Scratch: sort keys for medians.
+    keys: Vec<i32>,
+    /// Scratch: per segment, its median bin this block and smoothed.
+    medians: Vec<(f32, f32)>,
+    /// Find the segments' medians on the rayon pool.
+    pub parallel: bool,
     /// Scratch: each segment's mean power this block.
     power: Vec<f32>,
     /// Band-wide noise this block over the floor, at least 1 (see
@@ -55,6 +62,9 @@ impl NoiseFloor {
             floor: vec![0.0; nseg],
             level: vec![0.0; nseg],
             scratch: Vec::new(),
+            keys: Vec::new(),
+            medians: Vec::with_capacity(nseg),
+            parallel: false,
             power: Vec::with_capacity(nseg),
             common: 1.0,
             band_power: 0.0,
@@ -75,17 +85,32 @@ impl NoiseFloor {
     /// of the band at once (gain change, overload, a stream restart):
     /// nothing new may start in such a block.
     pub fn update(&mut self, sp: &Spectrum, alpha: f32, first: bool) -> bool {
+        // Each segment's median bin this block and in the smoothed
+        // spectrum: the bulk of the detector's work, and independent per
+        // segment.
+        let medians = |keys: &mut Vec<i32>, &(a, b): &(usize, usize)| {
+            let stride = ((b - a) / 512).max(1);
+            let raw = median(sp.raw[a..b].iter().step_by(stride).copied(), keys);
+            let psd = median(sp.psd[a..b].iter().step_by(stride).copied(), keys);
+            (raw.unwrap_or(0.0), psd.unwrap_or(0.0))
+        };
+        if self.parallel {
+            self.bounds
+                .par_iter()
+                .map_init(Vec::new, medians)
+                .collect_into_vec(&mut self.medians);
+        } else {
+            self.medians.clear();
+            for seg in &self.bounds {
+                let m = medians(&mut self.keys, seg);
+                self.medians.push(m);
+            }
+        }
         let mut risen = 0usize;
-        for (i, &(a, b)) in self.bounds.iter().enumerate() {
+        for (i, &(raw, psd)) in self.medians.iter().enumerate() {
             // The whole segment's level this block, from its median bin:
             // signals occupy too few bins to move it.
-            self.scratch.clear();
-            let stride = ((b - a) / 512).max(1);
-            self.scratch
-                .extend(sp.raw[a..b].iter().step_by(stride).copied());
-            let mid = self.scratch.len() / 2;
-            let (_, m, _) = self.scratch.select_nth_unstable_by(mid, f32::total_cmp);
-            let level = *m * RAW_MEDIAN_TO_MEAN;
+            let level = raw * RAW_MEDIAN_TO_MEAN;
             self.level[i] = level;
             {
                 let f = &mut self.floor[i];
@@ -98,13 +123,7 @@ impl NoiseFloor {
                     continue;
                 }
             }
-            self.scratch.clear();
-            let stride = ((b - a) / 512).max(1);
-            self.scratch
-                .extend(sp.psd[a..b].iter().step_by(stride).copied());
-            let mid = self.scratch.len() / 2;
-            let (_, m, _) = self.scratch.select_nth_unstable_by(mid, f32::total_cmp);
-            let est = *m * MEDIAN_TO_MEAN;
+            let est = psd * MEDIAN_TO_MEAN;
             // Grow slowly, fall fast: a burst of signals in a segment must not
             // drag the floor up, but a gain drop should be followed quickly.
             let f = &mut self.floor[i];
@@ -152,22 +171,16 @@ impl NoiseFloor {
     ///
     /// Also sets `band_power`.
     fn common_ratio(&mut self, sp: &Spectrum) -> f32 {
-        let median = |v: &mut Vec<f32>| -> f32 {
-            if v.is_empty() {
-                return 1.0;
-            }
-            let mid = v.len() / 2;
-            *v.select_nth_unstable_by(mid, f32::total_cmp).1
-        };
-        self.scratch.clear();
-        self.scratch.extend(
+        let keys = &mut self.keys;
+        let by_median = median(
             self.level
                 .iter()
                 .zip(&self.floor)
                 .filter(|&(&l, &f)| f > 0.0 && l > 0.0)
                 .map(|(&l, &f)| l / f),
-        );
-        let by_median = median(&mut self.scratch);
+            keys,
+        )
+        .unwrap_or(1.0);
         self.scratch.clear();
         self.power.clear();
         for (&(a, b), &f) in self.bounds.iter().zip(&self.floor) {
@@ -177,12 +190,8 @@ impl NoiseFloor {
                 self.power.push(mean);
             }
         }
-        let by_mean = median(&mut self.scratch);
-        self.band_power = if self.power.is_empty() {
-            0.0
-        } else {
-            median(&mut self.power)
-        };
+        let by_mean = median(self.scratch.iter().copied(), keys).unwrap_or(1.0);
+        self.band_power = median(self.power.iter().copied(), keys).unwrap_or(0.0);
         by_median.max(by_mean).max(1.0)
     }
 
@@ -195,4 +204,23 @@ impl NoiseFloor {
             .map(|&f| 10.0 * (f / n2).max(1e-30).log10())
             .collect()
     }
+}
+
+/// The median (element `len / 2` in `f32::total_cmp` order) of `values`,
+/// or `None` if there are none. Selects on integer keys in `keys`
+/// (reused scratch), which compare much faster than floats.
+fn median(values: impl Iterator<Item = f32>, keys: &mut Vec<i32>) -> Option<f32> {
+    // f32::total_cmp's key: flip the magnitude bits of negatives. Applying
+    // it twice gives the bits back.
+    fn key(b: i32) -> i32 {
+        b ^ (((b >> 31) as u32) >> 1) as i32
+    }
+    keys.clear();
+    keys.extend(values.map(|v| key(v.to_bits() as i32)));
+    if keys.is_empty() {
+        return None;
+    }
+    let mid = keys.len() / 2;
+    let k = *keys.select_nth_unstable(mid).1;
+    Some(f32::from_bits(key(k) as u32))
 }

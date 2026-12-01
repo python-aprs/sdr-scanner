@@ -518,6 +518,12 @@ impl Detector {
         }
     }
 
+    /// Spread the per-block noise-floor work over the rayon pool (off by
+    /// default). The result is the same either way.
+    pub fn set_parallel(&mut self, on: bool) {
+        self.floor.parallel = on;
+    }
+
     /// Noise floor (dB per bin, relative to a full-scale tone reading 0 dB)
     /// at each segment.
     pub fn floor_db(&self) -> Vec<f32> {

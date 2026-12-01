@@ -3,12 +3,17 @@
 //!
 //! [`Scanner::push`] is fed IQ samples in any chunk size and appends
 //! [`Output`] records (transmission open, audio, close) for a writer to turn
-//! into files. Channel chains run in parallel on the rayon pool.
+//! into files.
+//!
+//! With `parallel` on, the work is spread over the rayon pool two ways:
+//! the forward FFT of each block runs alongside the detector and channel
+//! chains of the block before it (so outputs lag the input by one block),
+//! and channel chains run in parallel with each other.
 
 mod channel;
 
 use crate::afsk::Frame;
-use crate::channelizer::{Analyzer, BankParams, Block, FilterBank};
+use crate::channelizer::{Analyzer, BankParams, Block, FilterBank, ForwardFft};
 use crate::clock::SampleClock;
 use crate::config::{Slot, SlotOrigin};
 use crate::demod;
@@ -22,6 +27,9 @@ use rayon::prelude::*;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::SystemTime;
+
+/// Chains at which `on_block` processes them on the rayon pool.
+const PARALLEL_CHAINS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScannerConfig {
@@ -211,6 +219,12 @@ pub struct Scanner {
     cfg: ScannerConfig,
     bank: FilterBank,
     analyzer: Analyzer,
+    /// Forward FFT for the windows the analyzer cuts (`None` only while it
+    /// runs on another thread).
+    fft: Option<ForwardFft>,
+    /// The newest block, transformed but not yet processed: with
+    /// `parallel`, the next block's FFT runs while this one is processed.
+    ahead: Option<Block>,
     detector: Detector,
     clock: SampleClock,
     /// Recent blocks for pre-roll, oldest first.
@@ -250,11 +264,14 @@ impl Scanner {
         t0: SystemTime,
         plan: &[Slot],
     ) -> Self {
-        let detector = Detector::new(cfg.detector.clone(), params, center_freq, plan);
+        let mut detector = Detector::new(cfg.detector.clone(), params, center_freq, plan);
+        detector.set_parallel(cfg.parallel);
         let history_len = detector.preroll_blocks() as usize + 1;
         Scanner {
             bank: FilterBank::new(params, cfg.min_channel_rate),
             analyzer: Analyzer::new(params),
+            fft: Some(ForwardFft::new(params.n)),
+            ahead: None,
             clock: SampleClock::new(t0, params.sample_rate),
             detector,
             history: VecDeque::with_capacity(history_len + 1),
@@ -345,11 +362,33 @@ impl Scanner {
     /// Feed IQ samples.
     pub fn push(&mut self, samples: &[Complex32], out: &mut Vec<Output>) {
         self.stats.samples += samples.len() as u64;
-        let mut blocks = Vec::new();
+        let mut windows = Vec::new();
         let spare = &mut self.spare;
         self.analyzer
-            .push(samples, || spare.pop(), |b| blocks.push(b));
-        for b in blocks {
+            .push_windows(samples, || spare.pop(), |b| windows.push(b));
+        let mut fft = self.fft.take().expect("forward FFT in use");
+        for mut w in windows {
+            if !self.cfg.parallel {
+                fft.run(&mut w);
+                self.on_block(w, out);
+                continue;
+            }
+            // The FFT and a block's processing each take a good share of a
+            // core on a small machine: overlap them.
+            match self.ahead.take() {
+                Some(prev) => {
+                    rayon::join(|| fft.run(&mut w), || self.on_block(prev, out));
+                }
+                None => fft.run(&mut w),
+            }
+            self.ahead = Some(w);
+        }
+        self.fft = Some(fft);
+    }
+
+    /// Process the block held back by the FFT overlap, if any.
+    fn catch_up(&mut self, out: &mut Vec<Output>) {
+        if let Some(b) = self.ahead.take() {
             self.on_block(b, out);
         }
     }
@@ -488,6 +527,7 @@ impl Scanner {
 
     /// End of stream: close all open transmissions.
     pub fn finish(&mut self, out: &mut Vec<Output>) {
+        self.catch_up(out);
         if let Some(last) = self.last_block {
             let mut events = std::mem::take(&mut self.events);
             events.clear();
@@ -521,10 +561,12 @@ impl Scanner {
 
         // Existing chains process this block (new chains catch up from
         // history when they open, below).
-        // Each chain is ~50 µs of work per block; below a dozen chains the
-        // fan-out costs more than it saves.
+        // A chain on an auto-detect slot runs FM plus four digital receivers,
+        // a few hundred µs per block on a Pi, so even two of them are worth
+        // spreading over the cores (on one thread, three linked repeaters
+        // keyed together outran a Pi 4 and the input ring overflowed).
         let close = self.cfg.detector.close_db;
-        if self.cfg.parallel && self.chains.len() >= 12 {
+        if self.cfg.parallel && self.chains.len() >= PARALLEL_CHAINS {
             self.chains
                 .par_iter_mut()
                 .for_each(|c| c.process(&block, snrs[c.slot] >= close));

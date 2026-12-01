@@ -78,14 +78,35 @@ pub struct Block {
     pub bins: Vec<Complex32>,
 }
 
+/// The forward FFT of an [`Analyzer`]'s windows, kept apart from it so a
+/// window can be transformed on another thread (see
+/// [`Analyzer::push_windows`]).
+pub struct ForwardFft {
+    fft: Arc<dyn Fft<f32>>,
+    scratch: Vec<Complex32>,
+}
+
+impl ForwardFft {
+    pub fn new(n: usize) -> Self {
+        let fft = FftPlanner::new().plan_fft_forward(n);
+        let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
+        ForwardFft { fft, scratch }
+    }
+
+    /// Turn a block from [`Analyzer::push_windows`] into its spectrum.
+    pub fn run(&mut self, block: &mut Block) {
+        self.fft
+            .process_with_scratch(&mut block.bins, &mut self.scratch);
+    }
+}
+
 /// Produces forward-FFT blocks from a stream of samples.
 pub struct Analyzer {
     params: BankParams,
-    fft: Arc<dyn Fft<f32>>,
+    fft: ForwardFft,
     window: Vec<Complex32>,
     /// Samples currently in `window` (fills to `n`).
     fill: usize,
-    scratch: Vec<Complex32>,
     next_index: u64,
     /// Stream index of `window[0]`.
     window_start: i64,
@@ -93,17 +114,13 @@ pub struct Analyzer {
 
 impl Analyzer {
     pub fn new(params: BankParams) -> Self {
-        let mut planner = FftPlanner::new();
-        let fft = planner.plan_fft_forward(params.n);
-        let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
         // Start with `overlap` zeros so the first block's new samples begin at
         // stream index 0.
         Analyzer {
             params,
-            fft,
+            fft: ForwardFft::new(params.n),
             window: vec![Complex32::default(); params.n],
             fill: params.overlap(),
-            scratch,
             next_index: 0,
             window_start: -(params.overlap() as i64),
         }
@@ -116,6 +133,26 @@ impl Analyzer {
     /// Feed samples; calls `emit` with each completed block. `recycle` returns
     /// a spare bins buffer if the caller has one (to avoid allocation).
     pub fn push(
+        &mut self,
+        samples: &[Complex32],
+        recycle: impl FnMut() -> Option<Vec<Complex32>>,
+        mut emit: impl FnMut(Block),
+    ) {
+        let mut fft = ForwardFft {
+            fft: self.fft.fft.clone(),
+            scratch: std::mem::take(&mut self.fft.scratch),
+        };
+        self.push_windows(samples, recycle, |mut b| {
+            fft.run(&mut b);
+            emit(b)
+        });
+        self.fft.scratch = fft.scratch;
+    }
+
+    /// Like [`Analyzer::push`], but the blocks hold the windowed samples,
+    /// not yet transformed: run them through a [`ForwardFft`] of the same
+    /// size before using them.
+    pub fn push_windows(
         &mut self,
         mut samples: &[Complex32],
         mut recycle: impl FnMut() -> Option<Vec<Complex32>>,
@@ -131,7 +168,6 @@ impl Analyzer {
                 let mut bins = recycle().unwrap_or_default();
                 bins.clear();
                 bins.extend_from_slice(&self.window);
-                self.fft.process_with_scratch(&mut bins, &mut self.scratch);
                 let first = self.window_start + self.params.overlap() as i64;
                 emit(Block {
                     index: self.next_index,

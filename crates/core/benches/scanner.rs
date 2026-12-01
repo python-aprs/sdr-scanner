@@ -4,6 +4,7 @@
 //! packet channel.
 //!
 //!     cargo bench -p scanner-core --bench scanner
+//!     SERIAL=1 cargo bench -p scanner-core --bench scanner   # one thread
 //!
 //! Prints the wall-clock share of one core each scene needs at 10 MS/s (best of
 //! five runs) and a fingerprint of every [`Output`] the scanner produced. A
@@ -183,13 +184,12 @@ fn run(name: &str, txs: &[Tx]) {
     let mut best = f64::MAX;
     let mut result: Option<(u64, ScannerStats, usize)> = None;
     for _ in 0..RUNS {
-        let mut s = Scanner::new(
-            ScannerConfig::default(),
-            FS,
-            CENTER,
-            SystemTime::UNIX_EPOCH,
-            &plan,
-        );
+        let cfg = ScannerConfig {
+            // SERIAL=1: everything on one thread, for comparison.
+            parallel: std::env::var_os("SERIAL").is_none(),
+            ..ScannerConfig::default()
+        };
+        let mut s = Scanner::new(cfg, FS, CENTER, SystemTime::UNIX_EPOCH, &plan);
         let mut out = Vec::new();
         let mut all = Vec::new();
         let t = Instant::now();
@@ -208,7 +208,7 @@ fn run(name: &str, txs: &[Tx]) {
     }
     let (fp, st, n) = result.unwrap();
     println!(
-        "{name:<26} {:>6.1} % of a core at 10 MS/s  ({} recorded, {} packets, up to {} channels, {} outputs, fingerprint {fp:016x})",
+        "{name:<26} {:>6.1} % of a core (wall) at 10 MS/s  ({} recorded, {} packets, up to {} channels, {} outputs, fingerprint {fp:016x})",
         best / SECS * 100.0,
         st.recorded,
         st.packets,
@@ -243,8 +243,13 @@ fn main() {
         .collect();
     txs.push(afsk);
     run("8 voice + 1 AFSK", &txs);
+    // One, then three keyed together (linked repeaters): auto-detect
+    // chains, the second on the parallel path (2 or more).
+    run("1 voice", &[voice(0, 0.2, 2.9)]);
+    let three: Vec<Tx> = (0..3).map(|k| voice(k, 0.2, 2.9)).collect();
+    run("3 voice (parallel)", &three);
 
-    // Sixteen at once: takes the parallel channel path (12 or more).
+    // Sixteen at once.
     let txs: Vec<Tx> = (0..16)
         .map(|k| Tx {
             freq: 144.225e6 + k as f64 * 225e3,
