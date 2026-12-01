@@ -15,11 +15,12 @@ mod channel;
 use crate::afsk::Frame;
 use crate::channelizer::{Analyzer, BankParams, Block, FilterBank, ForwardFft};
 use crate::clock::SampleClock;
-use crate::config::{Slot, SlotOrigin};
+use crate::config::{Mode, Slot, SlotOrigin};
 use crate::demod;
 use crate::demod::CallInfo;
 use crate::detector::{Detector, DetectorParams, Event, SlotState};
 use crate::dmr::AmbeFrame;
+use crate::ft8::monitor::Ft8Monitor;
 use crate::tone::Tone;
 use channel::{CallRec, Channel};
 use num_complex::Complex32;
@@ -147,6 +148,8 @@ pub enum Output {
     },
     /// An AX.25 frame decoded on an `afsk1200` slot.
     Packet(Packet),
+    /// A message decoded on an `ft8` slot.
+    Ft8(Ft8Spot),
     /// A digital call's voice frames, as received (its `Audio` is what a
     /// vocoder made of them, or silence without one).
     Ambe {
@@ -162,6 +165,15 @@ pub struct Packet {
     /// When the frame ended.
     pub time: SystemTime,
     pub frame: Frame,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ft8Spot {
+    /// The FT8 slot (its frequency is the dial frequency).
+    pub slot: Slot,
+    /// When the 15 s slot the message was sent in started.
+    pub time: SystemTime,
+    pub decode: crate::ft8::Decode,
 }
 
 /// Audio for live listeners, sent as soon as it is demodulated (recordings
@@ -205,6 +217,10 @@ pub struct ScannerStats {
     pub spurs: u64,
     /// AX.25 frames decoded on `afsk1200` slots.
     pub packets: u64,
+    /// FT8 messages decoded on `ft8` slots.
+    pub ft8: u64,
+    /// FT8 slots skipped because the decoder was behind.
+    pub ft8_dropped: u64,
     /// Digital voice calls recorded (also counted in `recorded`).
     pub calls: u64,
     pub max_concurrent: usize,
@@ -243,6 +259,8 @@ pub struct Scanner {
     live: Option<Vec<LiveAudio>>,
     /// Spurs found since the last `take_spurs` (frequencies, Hz).
     new_spurs: Vec<f64>,
+    /// FT8 slots, demodulated all the time.
+    ft8: Vec<Ft8Monitor>,
 }
 
 impl Scanner {
@@ -267,8 +285,19 @@ impl Scanner {
         let mut detector = Detector::new(cfg.detector.clone(), params, center_freq, plan);
         detector.set_parallel(cfg.parallel);
         let history_len = detector.preroll_blocks() as usize + 1;
+        let mut bank = FilterBank::new(params, cfg.min_channel_rate);
+        let ft8 = detector
+            .slots()
+            .iter()
+            .enumerate()
+            .filter(|(_, ws)| ws.slot.mode == Mode::Ft8)
+            .map(|(i, ws)| {
+                let ex = bank.extractor(ws.offset_hz, ws.slot.bandwidth);
+                Ft8Monitor::new(i, ws.slot.clone(), ex)
+            })
+            .collect();
         Scanner {
-            bank: FilterBank::new(params, cfg.min_channel_rate),
+            bank,
             analyzer: Analyzer::new(params),
             fft: Some(ForwardFft::new(params.n)),
             ahead: None,
@@ -285,6 +314,7 @@ impl Scanner {
             lockouts: Vec::new(),
             live: None,
             new_spurs: Vec::new(),
+            ft8,
             cfg,
         }
     }
@@ -537,6 +567,42 @@ impl Scanner {
             }
             self.events = events;
         }
+        for i in 0..self.ft8.len() {
+            let slots = self.ft8[i].finish();
+            self.emit_ft8(i, slots, out);
+        }
+    }
+
+    /// Feed the FT8 slots a block, and emit what their decoders finished.
+    fn run_ft8(&mut self, block: &Block, out: &mut Vec<Output>) {
+        for i in 0..self.ft8.len() {
+            let m = &mut self.ft8[i];
+            if self.detector.slots()[m.slot].slot.record {
+                m.process(block, &self.clock);
+            }
+            let slots = m.take();
+            self.emit_ft8(i, slots, out);
+        }
+    }
+
+    fn emit_ft8(
+        &mut self,
+        i: usize,
+        slots: Vec<crate::ft8::monitor::SlotDecodes>,
+        out: &mut Vec<Output>,
+    ) {
+        let m = &self.ft8[i];
+        self.stats.ft8_dropped = self.ft8.iter().map(|m| m.dropped).sum();
+        for s in slots {
+            for d in s.decodes {
+                self.stats.ft8 += 1;
+                out.push(Output::Ft8(Ft8Spot {
+                    slot: m.tuned.clone(),
+                    time: s.start,
+                    decode: d,
+                }));
+            }
+        }
     }
 
     fn on_block(&mut self, block: Block, out: &mut Vec<Output>) {
@@ -581,6 +647,7 @@ impl Scanner {
         }
         self.events = events;
 
+        self.run_ft8(&block, out);
         self.feed_live();
 
         // Confirm transmissions that passed the minimum length, and stream
@@ -824,8 +891,12 @@ impl Scanner {
                 start_block,
                 block,
             } => {
-                self.stats.opened += 1;
                 let ws = &self.detector.slots()[slot];
+                if ws.slot.mode == Mode::Ft8 {
+                    // Watched all the time (see `run_ft8`), not per signal.
+                    return;
+                }
+                self.stats.opened += 1;
                 if !ws.slot.record || !demod::supports(ws.slot.mode) {
                     self.stats.not_recorded += 1;
                     return;
@@ -993,7 +1064,6 @@ impl Scanner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Mode;
     use crate::dsp::Agc;
     use std::f64::consts::PI;
 
@@ -1682,6 +1752,80 @@ mod tests {
         assert_eq!(stats.spurs, 0, "{stats:?}");
         assert!(spurs.is_empty());
         assert_eq!(closes(&out).len(), 1);
+    }
+
+    #[test]
+    fn ft8_slots_decode_utc_slots_and_record_nothing() {
+        use crate::ft8::{SYMBOL_SECS, encode, tests::gauss};
+        let p = BankParams {
+            sample_rate: 250_000.0,
+            n: 4096,
+            hop: 3072,
+        };
+        let fs = p.sample_rate;
+        // The stream starts 1 s before a slot boundary.
+        let t0 = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_004);
+        let dial = 50e3;
+        let n = (16.6 * fs) as usize;
+        let mut rng = gauss(5);
+        // Complex noise of total power 2e-4: 2e-4 * 2500 / fs in 2500 Hz.
+        let sigma = 0.01f32;
+        let mut x: Vec<Complex32> = (0..n)
+            .map(|_| Complex32::new(sigma * rng(), sigma * rng()))
+            .collect();
+        let noise_2500 = 2.0 * (sigma as f64).powi(2) * 2500.0 / fs;
+        for (text, audio_hz, snr_db) in [
+            ("CQ K7ABC CN85", 800.0, 10.0),
+            ("K7ABC W7XYZ -15", 1900.0, -15.0),
+        ] {
+            let tones = encode(text).unwrap();
+            let amp = (noise_2500 * 10f64.powf(snr_db / 10.0)).sqrt() as f32;
+            let start = ((1.0 + 0.5) * fs) as usize;
+            let per = (SYMBOL_SECS * fs) as usize;
+            let mut ph = 0.0f64;
+            for (k, &t) in tones.iter().enumerate() {
+                let f = dial + audio_hz + t as f64 / SYMBOL_SECS;
+                for i in 0..per {
+                    ph = (ph + 2.0 * PI * f / fs).rem_euclid(2.0 * PI);
+                    x[start + k * per + i] += Complex32::from_polar(amp, ph as f32);
+                }
+            }
+        }
+        let mut s = slot(dial);
+        s.mode = Mode::Ft8;
+        s.origin = SlotOrigin::Listed;
+        s.bandwidth = crate::config::FT8_BANDWIDTH;
+        let mut sc = Scanner::with_params(ScannerConfig::default(), p, 0.0, t0, &[s]);
+        let mut out = Vec::new();
+        for c in x.chunks(25_000) {
+            sc.push(c, &mut out);
+        }
+        sc.finish(&mut out);
+        let stats = sc.stats();
+        let mut spots: Vec<&Ft8Spot> = out
+            .iter()
+            .filter_map(|o| match o {
+                Output::Ft8(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        spots.sort_by(|a, b| a.decode.offset_hz.total_cmp(&b.decode.offset_hz));
+        assert_eq!(spots.len(), 2, "{stats:?}");
+        assert_eq!(spots[0].decode.message.text, "CQ K7ABC CN85");
+        assert_eq!(spots[1].decode.message.text, "K7ABC W7XYZ -15");
+        for (sp, hz, snr) in [(spots[0], 800.0, 10.0), (spots[1], 1900.0, -15.0)] {
+            assert_eq!(
+                sp.time,
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_005)
+            );
+            assert!((sp.decode.offset_hz - hz).abs() < 4.0, "{sp:?}");
+            assert!(sp.decode.dt.abs() < 0.2, "{sp:?}");
+            assert!((sp.decode.snr_db - snr).abs() <= 3.0, "{sp:?}");
+            assert_eq!(sp.slot.freq, dial);
+        }
+        assert_eq!(stats.ft8, 2);
+        assert_eq!(kept_opens(&out).len(), 0, "no recordings: {stats:?}");
+        assert_eq!(stats.opened, 0);
     }
 
     #[test]

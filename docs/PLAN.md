@@ -564,6 +564,22 @@ profiles record 144.100–144.275 as USB with 144.200 listed; 144.000–144.100
 generator makes `usb`/`lsb` signals and scores them phase-blind (a receiver
 cannot know the carrier phase). Not done: CW, HF profiles, real captures.
 
+**FT8 (built).** `mode = "ft8"` on a USB dial frequency (144.174 MHz).
+Unlike every other mode it does not wait for the detector: weak-signal
+FT8 sits far below an opening threshold, so the scanner builds an
+extractor for each FT8 slot at start-up and demodulates it every block
+(linear USB, no squelch or AGC) into 8 kHz audio, which is cut into 15 s
+slots on UTC boundaries by the sample clock. Whole slots go to a worker
+thread running ft8_lib (MIT C, vendored, compiled by `build.rs`); decodes
+come back as `Output::Ft8` and are stored in the index's `ft8` table, not as
+recordings. ft8_lib has no signal subtraction or a-priori decoding: on its
+own test recordings it decodes 259 of WSJT-X's 353 messages, with DT within
+0.04 s and SNR 2 dB above WSJT-X's on average. A grid slot whose passband
+reaches into an FT8 channel's is left out, so FT8 tones are never recorded
+as SSB. Future work (Masen, 2026-12-01): when WSJT-X's `jt9` is installed,
+optionally run it as an external program on the same slots for its deeper
+decoding; never link it (GPL-3).
+
 ---
 
 ## 4. Testing strategy

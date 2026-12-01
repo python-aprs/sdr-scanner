@@ -14,6 +14,7 @@ pub mod dmr;
 pub mod dsp;
 pub mod dstar;
 pub mod dtmf;
+pub mod ft8;
 pub mod psd;
 pub mod scanner;
 pub mod tone;

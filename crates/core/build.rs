@@ -1,6 +1,8 @@
-//! Compiles the mbelib shim when the `mbelib` feature is on.
+//! Compiles the vendored FT8 decoder (ft8_lib), and the mbelib shim when
+//! the `mbelib` feature is on.
 
 fn main() {
+    ft8();
     #[cfg(feature = "mbelib")]
     mbelib();
 }
@@ -103,6 +105,36 @@ fn mbelib() {
             build.file("mbelib/shim_nolib.c");
             build.compile("scanner_mbe");
         }
+    }
+}
+
+/// ft8_lib (MIT, vendored under ft8_lib/) and our wrapper around it.
+fn ft8() {
+    let files = [
+        "ft8/constants.c",
+        "ft8/crc.c",
+        "ft8/decode.c",
+        "ft8/encode.c",
+        "ft8/ldpc.c",
+        "ft8/message.c",
+        "ft8/text.c",
+        "common/monitor.c",
+        "fft/kiss_fft.c",
+        "fft/kiss_fftr.c",
+        "shim.c",
+    ];
+    println!("cargo:rerun-if-changed=ft8_lib");
+    let mut build = cc::Build::new();
+    build
+        .include("ft8_lib")
+        .files(files.iter().map(|f| format!("ft8_lib/{f}")))
+        .std("gnu11")
+        // Optimised even in debug builds: a slot takes seconds unoptimised.
+        .opt_level(3)
+        .warnings(false);
+    build.compile("scanner_ft8");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-lib=m");
     }
 }
 

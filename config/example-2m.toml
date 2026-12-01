@@ -46,6 +46,12 @@ stop  = "144.275 MHz"
 mode  = "usb"
 name  = "SSB"
 
+# FT8: decoded every 15 s into messages, never recorded as audio.
+[[profiles.2m-25k.channels]]
+freq = "144.1740 MHz"
+name = "FT8"
+mode = "ft8"
+
 [[profiles.2m-25k.channels]]
 freq = "144.2000 MHz"
 name = "SSB calling"          # usb, from the segment

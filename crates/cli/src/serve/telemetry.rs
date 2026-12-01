@@ -126,6 +126,11 @@ impl Telemetry {
                 st.clock_step_ns as f64 / 1e9
             ),
         };
+        let ft8_note = match (st.ft8, st.ft8_dropped) {
+            (0, 0) => String::new(),
+            (n, 0) => format!(", {n} FT8 messages"),
+            (n, d) => format!(", {n} FT8 messages ({d} slots skipped, decoder behind)"),
+        };
         let d = scanner.detector();
         let guards = match (d.burst_blocks(), d.step_blocks()) {
             (0, 0) => String::new(),
@@ -144,7 +149,7 @@ impl Telemetry {
             ),
         };
         format!(
-            "status: {:.0} s, DSP {:.0}% of a core, ring {}/{} blocks, dropped {} samples, recorded {}, active [{}]{}{}{}{}{}",
+            "status: {:.0} s, DSP {:.0}% of a core, ring {}/{} blocks, dropped {} samples, recorded {}, active [{}]{}{}{}{}{}{}",
             wall,
             self.busy.as_secs_f64() / wall * 100.0,
             rs.blocks_written - rs.blocks_read,
@@ -156,6 +161,7 @@ impl Telemetry {
             raised,
             radio_note,
             clock_note,
+            ft8_note,
             self.reopened_note(),
         )
     }

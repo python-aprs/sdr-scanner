@@ -32,6 +32,9 @@ pub enum Mode {
     Usb,
     Lsb,
     Cw,
+    /// FT8 on a USB dial frequency: decoded slot by slot into messages,
+    /// with no recordings (see [`crate::ft8`]).
+    Ft8,
 }
 
 /// Whether two frequencies (Hz) name the same channel. Channels are
@@ -54,6 +57,7 @@ impl Mode {
             Mode::Usb => "usb",
             Mode::Lsb => "lsb",
             Mode::Cw => "cw",
+            Mode::Ft8 => "ft8",
         }
     }
 
@@ -70,7 +74,10 @@ impl Mode {
     /// The channel bandwidth a slot of this mode gets when its entry (or
     /// segment) does not give one, or `None` to use the profile's.
     pub fn default_bandwidth(self) -> Option<f64> {
-        self.is_ssb().then_some(SSB_BANDWIDTH)
+        match self {
+            Mode::Ft8 => Some(FT8_BANDWIDTH),
+            m => m.is_ssb().then_some(SSB_BANDWIDTH),
+        }
     }
 }
 
@@ -81,6 +88,12 @@ pub const SSB_BANDWIDTH: f64 = 2700.0;
 /// Lowest audio frequency an SSB channel passes. The passband sits this far
 /// above the suppressed carrier (USB) or below it (LSB).
 pub const SSB_LOW_HZ: f64 = 200.0;
+
+/// FT8 channel: the audio passband WSJT-X searches, 100–3100 Hz above the
+/// dial frequency.
+pub const FT8_BANDWIDTH: f64 = 3000.0;
+/// Lowest audio frequency an FT8 channel passes.
+pub const FT8_LOW_HZ: f64 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -754,9 +767,16 @@ impl Profile {
                 // 2 m) stays, so an off-raster signal between two explicit
                 // slots is still caught.
                 let g = self.grid_slot(f);
-                let taken = explicit
-                    .iter()
-                    .any(|e| (e.passband_centre() - g.passband_centre()).abs() < e.bandwidth / 2.0);
+                // An FT8 channel keeps its whole passband: a grid slot
+                // reaching into it would record the FT8 tones as SSB.
+                let taken = explicit.iter().any(|e| {
+                    let gap = (e.passband_centre() - g.passband_centre()).abs();
+                    if e.mode == Mode::Ft8 {
+                        gap < (e.bandwidth + g.bandwidth) / 2.0
+                    } else {
+                        gap < e.bandwidth / 2.0
+                    }
+                });
                 if !taken {
                     slots.push(g);
                 }
@@ -859,7 +879,8 @@ impl Slot {
     /// Centre of the RF passband: the slot frequency, except for SSB,
     /// where the frequency is the suppressed carrier (the dial frequency,
     /// as hams give it) and the passband sits above it (USB) or below it
-    /// (LSB), from [`SSB_LOW_HZ`] out.
+    /// (LSB), from [`SSB_LOW_HZ`] out; and FT8, where the passband is
+    /// [`FT8_LOW_HZ`] up from the dial frequency.
     pub fn passband_centre(&self) -> f64 {
         self.freq + self.passband_offset()
     }
@@ -870,6 +891,7 @@ impl Slot {
         match self.mode {
             Mode::Usb => half,
             Mode::Lsb => -half,
+            Mode::Ft8 => FT8_LOW_HZ + self.bandwidth / 2.0,
             _ => 0.0,
         }
     }
@@ -1386,6 +1408,50 @@ deviation = "5 kHz"
             })
         ));
         assert!(ConfigFile::parse("[profiles.x]\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn ft8_channel_keeps_ssb_grid_out_of_its_passband() {
+        let text = r#"
+[profiles.p]
+span = { start = "144.000 MHz", stop = "144.300 MHz" }
+spacing = "25 kHz"
+bandwidth = "16 kHz"
+deviation = "5 kHz"
+
+[[profiles.p.segments]]
+start = "144.100 MHz"
+stop = "144.275 MHz"
+mode = "usb"
+
+[[profiles.p.channels]]
+freq = "144.1740 MHz"
+name = "FT8"
+mode = "ft8"
+"#;
+        let p = ConfigFile::parse(text).unwrap().profile("p").unwrap();
+        let plan = p.channel_plan();
+        let ft8: Vec<&Slot> = plan.slots.iter().filter(|s| s.mode == Mode::Ft8).collect();
+        assert_eq!(ft8.len(), 1);
+        let f = ft8[0];
+        assert_eq!(f.bandwidth, FT8_BANDWIDTH);
+        // Passband 144.1741–144.1771 MHz.
+        assert!((f.passband_centre() - 144_175_600.0).abs() < 1.0);
+        let (lo, hi) = (
+            f.passband_centre() - f.bandwidth / 2.0,
+            f.passband_centre() + f.bandwidth / 2.0,
+        );
+        for s in plan.slots.iter().filter(|s| s.origin == SlotOrigin::Grid) {
+            let (a, b) = (
+                s.passband_centre() - s.bandwidth / 2.0,
+                s.passband_centre() + s.bandwidth / 2.0,
+            );
+            assert!(b <= lo || a >= hi, "{} overlaps FT8", s.freq);
+        }
+        // Its neighbours are still watched.
+        assert!(plan.slots.iter().any(|s| s.origin == SlotOrigin::Grid
+            && s.mode == Mode::Usb
+            && (s.freq - 144_170_200.0).abs() < 1.0));
     }
 
     #[test]
