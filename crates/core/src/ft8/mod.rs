@@ -163,7 +163,8 @@ fn cstr(b: &[c_char]) -> String {
     let bytes: Vec<u8> = b
         .iter()
         .take_while(|&&c| c != 0)
-        .map(|&c| c as u8)
+        // c_char is i8 on some targets and u8 on others (arm64 Linux).
+        .map(|&c| c.to_ne_bytes()[0])
         .collect();
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
