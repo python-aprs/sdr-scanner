@@ -369,6 +369,11 @@ body.has-live main { padding-bottom: 200px; }
   }
   .player-note { grid-row: 3; }
   .player-info .player-meta { white-space: normal; }
+  /* Play next and close sit top right, level with the frequency, however
+     many lines the details wrap to. */
+  .player .check, #player-unmute, #player-close { align-self: start; }
+  .player .check { justify-self: end; min-height: 30px; }
+  #player-close { justify-self: end; width: 28px; height: 26px; padding: 0; font-size: 12px; }
   body.has-player main { padding-bottom: 150px; }
   body.has-live main { padding-bottom: 300px; }
   th, td { padding: 7px 9px; }
