@@ -315,6 +315,7 @@ td.packet { white-space: pre-wrap; word-break: break-all; }
 table.ft8 th.num, table.ft8 td.num { text-align: right; }
 table.ft8 tr.slot-first td { border-top: 1px solid var(--line); }
 table.ft8 tr.cq td.grow { color: var(--good); }
+.ft8-switch { margin-left: auto; display: flex; gap: 12px; align-items: center; }
 /* On a phone: no day, dial or grid column (the grid is in the message). */
 @media (max-width: 640px) {
   table.ft8 .day, table.ft8 th:nth-child(2), table.ft8 td:nth-child(2),

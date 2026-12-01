@@ -206,6 +206,19 @@ impl Ft8Monitor {
         }
     }
 
+    /// Stop listening (the channel was locked out): drop the partial slot,
+    /// so audio picked up again later is timed afresh rather than run on
+    /// from where it stopped.
+    pub fn pause(&mut self) {
+        if self.audio_t0.is_none() {
+            return;
+        }
+        self.audio_t0 = None;
+        self.buf.clear();
+        self.base = 0;
+        self.usb = UsbAudio::new(&self.tuned, self.extractor.output_rate());
+    }
+
     /// Slots decoded since the last call.
     pub fn take(&mut self) -> Vec<SlotDecodes> {
         self.done.try_iter().collect()

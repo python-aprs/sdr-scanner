@@ -577,8 +577,11 @@ impl Scanner {
     fn run_ft8(&mut self, block: &Block, out: &mut Vec<Output>) {
         for i in 0..self.ft8.len() {
             let m = &mut self.ft8[i];
+            // A locked-out FT8 channel costs nothing: not even demodulated.
             if self.detector.slots()[m.slot].slot.record {
                 m.process(block, &self.clock);
+            } else {
+                m.pause();
             }
             let slots = m.take();
             self.emit_ft8(i, slots, out);
@@ -1795,37 +1798,49 @@ mod tests {
         s.mode = Mode::Ft8;
         s.origin = SlotOrigin::Listed;
         s.bandwidth = crate::config::FT8_BANDWIDTH;
-        let mut sc = Scanner::with_params(ScannerConfig::default(), p, 0.0, t0, &[s]);
-        let mut out = Vec::new();
-        for c in x.chunks(25_000) {
-            sc.push(c, &mut out);
+        // Not locked out; locked out (switched off) and back before the
+        // slot; switched off during it.
+        for (lock, want) in [(None, 2), (Some((0.2, 0.7)), 2), (Some((5.0, 6.0)), 0)] {
+            let mut sc = Scanner::with_params(ScannerConfig::default(), p, 0.0, t0, &[s.clone()]);
+            let mut out = Vec::new();
+            for (i, c) in x.chunks(25_000).enumerate() {
+                if let Some((off, on)) = lock {
+                    let t = (i * 25_000) as f64 / fs;
+                    let locked = t >= off && t < on;
+                    sc.set_slot_flags(dial, !locked, false, &mut out);
+                }
+                sc.push(c, &mut out);
+            }
+            sc.finish(&mut out);
+            let stats = sc.stats();
+            let mut spots: Vec<&Ft8Spot> = out
+                .iter()
+                .filter_map(|o| match o {
+                    Output::Ft8(s) => Some(s),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(spots.len(), want, "{lock:?}: {stats:?}");
+            assert_eq!(kept_opens(&out).len(), 0, "no recordings: {stats:?}");
+            assert_eq!(stats.opened, 0);
+            if want == 0 {
+                continue;
+            }
+            spots.sort_by(|a, b| a.decode.offset_hz.total_cmp(&b.decode.offset_hz));
+            assert_eq!(spots[0].decode.message.text, "CQ K7ABC CN85");
+            assert_eq!(spots[1].decode.message.text, "K7ABC W7XYZ -15");
+            for (sp, hz, snr) in [(spots[0], 800.0, 10.0), (spots[1], 1900.0, -15.0)] {
+                assert_eq!(
+                    sp.time,
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_005)
+                );
+                assert!((sp.decode.offset_hz - hz).abs() < 4.0, "{sp:?}");
+                assert!(sp.decode.dt.abs() < 0.2, "{lock:?}: {sp:?}");
+                assert!((sp.decode.snr_db - snr).abs() <= 3.0, "{sp:?}");
+                assert_eq!(sp.slot.freq, dial);
+            }
+            assert_eq!(stats.ft8, 2);
         }
-        sc.finish(&mut out);
-        let stats = sc.stats();
-        let mut spots: Vec<&Ft8Spot> = out
-            .iter()
-            .filter_map(|o| match o {
-                Output::Ft8(s) => Some(s),
-                _ => None,
-            })
-            .collect();
-        spots.sort_by(|a, b| a.decode.offset_hz.total_cmp(&b.decode.offset_hz));
-        assert_eq!(spots.len(), 2, "{stats:?}");
-        assert_eq!(spots[0].decode.message.text, "CQ K7ABC CN85");
-        assert_eq!(spots[1].decode.message.text, "K7ABC W7XYZ -15");
-        for (sp, hz, snr) in [(spots[0], 800.0, 10.0), (spots[1], 1900.0, -15.0)] {
-            assert_eq!(
-                sp.time,
-                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_005)
-            );
-            assert!((sp.decode.offset_hz - hz).abs() < 4.0, "{sp:?}");
-            assert!(sp.decode.dt.abs() < 0.2, "{sp:?}");
-            assert!((sp.decode.snr_db - snr).abs() <= 3.0, "{sp:?}");
-            assert_eq!(sp.slot.freq, dial);
-        }
-        assert_eq!(stats.ft8, 2);
-        assert_eq!(kept_opens(&out).len(), 0, "no recordings: {stats:?}");
-        assert_eq!(stats.opened, 0);
     }
 
     #[test]

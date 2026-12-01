@@ -1319,6 +1319,35 @@
       root.append(notice('FT8 messages are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
       return null;
     }
+    // FT8 decoding runs all the time, so it can be switched off: that locks
+    // the FT8 channel out (an override, like any lockout), which stops its
+    // demodulation and decoding until it is switched back on.
+    const decodeCtl = h('div', { class: 'ft8-switch' });
+    function renderDecode() {
+      const chans = state.channels.filter((c) => c.mode === 'ft8');
+      fill(decodeCtl, chans.map((c) => {
+        const label = chans.length > 1 ? `Decode ${MHZ(c.freq_hz, 3)}` : 'Decode FT8';
+        if (!isAdmin()) {
+          return h('span', { class: `badge${c.locked_out ? ' lock' : ''}` }, c.locked_out ? `${label}: off` : `${label}: on`);
+        }
+        const box = h('input', { type: 'checkbox', checked: !c.locked_out });
+        box.onchange = async () => {
+          box.disabled = true;
+          try {
+            await editChannel(c.freq_hz, { locked_out: !box.checked });
+            renderDecode();
+            load(false);
+          } catch (e) {
+            box.checked = !box.checked;
+            box.disabled = false;
+            decodeCtl.append(h('span', { class: 'muted' }, e.message));
+          }
+        };
+        return h('label', { class: 'check', title: 'Off: the FT8 channel is locked out, and neither demodulated nor decoded' }, box, label);
+      }));
+    }
+    root.querySelector('.page-title').append(decodeCtl);
+    renderDecode();
     let call = (params && params.get('call')) || '';
     const search = h('input', { type: 'search', placeholder: 'Callsign', 'aria-label': 'Only messages from or to this callsign', value: call });
     const tbody = h('tbody');
@@ -1394,9 +1423,12 @@
         const n = tbody.children.length;
         $('#ft8-count').textContent = n ? `${fmtCount(n)} shown` : '';
         status.hidden = n > 0;
+        const ft8 = state.channels.filter((c) => c.mode === 'ft8');
         status.textContent = call
           ? `Nothing from or to ${call} yet.`
-          : 'No FT8 decoded yet. A channel with mode ft8 (144.174 on 2 m) is decoded every 15 s.';
+          : ft8.length && ft8.every((c) => c.locked_out)
+            ? 'FT8 decoding is switched off.'
+            : 'No FT8 decoded yet. A channel with mode ft8 (144.174 on 2 m) is decoded every 15 s.';
       } catch (e) {
         status.hidden = false; status.textContent = e.message;
       }
