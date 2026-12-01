@@ -663,7 +663,7 @@
       // The signal's peak at the hovered frequency: the highest bin across
       // its channel, or the bins within 5 kHz off-channel.
       let peak = -Infinity;
-      if (hy !== null) {
+      if (hx !== null) {
         const hz = frame.start + (hx / w) * (frame.stop - frame.start);
         const ch = channelAt(hz);
         const lo2 = ch ? ch.freq_hz - ch.bandwidth_hz / 2 : hz - 5e3, hi2 = ch ? ch.freq_hz + ch.bandwidth_hz / 2 : hz + 5e3;
@@ -739,24 +739,24 @@
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, axisY); ctx.stroke();
         ctx.setLineDash([]);
         axisTag(ctx, fTag.text, fTag.cx, H - 8 * dpr, 'center', dpr);
+        // The signal's live peak at the hovered frequency (dotted), wherever
+        // the pointer is; over the spectrum also the pointer's level.
+        const tagY = hy !== null ? Math.max(hy, 9 * dpr) : null;
+        if (peakY !== null) {
+          ctx.setLineDash([1 * dpr, 3 * dpr]);
+          ctx.beginPath(); ctx.moveTo(0, Math.round(peakY) + 0.5); ctx.lineTo(w, Math.round(peakY) + 0.5); ctx.stroke();
+          ctx.setLineDash([]);
+          // Kept clear of the pointer's tag.
+          let pty = Math.max(peakY, 9 * dpr);
+          if (tagY !== null && Math.abs(pty - tagY) < 17 * dpr) pty = pty <= tagY ? tagY - 17 * dpr : tagY + 17 * dpr;
+          axisTag(ctx, `${Math.round(peak)} dB peak`, 2 * dpr, Math.min(Math.max(pty, 9 * dpr), axisY - 9 * dpr), 'left', dpr, true);
+        }
         if (hy !== null) {
-          // The pointer's level, and (dotted) the signal's peak.
           const y = Math.round(hy) + 0.5;
           ctx.setLineDash(CROSS_DASH.map((d) => d * dpr));
           ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
           ctx.setLineDash([]);
           const db = lo + ((H - 18 * dpr - hy) / (H - 18 * dpr)) * (hi - lo);
-          const tagY = Math.max(hy, 9 * dpr);
-          if (peakY !== null) {
-            const py = peakY;
-            ctx.setLineDash([1 * dpr, 3 * dpr]);
-            ctx.beginPath(); ctx.moveTo(0, Math.round(py) + 0.5); ctx.lineTo(w, Math.round(py) + 0.5); ctx.stroke();
-            ctx.setLineDash([]);
-            // Kept clear of the pointer's tag.
-            let pty = Math.max(py, 9 * dpr);
-            if (Math.abs(pty - tagY) < 17 * dpr) pty = pty <= tagY ? tagY - 17 * dpr : tagY + 17 * dpr;
-            axisTag(ctx, `${Math.round(peak)} dB peak`, 2 * dpr, Math.min(Math.max(pty, 9 * dpr), axisY - 9 * dpr), 'left', dpr, true);
-          }
           axisTag(ctx, `${Math.round(db)} dB`, 2 * dpr, tagY, 'left', dpr);
         }
       }
