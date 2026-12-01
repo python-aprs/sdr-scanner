@@ -818,8 +818,19 @@
       const hz = frame.start + (hover.x / r.width) * (frame.stop - frame.start);
       const i = Math.min(frame.db.length - 1, Math.max(0, Math.floor((hover.x / r.width) * frame.db.length)));
       const c = channelAt(hz);
+      // Over the waterfall: when the row under the pointer arrived.
+      let when = null;
+      if (hover.target === fall) {
+        const row = Math.floor((hover.y / fall.getBoundingClientRect().height) * WF_ROWS);
+        const t = waterfallTimes[row];
+        if (t !== undefined) {
+          const ago = Math.max(0, Math.round((Date.now() - t) / 1000));
+          when = h('div', { class: 'muted' }, `${timeFmt.format(new Date(t))} · ${ago < 120 ? `${ago} s` : `${Math.round(ago / 60)} min`} ago`);
+        }
+      }
       fill(tip,
         h('span', { class: 'mono' }, `${MHZ(hz, 4)} MHz`), ` · ${fmtDb(frame.db[i])}`,
+        when,
         c && c.name ? h('div', { class: 'muted' }, `${c.name} (${kindLabel[c.kind] || c.kind})`) : null,
         canRecordings() ? h('div', { class: 'muted' }, 'Click for recordings') : null);
       tip.hidden = false;
