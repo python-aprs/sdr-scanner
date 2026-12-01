@@ -54,6 +54,7 @@
   };
   const fmtDb = (v) => `${Math.round(v) || 0} dB`;
   const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const hmFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
   const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
   const dateTimeFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const nsDate = (ns) => new Date(ns / 1e6);
@@ -566,6 +567,13 @@
   // Kept across page changes so the waterfall's history survives a visit to
   // another tab.
   const waterfallCanvas = h('canvas', { id: 'waterfall', 'aria-label': 'Waterfall' });
+  const WF_ROWS = 200;
+  // When each waterfall row arrived (browser clock, ms), newest first, kept
+  // in step with the canvas's rows. Frames stop while the tab is hidden or
+  // another page is open, so neighbouring rows can be minutes apart.
+  const waterfallTimes = [];
+  const waterfallLabels = h('canvas', { class: 'wf-times', 'aria-hidden': 'true' });
+  const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallLabels);
 
   function viewLive(root) {
     const stats = h('div', { class: 'stats' });
@@ -586,7 +594,7 @@
     const tip = h('div', { class: 'scope-tip', hidden: true });
     const empty = h('div', { class: 'scope-empty' }, budgetSpent() ? 'Spectrum paused until the data allowance resets' : 'Waiting for the first spectrum…');
     const toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
-    const scope = h('div', { class: 'scope' }, spec, fall, tip, empty, toasts);
+    const scope = h('div', { class: 'scope' }, spec, waterfallWrap, tip, empty, toasts);
 
     const activeList = h('ul', { class: 'active-list' });
     const listenCtl = listenControls();
@@ -608,7 +616,6 @@
           recentPanel)));
 
     // --- drawing ---
-    const WF_ROWS = 200;
     const wfCtx = fall.getContext('2d', { willReadFrequently: false });
     const specCtx = spec.getContext('2d');
     let frame = null;           // last spectrum
@@ -707,6 +714,7 @@
       if (fall.width !== n || fall.height !== WF_ROWS) {
         fall.width = n; fall.height = WF_ROWS; wfWidth = n;
         wfCtx.fillStyle = `rgb(${lut[0]},${lut[1]},${lut[2]})`; wfCtx.fillRect(0, 0, n, WF_ROWS);
+        waterfallTimes.length = 0;
       }
       wfCtx.drawImage(fall, 0, 0, wfWidth, WF_ROWS - 1, 0, 1, wfWidth, WF_ROWS - 1);
       const row = wfCtx.createImageData(n, 1);
@@ -716,6 +724,79 @@
         row.data[i * 4] = lut[v * 3]; row.data[i * 4 + 1] = lut[v * 3 + 1]; row.data[i * 4 + 2] = lut[v * 3 + 2]; row.data[i * 4 + 3] = 255;
       }
       wfCtx.putImageData(row, 0, 0);
+      waterfallTimes.unshift(Date.now());
+      if (waterfallTimes.length > WF_ROWS) waterfallTimes.length = WF_ROWS;
+      drawTimes();
+    }
+
+    /** Arrival times down the waterfall's left edge. Labels sit on round
+     * times and scroll down with their rows; a gap in arrivals (tab hidden,
+     * another page open) gets a dashed line and its own label. */
+    function drawTimes() {
+      const c = waterfallLabels;
+      const { w, h: H, dpr } = sizeCanvas(c);
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, w, H);
+      const ts = waterfallTimes, n = ts.length;
+      if (n < 2) return;
+      const rowH = H / WF_ROWS;
+      // Typical seconds per row, ignoring pauses.
+      const gaps = [];
+      for (let i = 1; i < n; i++) gaps.push((ts[i - 1] - ts[i]) / 1000);
+      gaps.sort((a, b) => a - b);
+      const per = Math.max(0.05, gaps[Math.floor(gaps.length / 2)]);
+      const pauseAt = Math.max(per * 4, per + 2);
+      // A step that puts labels at least ~48 CSS px apart.
+      const minGap = 48 * dpr;
+      const secsPerLabel = (minGap / rowH) * per;
+      const step = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find((s) => s >= secsPerLabel) || 7200;
+      const fmt = step < 60 ? timeFmt : hmFmt;
+      ctx.font = `${10.5 * dpr}px ${css('--mono')}`;
+      ctx.textBaseline = 'middle';
+      const labels = [];   // {y, text, pause}
+      for (let i = 1; i < n; i++) {
+        const newer = ts[i - 1], t = ts[i];
+        if ((newer - t) / 1000 > pauseAt) {
+          labels.push({ y: i * rowH, row: i, t, pause: true });
+        } else if (Math.floor(newer / (step * 1000)) !== Math.floor(t / (step * 1000))) {
+          // Row i is the first one before a round time; the boundary lies
+          // between rows i-1 and i.
+          labels.push({ y: i * rowH, row: i, t: Math.floor(newer / (step * 1000)) * step * 1000, pause: false });
+        }
+      }
+      const half = 7 * dpr;
+      // Placed in priority order: the newest row (so the top says when "now"
+      // was), then pauses, then round times wherever there's room.
+      const placed = [{ y: half + 2 * dpr, row: 0, t: ts[0], top: true }];
+      const clear = (y) => placed.every((p) => Math.abs(p.labelY - y) >= minGap * 0.6);
+      placed[0].labelY = placed[0].y;
+      for (const pass of [true, false]) {
+        for (const l of labels) {
+          if (l.pause !== pass) continue;
+          // A pause's label names the older rows, so it sits just under the line.
+          l.labelY = Math.min(Math.max(l.y + (l.pause ? half + dpr : 0), half), H - half);
+          if (clear(l.labelY)) placed.push(l);
+        }
+      }
+      ctx.lineJoin = 'round';
+      for (const l of labels) {
+        if (!l.pause) continue;
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1 * dpr; ctx.setLineDash([4 * dpr, 4 * dpr]);
+        ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(w, Math.round(l.y) + 0.5); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      for (const l of placed) {
+        const text = (l.pause || l.top ? timeFmt : fmt).format(new Date(l.t));
+        const x = 7 * dpr, y = l.labelY;
+        if (!l.top) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1 * dpr;
+          ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(4 * dpr, Math.round(l.y) + 0.5); ctx.stroke();
+        }
+        ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+        ctx.strokeText(text, x, y);
+        ctx.fillStyle = 'rgba(255,255,255,0.82)';
+        ctx.fillText(text, x, y);
+      }
     }
 
     function onSpectrum(f) {
@@ -912,8 +993,9 @@
     live.listeners.add(listener);
     if (state.status) onStatusView(state.status);
     loadRecent();
-    const ro = new ResizeObserver(() => drawSpectrum());
+    const ro = new ResizeObserver(() => { drawSpectrum(); drawTimes(); });
     ro.observe(spec);
+    ro.observe(fall);
     rangeSel.onchange = () => drawSpectrum();
     const relisten = () => renderAir();
     listen.listeners.add(relisten);
@@ -1003,7 +1085,6 @@
 
   const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
   const FREQ_STEPS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2];
-  const hmFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
   const mdFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
   /** Points the timelines ask for: enough for a busy week of nets. The
