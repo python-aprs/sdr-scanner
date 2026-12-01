@@ -244,7 +244,8 @@ air. The headphone button on an "On the air now" row cycles that channel
 through pin (always heard), mute (never heard) and back to default.
 **Selected** plays only pinned channels, **Best** plays one transmission
 at a time, the strongest one that isn't muted (pins don't matter there),
-and **All** mixes everything that isn't muted. Pins, mutes and the mode
+and **All** mixes everything that isn't muted. The speaker button
+beside the volume mutes everything until it is clicked again. Pins, mutes and the mode
 belong to the browser tab (session storage), so each tab and each visitor
 has its own. A row stays 5 s after its signal drops so its buttons can
 still be clicked, and a pinned or muted channel stays listed until it is

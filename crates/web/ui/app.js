@@ -269,6 +269,7 @@
     mode: 'selected',       // selected | best | all
     prefs: new Map(),       // channel Hz -> 'pin' | 'mute'
     paused: false,          // the data allowance ran out
+    muted: false,           // speaker button: nothing plays, whatever the mode
     ws: null,
     ctx: null,
     master: null,
@@ -286,11 +287,12 @@
           for (const f of list || []) if (Number.isFinite(f)) this.prefs.set(f, kind);
         }
         if (Number.isFinite(v.volume)) this.volume = v.volume;
+        this.muted = v.muted === true;
       } catch (_) { /* storage blocked or junk: start fresh */ }
     },
     save() {
       try {
-        sessionStorage.setItem(LISTEN_KEY, JSON.stringify({ mode: this.mode, pins: this.list('pin'), mutes: this.list('mute'), volume: this.volume }));
+        sessionStorage.setItem(LISTEN_KEY, JSON.stringify({ mode: this.mode, pins: this.list('pin'), mutes: this.list('mute'), volume: this.volume, muted: this.muted }));
       } catch (_) { /* storage blocked: this tab just forgets on reload */ }
     },
     list(kind) { return [...this.prefs].filter(([, v]) => v === kind).map(([f]) => f); },
@@ -302,6 +304,13 @@
     /** Whether anything could play: a mode that plays by itself, or a pin. */
     wants() { return this.mode !== 'selected' || this.list('pin').length > 0; },
     setMode(mode) { this.mode = mode; this.apply(); },
+    /** Speaker button: silence everything (the server stops sending too). */
+    toggleMute() {
+      this.muted = !this.muted;
+      if (this.master) this.master.gain.value = this.muted ? 0 : this.volume;
+      if (this.muted) for (const id of [...this.streams.keys()]) this.end(id);
+      this.apply();
+    },
     /** Headphone button: default -> pin -> mute -> default. */
     cycle(hz) {
       const next = { default: 'pin', pin: 'mute', mute: 'default' }[this.pref(hz)];
@@ -321,17 +330,17 @@
       if (!this.ctx) {
         this.ctx = new AudioContext();
         this.master = this.ctx.createGain();
-        this.master.gain.value = this.volume;
+        this.master.gain.value = this.muted ? 0 : this.volume;
         this.master.connect(this.ctx.destination);
         this.ctx.onstatechange = () => this.changed();
       }
       if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     },
-    suspended() { return !!this.ctx && this.ctx.state !== 'running' && this.wants(); },
-    setVolume(v) { this.volume = v; if (this.master) this.master.gain.value = v; this.save(); },
+    suspended() { return !!this.ctx && this.ctx.state !== 'running' && this.wants() && !this.muted; },
+    setVolume(v) { this.volume = v; if (this.master && !this.muted) this.master.gain.value = v; this.save(); },
     send() {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({ type: 'listen', mode: this.mode, pins: this.list('pin'), mutes: this.list('mute') }));
+        this.ws.send(JSON.stringify({ type: 'listen', mode: this.muted ? 'off' : this.mode, pins: this.list('pin'), mutes: this.list('mute') }));
       }
     },
     connect() {
@@ -423,11 +432,14 @@
             onclick: () => listen.setMode(m) }, t)));
       const vol = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(listen.volume), 'aria-label': 'Volume', class: 'vol' });
       vol.oninput = () => listen.setVolume(Number(vol.value));
-      const pins = listen.list('pin').length, mutes = listen.list('mute').length;
-      const counts = [pins && `${pins} pinned`, mutes && `${mutes} muted`].filter(Boolean).join(' · ');
-      fill(wrap, h('span', { class: 'k', 'aria-hidden': 'true' }, '\u{1F50A}'), seg, vol,
+      const speaker = h('button', {
+        type: 'button', class: `icon-btn speaker${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
+        title: listen.muted ? 'All audio muted. Click to unmute' : 'Mute all audio',
+        'aria-label': 'Mute all', onclick: () => listen.toggleMute(),
+      }, listen.muted ? '\u{1F507}' : '\u{1F50A}');
+      fill(wrap, seg,
         listen.suspended() ? h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio') : null,
-        counts ? h('span', { class: 'muted listen-counts' }, counts) : null);
+        h('span', { class: 'spacer' }), speaker, vol);
     }
     render();
     listen.listeners.add(render);
@@ -787,15 +799,13 @@
       e.name = h('span', { class: 'n' });
       e.t = h('span', { class: 't' });
       e.mode = h('span', { class: 'badge mode' });
-      e.state = h('span', { class: 'air-state' });
-      e.info = h('div', { class: 'info' }, e.mode, e.state,
-        canRecordings() ? h('a', { href: `#/recordings?freq=${MHZ(r.key, 4)}`, title: 'Recordings on this channel' }, 'Recordings') : null);
+      e.info = h('div', { class: 'info' }, e.name, e.mode, h('span', { class: 'spacer' }),
+        isAdmin() ? confirmButton('Lock out', 'Sure?', () => editChannel(r.key, { locked_out: true }), 'mini danger lock-btn') : null,
+        canRecordings() ? h('a', { class: 'icon-btn tape', href: `#/recordings?freq=${MHZ(r.key, 4)}`, title: 'Recordings on this channel', 'aria-label': 'Recordings on this channel' }, '\u{1F4FC}') : null);
       e.bar = h('i', {});
       e.snr = h('div', { class: 'snr' }, e.bar);
       e.li = h('li', {},
-        h('span', { class: 'f' }, e.hp, e.dot, e.freq), e.name, e.t, e.info,
-        isAdmin() ? confirmButton('Lock out', 'Sure?', () => editChannel(r.key, { locked_out: true }), 'mini danger lock-btn') : null,
-        e.snr);
+        h('span', { class: 'f' }, e.hp, e.freq, e.dot), e.t, e.info, e.snr);
       return e;
     }
     function updateRow(e, r, now) {
@@ -819,9 +829,6 @@
       const m = r.mode || (c && c.mode);
       e.mode.textContent = m ? (modeLabel[m] || m.toUpperCase()) : '';
       e.mode.hidden = !m;
-      e.state.textContent = pref === 'pin' ? 'Pinned' : pref === 'mute' ? 'Muted' : '';
-      e.state.className = `air-state ${pref}`;
-      e.state.hidden = pref === 'default';
       // The bar empties over the hang time once the signal ends.
       const snr = r.snr === null ? 0 : Math.max(0, Math.min(40, r.snr));
       e.bar.style.width = `${(snr / 40) * 100}%`;

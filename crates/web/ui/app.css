@@ -195,7 +195,6 @@ td.actions a + button { margin-left: 10px; }
 .star-btn:hover { color: var(--warn); }
 .star-btn.on, .star.on { color: var(--warn); }
 td.star-cell { padding-left: 2px; padding-right: 2px; text-align: center; }
-.active-list .lock-btn { grid-column: 3; grid-row: 2; justify-self: end; }
 .check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .form { display: grid; gap: 12px; max-width: 380px; }
 .form label { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); }
@@ -234,17 +233,25 @@ tr.clickable { cursor: pointer; }
 .active-list .f { font-family: var(--mono); font-size: 15px; font-weight: 600; }
 .active-list .n { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .active-list .t { font-family: var(--mono); color: var(--muted); }
-.active-list .info { grid-column: 1 / 3; grid-row: 2; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-width: 0; }
-.active-list .info .badge { margin-right: 0; }
+.active-list li { grid-template-columns: 1fr auto; }
+.active-list .info { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.active-list .info .n { min-width: 0; flex: 0 1 auto; }
+.active-list .info .badge { margin-right: 0; flex: none; }
+.active-list .info .spacer { flex: 1; }
+.active-list .tape { padding: 2px 6px; font-size: 13px; text-decoration: none; flex: none; }
+.active-list .tape:hover { text-decoration: none; }
 .active-list .snr { grid-row: 3; }
 .active-list li.hanging .f, .active-list li.hanging .n, .active-list li.hanging .snr { opacity: 0.55; }
 .active-list li.hanging .snr i { background: var(--muted); }
 .active-list li.idle .f, .active-list li.idle .n { opacity: 0.55; }
-.air-state.pin { color: var(--accent); }
-.air-state.mute { color: var(--bad); }
+.listen { flex: 1 1 100%; }
+.listen .spacer { flex: 1; }
+.speaker { padding: 2px 6px; font-size: 14px; border-color: transparent; background: transparent; }
+.speaker:hover { border-color: var(--line); }
+.speaker.off { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 /* Receiving now (solid, pulsing), signal ended and aging out (hollow), or
    a pinned or muted channel that hasn't been heard (faint). */
-.air-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: middle; position: relative; top: -1px; }
+.air-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 8px; vertical-align: middle; position: relative; top: -1px; }
 .air-dot.on { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); animation: pulse 1.6s ease-in-out infinite; }
 .air-dot.hang { border: 1.5px solid var(--muted); }
 .air-dot.idle { border: 1.5px dashed color-mix(in srgb, var(--muted) 60%, transparent); }
@@ -301,7 +308,6 @@ dl.kv dd { margin: 0; }
 
 /* ---- listening ---- */
 .listen { gap: 8px; font-size: 12.5px; }
-.listen .k { font-size: 14px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; padding: 3px 10px; font-size: 12.5px; background: transparent; }
 .seg button + button { border-left: 1px solid var(--line); }
