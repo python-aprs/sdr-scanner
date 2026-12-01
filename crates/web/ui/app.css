@@ -300,15 +300,34 @@ dl.kv dd { margin: 0; }
 .player-meta { color: var(--muted); font-size: 12.5px; }
 .player-controls { display: flex; align-items: center; gap: 8px; flex: 1; flex-wrap: wrap; }
 .player audio { flex: 1; min-width: 220px; height: 36px; }
-.player-live { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; min-width: 0; }
-.player-live[hidden], .player.no-rec .player-info, .player.no-rec .player-controls { display: none; }
-.player-live .live-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--good); }
-.player-live .live-tag .air-dot { margin-left: 0; top: 0; }
-.live-call { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 100%; }
-.live-call .player-freq { flex: none; }
-.live-call .player-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.player:not(.no-rec) .player-live { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-body.has-live main { padding-bottom: 160px; }
+.player { --player-pad-x: 20px; }
+/* Live calls: a tinted band across the top of the bar, set apart from the
+   recording below it by colour and a rule. */
+.player-live {
+  flex-basis: calc(100% + 2 * var(--player-pad-x)); margin: -10px calc(-1 * var(--player-pad-x)) 0;
+  padding: 6px var(--player-pad-x) 4px; min-width: 0;
+  background: color-mix(in srgb, var(--good) 9%, var(--panel));
+  border-bottom: 1px solid color-mix(in srgb, var(--good) 35%, var(--line));
+}
+.player.no-rec .player-live { margin-bottom: -10px; border-bottom: 0; }
+.player-live[hidden], .player-note[hidden], #player-unmute[hidden], .player.no-rec .player-info, .player.no-rec .player-controls, .player.no-rec .player-note { display: none; }
+.player-live-head { display: flex; align-items: center; gap: 8px; }
+.player-live-head .spacer { flex: 1; }
+.player-live .live-tag { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--good); }
+.live-calls li { padding: 6px 0; border-bottom-color: color-mix(in srgb, var(--good) 20%, var(--line)); }
+.live-calls .snr i { background: var(--good); }
+@media (min-width: 721px) {
+  /* One line per call on wide screens: freq, name and mode, time, meter. */
+  .live-calls li { grid-template-columns: auto minmax(0, 1fr) auto 120px; grid-template-rows: auto; }
+  .live-calls .f { grid-column: 1; grid-row: 1; }
+  .live-calls .info { grid-column: 2; grid-row: 1; }
+  .live-calls .t { grid-column: 3; grid-row: 1; }
+  .live-calls .snr { grid-column: 4; grid-row: 1; }
+}
+/* While live audio plays the recording is paused and set aside. */
+.player.ducked .player-info, .player.ducked .player-controls { opacity: 0.4; filter: grayscale(1); pointer-events: none; }
+.player-note { flex-basis: 100%; margin-top: -6px; color: var(--muted); font-size: 12px; text-align: center; }
+body.has-live main { padding-bottom: 200px; }
 
 @media (max-width: 720px) {
   .top { gap: 10px; padding: 0 16px; height: auto; flex-wrap: wrap; padding-top: 8px; }
@@ -317,7 +336,7 @@ body.has-live main { padding-bottom: 160px; }
   main { padding: 16px; }
   .scope { --spec-h: 180px; }
   #waterfall { height: 200px; }
-  .player { padding: 10px 16px; gap: 8px; }
+  .player { padding: 10px 16px; gap: 8px; --player-pad-x: 16px; }
   th, td { padding: 7px 9px; }
 }
 

@@ -423,6 +423,19 @@
     document.addEventListener(ev, () => { if (listen.ctx && listen.wants()) listen.unlock(); }, { capture: true });
   }
 
+  const hpTitle = {
+    default: 'Default: plays in Best and All. Click to pin',
+    pin: 'Pinned: always plays. Click to mute',
+    mute: 'Muted: never plays. Click for default',
+  };
+  function speakerButton() {
+    return h('button', {
+      type: 'button', class: `icon-btn speaker${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
+      title: listen.muted ? 'All audio muted. Click to unmute' : 'Mute all audio',
+      'aria-label': 'Mute all', onclick: () => listen.toggleMute(),
+    }, listen.muted ? '\u{1F507}' : '\u{1F50A}');
+  }
+
   function listenControls() {
     const wrap = h('div', { class: 'controls listen' });
     function render() {
@@ -440,11 +453,7 @@
             onclick: () => listen.setMode(m) }, t)));
       const vol = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(listen.volume), 'aria-label': 'Volume', class: 'vol' });
       vol.oninput = () => listen.setVolume(Number(vol.value));
-      const speaker = h('button', {
-        type: 'button', class: `icon-btn speaker${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
-        title: listen.muted ? 'All audio muted. Click to unmute' : 'Mute all audio',
-        'aria-label': 'Mute all', onclick: () => listen.toggleMute(),
-      }, listen.muted ? '\u{1F507}' : '\u{1F50A}');
+      const speaker = speakerButton();
       fill(wrap, seg,
         listen.suspended() ? h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio') : null,
         h('span', { class: 'spacer' }), speaker, vol);
@@ -566,7 +575,7 @@
         this.held = false;
         $('#audio').play().catch(() => {});
         liveBar.render();
-      }, listen.queued() * 1000 + RESUME_MS);
+      }, listen.muted ? 0 : listen.queued() * 1000 + RESUME_MS);   // muting all hands straight back
       liveBar.render();
     },
     release() { this.held = false; clearTimeout(this.timer); this.timer = null; },
@@ -575,37 +584,85 @@
   $('#audio').addEventListener('play', () => { if (duck.held) { duck.release(); liveBar.render(); } });
 
   // The bar shows what is live while live audio plays, above the recording
-  // if one is loaded, and stays up on its own for live audio alone.
+  // if one is loaded, and stays up on its own for live audio alone. Each
+  // call is a row like those in "On the air now" (headphone pin/mute,
+  // mode badge, signal meter), kept and updated in place so a button
+  // doesn't move under the pointer. The speaker mutes all live audio from
+  // any tab; while muted it stays in the recording's controls to undo.
   const liveBar = {
     tick: null,
+    rows: new Map(),   // stream id -> elements
+    row(st) {
+      const e = {};
+      e.hp = h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.cycle(e.key) }, '\u{1F3A7}');
+      e.dot = h('i', { class: 'air-dot on', 'aria-hidden': 'true' });
+      e.freq = h('span', {});
+      e.name = h('span', { class: 'n' });
+      e.t = h('span', { class: 't' });
+      e.mode = h('span', { class: 'badge mode' });
+      e.bar = h('i', {});
+      e.snr = h('div', { class: 'snr' }, e.bar);
+      e.li = h('li', { class: 'on' },
+        h('span', { class: 'f' }, e.hp, e.freq, e.dot), e.t,
+        h('div', { class: 'info' }, e.name, e.mode), e.snr);
+      return e;
+    },
+    update(e, st, now) {
+      const r = onAir.find(st.freq);
+      const c = channelAt(st.freq);
+      // Pin and mute the channel slot, as the Live page's rows do.
+      e.key = r ? r.key : c && c.kind !== 'grid' ? c.freq_hz : st.freq;
+      const pref = listen.pref(e.key);
+      e.hp.className = `icon-btn hp ${pref} live`;
+      e.hp.textContent = pref === 'mute' ? '\u{1F507}' : '\u{1F3A7}';
+      e.hp.title = hpTitle[pref];
+      e.hp.setAttribute('aria-label', `Listen to ${MHZ(e.key, 4)}: ${pref === 'default' ? 'default' : pref === 'pin' ? 'pinned' : 'muted'}`);
+      e.freq.textContent = MHZ(st.freq, 4);
+      e.name.textContent = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
+      const snr = r && r.active && r.snr !== null ? r.snr : null;
+      e.t.textContent = [snr !== null && snr > 0 ? fmtDb(snr) : null, fmtSecs((now - st.started) / 1000)].filter(Boolean).join(' · ');
+      const m = (r && r.mode) || (c && c.mode);
+      e.mode.textContent = m ? (modeLabel[m] || m.toUpperCase()) : '';
+      e.mode.hidden = !m;
+      e.bar.style.width = `${(Math.max(0, Math.min(40, snr || 0)) / 40) * 100}%`;
+      e.snr.title = snr === null ? '' : `${snr.toFixed(1)} dB SNR`;
+    },
     render() {
-      const bar = $('#player'), box = $('#player-live');
-      const streams = [...listen.streams.values()].sort((a, b) => a.started - b.started);
-      const show = player.open || streams.length > 0;
-      bar.hidden = !show;
+      const bar = $('#player'), box = $('#player-live'), list = $('#player-calls');
+      const ids = [...listen.streams.keys()].sort((a, b) => listen.streams.get(a).started - listen.streams.get(b).started);
+      const live = ids.length > 0;
+      bar.hidden = !(player.open || live);
       bar.classList.toggle('no-rec', !player.open);
-      document.body.classList.toggle('has-player', show);
-      document.body.classList.toggle('has-live', streams.length > 0 && player.open);
-      if (streams.length && !this.tick) this.tick = setInterval(() => this.render(), 1000);
-      if (!streams.length && this.tick) { clearInterval(this.tick); this.tick = null; }
-      box.hidden = !streams.length;
-      if (!streams.length) { box.replaceChildren(); return; }
+      bar.classList.toggle('ducked', duck.held);
+      $('#player-note').hidden = !duck.held;
+      document.body.classList.toggle('has-player', !bar.hidden);
+      document.body.classList.toggle('has-live', live && player.open);
+      // Unmute lives with the recording once the live row is gone.
+      const unmute = $('#player-unmute');
+      unmute.hidden = !(listen.muted && player.open);
+      if (!unmute.hidden) unmute.replaceChildren(speakerButton());
+      if (live && !this.tick) this.tick = setInterval(() => this.render(), 1000);
+      if (!live && this.tick) { clearInterval(this.tick); this.tick = null; }
+      box.hidden = !live;
+      if (!live) { this.rows.clear(); list.replaceChildren(); return; }
       const now = Date.now();
-      const calls = streams.map((st) => {
-        const r = onAir.find(st.freq);
-        const c = channelAt(st.freq);
-        const mode = (r && r.mode) || (c && c.mode);
-        const name = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
-        return h('span', { class: 'live-call' },
-          h('span', { class: 'player-freq mono' }, `${MHZ(st.freq)} MHz`),
-          h('span', { class: 'player-meta' }, [name, mode && (modeLabel[mode] || mode.toUpperCase()), r && r.active && r.snr > 0 ? fmtDb(r.snr) : null, fmtSecs((now - st.started) / 1000)]
-            .filter(Boolean).join(' · ')));
-      });
-      const note = !listen.audible()
-        ? (listen.muted ? null : h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio'))
-        : duck.held ? h('span', { class: 'player-meta' }, 'Recording paused until this ends') : null;
-      fill(box, h('span', { class: 'live-tag', title: 'Live audio playing' }, h('i', { class: 'air-dot on', 'aria-hidden': 'true' }), 'Live'),
-        ...calls, h('span', { class: 'spacer' }), note);
+      const keep = new Set(ids);
+      for (const id of [...this.rows.keys()]) if (!keep.has(id)) { this.rows.get(id).li.remove(); this.rows.delete(id); }
+      let prev = null;
+      for (const id of ids) {
+        let e = this.rows.get(id);
+        if (!e) { e = this.row(listen.streams.get(id)); this.rows.set(id, e); }
+        this.update(e, listen.streams.get(id), now);
+        if (prev ? prev.li.nextSibling !== e.li : list.firstChild !== e.li) {
+          if (prev) prev.li.after(e.li); else list.prepend(e.li);
+        }
+        prev = e;
+      }
+      fill($('#player-live-head'),
+        h('span', { class: 'live-tag', title: 'Live audio playing' }, 'Live'),
+        h('span', { class: 'spacer' }),
+        listen.audible() || listen.muted ? null : h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio'),
+        speakerButton());
     },
   };
   listen.listeners.add(() => liveBar.render());
@@ -866,11 +923,6 @@
     // a button doesn't vanish under the pointer between status updates ---
     const rowEls = new Map();   // onAir row -> elements
     const quiet = h('li', { class: 'empty' }, 'Quiet. Nothing on the air right now.');
-    const hpTitle = {
-      default: 'Default: plays in Best and All. Click to pin',
-      pin: 'Pinned: always plays. Click to mute',
-      mute: 'Muted: never plays. Click for default',
-    };
     function makeRow(r) {
       const e = {};
       e.hp = canAudio() && listen.supported

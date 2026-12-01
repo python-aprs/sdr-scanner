@@ -31,7 +31,10 @@
 </header>
 <main id="view" tabindex="-1"></main>
 <footer class="player" id="player" hidden>
-  <div class="player-live" id="player-live" aria-live="polite" hidden></div>
+  <div class="player-live" id="player-live" hidden>
+    <div class="player-live-head" id="player-live-head"></div>
+    <ul class="active-list live-calls" id="player-calls" aria-live="polite"></ul>
+  </div>
   <div class="player-info">
     <span class="player-freq mono" id="player-freq"></span>
     <span class="player-meta" id="player-meta"></span>
@@ -41,8 +44,10 @@
     <audio id="audio" controls preload="none"></audio>
     <button type="button" class="icon-btn" id="player-next" title="Next (newer)" aria-label="Next">&#x23ED;</button>
     <label class="check"><input type="checkbox" id="player-auto"> Play next</label>
+    <span id="player-unmute" hidden></span>
     <button type="button" class="icon-btn" id="player-close" title="Close player" aria-label="Close player">&#x2715;</button>
   </div>
+  <div class="player-note" id="player-note" hidden>Playback disabled while streaming</div>
 </footer>
 <noscript><p class="notice">The scanner's web interface needs JavaScript. The API is at <code>/api/v1</code>.</p></noscript>
 </body>
