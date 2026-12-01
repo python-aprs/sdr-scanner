@@ -246,6 +246,7 @@
   }
 
   function onStatus(st) {
+    onAir.update(st.active || []);
     const n = st.active ? st.active.length : 0;
     if (live.ws && live.ws.readyState === WebSocket.OPEN) setLink('up', n ? `${n} active` : 'Live');
     $('#brand-sub').textContent = st.profile || '';
@@ -254,10 +255,20 @@
   // ---------- live listening ----------
   // Opus over /api/v1/audio, decoded with WebCodecs and scheduled on a Web
   // Audio clock with a short jitter buffer. See crates/web/src/audio.rs.
+  //
+  // The headphone button on an "On the air now" row cycles that channel
+  // through pin (always heard), mute (never heard) and default. The mode
+  // decides the rest: "selected" plays pins only, "best" the strongest
+  // transmission that isn't muted (pins don't matter), "all" everything
+  // that isn't muted. Pins, mutes and the mode belong to this tab
+  // (sessionStorage), so other tabs and visitors keep their own.
+  const LISTEN_KEY = 'scanner.listen';
+  const MATCH_HZ = 3e3;   // a transmission within this of a pin or mute matches
   const listen = {
     supported: typeof AudioDecoder !== 'undefined' && typeof AudioContext !== 'undefined',
-    mode: 'off',            // off | follow | all | freqs
-    freqs: new Set(),       // Hz, for mode "freqs"
+    mode: 'selected',       // selected | best | all
+    prefs: new Map(),       // channel Hz -> 'pin' | 'mute'
+    paused: false,          // the data allowance ran out
     ws: null,
     ctx: null,
     master: null,
@@ -266,33 +277,65 @@
     retry: 1000,
     listeners: new Set(),   // fn() on any change
 
-    set(mode) {
-      this.mode = mode;
-      if (mode !== 'off') {
-        if (!this.ctx) {
-          this.ctx = new AudioContext();
-          this.master = this.ctx.createGain();
-          this.master.gain.value = this.volume;
-          this.master.connect(this.ctx.destination);
+    restore() {
+      try {
+        const v = JSON.parse(sessionStorage.getItem(LISTEN_KEY) || 'null');
+        if (!v) return;
+        if (['selected', 'best', 'all'].includes(v.mode)) this.mode = v.mode;
+        for (const [list, kind] of [[v.pins, 'pin'], [v.mutes, 'mute']]) {
+          for (const f of list || []) if (Number.isFinite(f)) this.prefs.set(f, kind);
         }
-        this.ctx.resume();
-        this.connect();
-      }
+        if (Number.isFinite(v.volume)) this.volume = v.volume;
+      } catch (_) { /* storage blocked or junk: start fresh */ }
+    },
+    save() {
+      try {
+        sessionStorage.setItem(LISTEN_KEY, JSON.stringify({ mode: this.mode, pins: this.list('pin'), mutes: this.list('mute'), volume: this.volume }));
+      } catch (_) { /* storage blocked: this tab just forgets on reload */ }
+    },
+    list(kind) { return [...this.prefs].filter(([, v]) => v === kind).map(([f]) => f); },
+    /** 'pin', 'mute' or 'default' for a channel. */
+    pref(hz) {
+      for (const [f, v] of this.prefs) if (Math.abs(f - hz) <= MATCH_HZ) return v;
+      return 'default';
+    },
+    /** Whether anything could play: a mode that plays by itself, or a pin. */
+    wants() { return this.mode !== 'selected' || this.list('pin').length > 0; },
+    setMode(mode) { this.mode = mode; this.apply(); },
+    /** Headphone button: default -> pin -> mute -> default. */
+    cycle(hz) {
+      const next = { default: 'pin', pin: 'mute', mute: 'default' }[this.pref(hz)];
+      for (const f of [...this.prefs.keys()]) if (Math.abs(f - hz) <= MATCH_HZ) this.prefs.delete(f);
+      if (next !== 'default') this.prefs.set(hz, next);
+      this.apply();
+    },
+    apply() {
+      this.save();
+      if (this.wants() && canAudio() && this.supported) { this.unlock(); this.connect(); }
       this.send();
       this.changed();
     },
-    toggleFreq(hz) {
-      if (this.freqs.has(hz)) this.freqs.delete(hz); else this.freqs.add(hz);
-      this.set(this.freqs.size ? 'freqs' : 'off');
+    /** Start (or resume) the audio clock. Browsers allow that only from a
+     * click, so after a reload it waits for the first one. */
+    unlock() {
+      if (!this.ctx) {
+        this.ctx = new AudioContext();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = this.volume;
+        this.master.connect(this.ctx.destination);
+        this.ctx.onstatechange = () => this.changed();
+      }
+      if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     },
-    setVolume(v) { this.volume = v; if (this.master) this.master.gain.value = v; },
+    suspended() { return !!this.ctx && this.ctx.state !== 'running' && this.wants(); },
+    setVolume(v) { this.volume = v; if (this.master) this.master.gain.value = v; this.save(); },
     send() {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({ type: 'listen', mode: this.mode, freqs: [...this.freqs] }));
+        this.ws.send(JSON.stringify({ type: 'listen', mode: this.mode, pins: this.list('pin'), mutes: this.list('mute') }));
       }
     },
     connect() {
-      if (this.ws) return;
+      if (this.ws || this.paused) return;
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${location.host}/api/v1/audio`);
       ws.binaryType = 'arraybuffer';
@@ -303,7 +346,7 @@
           let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
           if (m.type === 'start') this.start(m);
           else if (m.type === 'end') this.end(m.id);
-          else if (m.type === 'budget') { this.set('off'); setBudget(m.level); }
+          else if (m.type === 'budget') { this.paused = true; setBudget(m.level); }
         } else {
           const dv = new DataView(ev.data);
           const st = this.streams.get(dv.getUint32(4, true));
@@ -315,8 +358,8 @@
       ws.onclose = () => {
         this.ws = null;
         for (const id of [...this.streams.keys()]) this.end(id);
-        if (this.mode !== 'off') {
-          setTimeout(() => { if (this.mode !== 'off') this.connect(); }, this.retry);
+        if (this.wants() && !this.paused) {
+          setTimeout(() => { if (this.wants()) this.connect(); }, this.retry);
           this.retry = Math.min(this.retry * 2, 30000);
         }
       };
@@ -339,6 +382,7 @@
       this.changed();
     },
     play(st, data) {
+      if (!this.ctx) { data.close(); return; }
       const n = data.numberOfFrames;
       const buf = this.ctx.createBuffer(1, n, data.sampleRate);
       data.copyTo(buf.getChannelData(0), { planeIndex: 0, format: 'f32-planar' });
@@ -353,8 +397,14 @@
       st.next += buf.duration;
     },
     playing() { return [...this.streams.values()].map((s) => s.freq); },
+    isPlaying(hz) { return this.playing().some((f) => Math.abs(f - hz) <= MATCH_HZ); },
     changed() { for (const fn of this.listeners) fn(); },
   };
+  listen.restore();
+  // After a reload the audio clock waits for a click (autoplay rules).
+  for (const ev of ['pointerdown', 'keydown']) {
+    document.addEventListener(ev, () => { if (listen.ctx && listen.wants()) listen.unlock(); }, { capture: true });
+  }
 
   function listenControls() {
     const wrap = h('div', { class: 'controls listen' });
@@ -362,23 +412,72 @@
       if (budgetSpent() && pub().audio) { wrap.replaceChildren(h('span', { class: 'muted', title: 'The data allowance for visitors is used up this month' }, 'Listening paused')); return; }
       if (!canAudio()) { wrap.replaceChildren(h('span', { class: 'muted', title: 'Live audio is private on this scanner' }, 'Listening: log in')); return; }
       if (!listen.supported) { wrap.replaceChildren(h('span', { class: 'muted' }, 'This browser can’t play live audio')); return; }
-      const titles = { off: 'Not listening', follow: 'One transmission at a time, priority channels first', all: 'Everything on the air, mixed' };
+      const titles = {
+        selected: 'Only channels you pinned with their headphone button',
+        best: 'One transmission at a time: the strongest that isn’t muted',
+        all: 'Everything on the air that isn’t muted, mixed',
+      };
       const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Listen' },
-        [['off', 'Off'], ['follow', 'Follow'], ['all', 'All']].map(([m, t]) =>
+        [['selected', 'Selected'], ['best', 'Best'], ['all', 'All']].map(([m, t]) =>
           h('button', { type: 'button', 'aria-pressed': String(listen.mode === m), title: titles[m],
-            onclick: () => { listen.freqs.clear(); listen.set(m); } }, t)));
+            onclick: () => listen.setMode(m) }, t)));
       const vol = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(listen.volume), 'aria-label': 'Volume', class: 'vol' });
       vol.oninput = () => listen.setVolume(Number(vol.value));
-      const now = listen.playing();
+      const pins = listen.list('pin').length, mutes = listen.list('mute').length;
+      const counts = [pins && `${pins} pinned`, mutes && `${mutes} muted`].filter(Boolean).join(' · ');
       fill(wrap, h('span', { class: 'k', 'aria-hidden': 'true' }, '\u{1F50A}'), seg, vol,
-        listen.mode === 'freqs' ? h('span', { class: 'muted' }, `${listen.freqs.size} selected`) : null,
-        now.length ? h('span', { class: 'now-playing mono' }, now.map((f) => MHZ(f, 4)).join(', ')) : null);
+        listen.suspended() ? h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio') : null,
+        counts ? h('span', { class: 'muted listen-counts' }, counts) : null);
     }
     render();
     listen.listeners.add(render);
     wrap.dispose = () => listen.listeners.delete(render);
     return wrap;
   }
+
+  // ---------- on the air now ----------
+  // Transmissions from the status, kept HANG_MS after they end so their
+  // buttons can still be clicked, in the order they were first heard. A
+  // pinned or muted channel keeps its row until it is set back to default.
+  const HANG_MS = 5000;
+  const modeLabel = {
+    nbfm: 'FM', afsk1200: 'Packet', dmr: 'DMR', ysf: 'C4FM', dstar: 'D-STAR', p25: 'P25', nxdn: 'NXDN', usb: 'USB', lsb: 'LSB', cw: 'CW',
+  };
+  const onAir = {
+    rows: new Map(),   // channel Hz -> row
+    seq: 0,
+    find(hz) {
+      for (const r of this.rows.values()) if (Math.abs(r.key - hz) <= MATCH_HZ) return r;
+      return null;
+    },
+    add(key) {
+      const c = channelAt(key);
+      const r = { key, freq: key, first: ++this.seq, last: null, active: false, snr: null, secs: null, mode: c ? c.mode : null };
+      this.rows.set(key, r);
+      return r;
+    },
+    update(active) {
+      const now = Date.now();
+      const seen = new Set();
+      for (const a of active) {
+        const c = channelAt(a.freq_hz);
+        // A slot's own frequency, or (for a retuned grid signal) where it is.
+        const key = c && c.kind !== 'grid' ? c.freq_hz : a.freq_hz;
+        const r = this.find(key) || this.add(key);
+        Object.assign(r, { freq: a.freq_hz, active: true, last: now, snr: a.snr_db, secs: a.secs, mode: a.mode || r.mode });
+        seen.add(r);
+      }
+      for (const r of this.rows.values()) if (!seen.has(r)) r.active = false;
+      this.prune(now);
+    },
+    prune(now) {
+      for (const [k, r] of this.rows) {
+        if (!r.active && (r.last === null || now - r.last > HANG_MS) && listen.pref(k) === 'default') this.rows.delete(k);
+      }
+      for (const [f] of listen.prefs) if (!this.find(f)) this.add(f);
+    },
+    list() { return [...this.rows.values()].sort((a, b) => a.first - b.first); },
+  };
 
   // ---------- player ----------
   // Play the small Opus copy where the browser can (all current ones,
@@ -664,28 +763,96 @@
       statEls.dropped.textContent = fmtCount(st.samples_dropped || 0);
       statEls.dropped.classList.toggle('warn', (st.samples_dropped || 0) > 0);
       statEls.recorded.textContent = fmtCount(st.recorded || 0);
-      const act = (st.active || []).slice().sort((a, b) => a.freq_hz - b.freq_hz);
-      activeList.replaceChildren(...(act.length ? act.map((a) => {
-        const c = channelAt(a.freq_hz);
-        const snr = Math.max(0, Math.min(40, a.snr_db));
-        // A slot's own frequency, or (for a retuned grid signal) where it is.
-        const target = c && c.kind !== 'grid' ? c.freq_hz : a.freq_hz;
-        return h('li', { class: isAdmin() ? 'with-action' : '' },
-          h('span', { class: 'f' },
-            canAudio() && listen.supported ? h('button', {
-              type: 'button', class: `icon-btn hp${listen.freqs.has(target) ? ' on' : ''}${listen.playing().some((f) => Math.abs(f - a.freq_hz) < 3e3) ? ' live' : ''}`,
-              title: listen.freqs.has(target) ? 'Stop listening to this channel' : 'Listen to this channel',
-              'aria-label': 'Listen', onclick: () => listen.toggleFreq(target),
-            }, '\u{1F3A7}') : null,
-            MHZ(a.freq_hz, 4)),
-          h('span', { class: 'n' }, c && c.name ? c.name : (c ? kindLabel[c.kind] : '')),
-          h('span', { class: 't' }, `${fmtDb(a.snr_db)} · ${fmtSecs(a.secs)}`),
-          isAdmin() ? confirmButton('Lock out', 'Sure?', () => editChannel(target, { locked_out: true }), 'mini danger lock-btn') : null,
-          h('div', { class: 'snr', title: `${a.snr_db.toFixed(1)} dB SNR` }, h('i', { style: `width:${(snr / 40) * 100}%` })));
-      }) : [h('li', { class: 'empty' }, 'Quiet. Nothing on the air right now.')]));
+      renderAir();
       if (st.recorded !== lastRecorded) { lastRecorded = st.recorded; loadRecent(); }
       if (frame) drawSpectrum();
     }
+
+    // --- on the air now: one row per channel, kept and updated in place so
+    // a button doesn't vanish under the pointer between status updates ---
+    const rowEls = new Map();   // onAir row -> elements
+    const quiet = h('li', { class: 'empty' }, 'Quiet. Nothing on the air right now.');
+    const hpTitle = {
+      default: 'Default: plays in Best and All. Click to pin',
+      pin: 'Pinned: always plays. Click to mute',
+      mute: 'Muted: never plays. Click for default',
+    };
+    function makeRow(r) {
+      const e = {};
+      e.hp = canAudio() && listen.supported
+        ? h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.cycle(r.key) }, '\u{1F3A7}')
+        : null;
+      e.dot = h('i', { class: 'air-dot', 'aria-hidden': 'true' });
+      e.freq = h('span', {});
+      e.name = h('span', { class: 'n' });
+      e.t = h('span', { class: 't' });
+      e.mode = h('span', { class: 'badge mode' });
+      e.state = h('span', { class: 'air-state' });
+      e.info = h('div', { class: 'info' }, e.mode, e.state,
+        canRecordings() ? h('a', { href: `#/recordings?freq=${MHZ(r.key, 4)}`, title: 'Recordings on this channel' }, 'Recordings') : null);
+      e.bar = h('i', {});
+      e.snr = h('div', { class: 'snr' }, e.bar);
+      e.li = h('li', {},
+        h('span', { class: 'f' }, e.hp, e.dot, e.freq), e.name, e.t, e.info,
+        isAdmin() ? confirmButton('Lock out', 'Sure?', () => editChannel(r.key, { locked_out: true }), 'mini danger lock-btn') : null,
+        e.snr);
+      return e;
+    }
+    function updateRow(e, r, now) {
+      const c = channelAt(r.key);
+      const pref = listen.pref(r.key);
+      const hanging = !r.active && r.last !== null;
+      e.li.className = r.active ? 'on' : hanging ? 'hanging' : 'idle';
+      if (e.hp) {
+        e.hp.className = `icon-btn hp ${pref}${listen.isPlaying(r.freq) ? ' live' : ''}`;
+        e.hp.textContent = pref === 'mute' ? '\u{1F507}' : '\u{1F3A7}';
+        e.hp.title = hpTitle[pref];
+        e.hp.setAttribute('aria-label', `Listen to ${MHZ(r.key, 4)}: ${pref === 'default' ? 'default' : pref === 'pin' ? 'pinned' : 'muted'}`);
+      }
+      e.dot.className = `air-dot ${r.active ? 'on' : hanging ? 'hang' : 'idle'}`;
+      e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
+      e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
+      e.name.textContent = c && c.name ? c.name : (c ? kindLabel[c.kind] : '');
+      e.name.title = e.name.textContent;
+      e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
+        : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';
+      const m = r.mode || (c && c.mode);
+      e.mode.textContent = m ? (modeLabel[m] || m.toUpperCase()) : '';
+      e.mode.hidden = !m;
+      e.state.textContent = pref === 'pin' ? 'Pinned' : pref === 'mute' ? 'Muted' : '';
+      e.state.className = `air-state ${pref}`;
+      e.state.hidden = pref === 'default';
+      // The bar empties over the hang time once the signal ends.
+      const snr = r.snr === null ? 0 : Math.max(0, Math.min(40, r.snr));
+      e.bar.style.width = `${(snr / 40) * 100}%`;
+      e.snr.title = r.snr === null ? '' : `${r.snr.toFixed(1)} dB SNR`;
+      e.snr.hidden = !r.active && !hanging;
+    }
+    function renderAir() {
+      const now = Date.now();
+      onAir.prune(now);
+      const list = onAir.list();
+      if (!list.length) {
+        rowEls.clear();
+        if (!quiet.isConnected) activeList.replaceChildren(quiet);
+        return;
+      }
+      quiet.remove();
+      const keep = new Set();
+      let prev = null;
+      for (const r of list) {
+        let e = rowEls.get(r);
+        if (!e) { e = makeRow(r); rowEls.set(r, e); }
+        updateRow(e, r, now);
+        keep.add(r);
+        const at = prev ? prev.nextSibling : activeList.firstChild;
+        if (at !== e.li) activeList.insertBefore(e.li, at);
+        prev = e.li;
+      }
+      for (const [r, e] of rowEls) if (!keep.has(r)) { e.li.remove(); rowEls.delete(r); }
+    }
+    // Ages and hang-time expiry tick on between status updates.
+    const airTimer = setInterval(renderAir, 1000);
 
     async function loadRecent() {
       if (!canRecordings()) {
@@ -738,9 +905,10 @@
     const ro = new ResizeObserver(() => drawSpectrum());
     ro.observe(spec);
     rangeSel.onchange = () => drawSpectrum();
-    const relisten = () => { if (state.status) onStatusView(state.status); };
+    const relisten = () => renderAir();
     listen.listeners.add(relisten);
-    return () => { live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); };
+    renderAir();
+    return () => { live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); clearInterval(airTimer); };
   }
 
   /** 256-entry colour map for the waterfall: deep blue, teal, green, yellow, white. */
@@ -1599,6 +1767,8 @@
     await loadSession();
     await loadChannels();
     live.connect();
+    // Pick up this tab's listening from before a reload.
+    if (listen.wants() && canAudio() && listen.supported) listen.apply();
     route();
   })();
 })();

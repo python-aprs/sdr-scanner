@@ -15,7 +15,7 @@ mod channel;
 use crate::afsk::Frame;
 use crate::channelizer::{Analyzer, BankParams, Block, FilterBank, ForwardFft};
 use crate::clock::SampleClock;
-use crate::config::{Slot, SlotOrigin};
+use crate::config::{Mode, Slot, SlotOrigin};
 use crate::demod;
 use crate::demod::CallInfo;
 use crate::detector::{Detector, DetectorParams, Event, SlotState};
@@ -302,8 +302,10 @@ impl Scanner {
     }
 
     /// Transmissions being recorded now: (frequency, current SNR dB,
-    /// seconds since the transmission started).
-    pub fn active(&self) -> Vec<(f64, f32, f64)> {
+    /// seconds since the transmission started, mode). The mode is the one
+    /// the transmission has shown itself to be (an NBFM slot that found a
+    /// digital call), else its slot's.
+    pub fn active(&self) -> Vec<(f64, f32, f64, Mode)> {
         let now = self.stats.samples as f64 / self.bank.params().sample_rate;
         self.chains
             .iter()
@@ -312,6 +314,7 @@ impl Scanner {
                     c.tuned.freq,
                     self.detector.snr_db(c.slot),
                     now - c.audio_t0 as f64 / self.bank.params().sample_rate,
+                    c.demod.detected().unwrap_or(c.tuned.mode),
                 )
             })
             .collect()

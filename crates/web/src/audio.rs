@@ -11,10 +11,19 @@
 //!   Opus packet of 40 ms (mono, at the transmission's audio rate, 8 kHz by
 //!   default; about 12 kb/s).
 //!
-//! Client to server: text `{"type":"listen","mode":"follow"}`, where mode is
-//! `off`, `follow` (one transmission at a time, priority channels first,
-//! like a scanner), `all` (everything, mixed by the browser) or `freqs`
-//! with `"freqs": [146520000, ...]` (those channels, +/- 3 kHz).
+//! Client to server: text
+//! `{"type":"listen","mode":"best","pins":[146520000],"mutes":[146940000]}`.
+//! Pins and mutes are channel frequencies (a transmission within 3 kHz
+//! matches); the page keeps them per tab. Modes:
+//!
+//! - `selected`: only pinned channels.
+//! - `best`: one transmission at a time, the strongest that isn't muted
+//!   (pins don't matter here).
+//! - `all`: everything that isn't muted, mixed by the browser.
+//! - `off`: nothing.
+//!
+//! Older pages' `follow` means `best`, and `freqs` with `"freqs": [...]`
+//! means `selected` with those pins.
 //! Squelched channels send nothing, so silence costs no bandwidth.
 
 use crate::egress::Sock;
@@ -51,7 +60,7 @@ pub enum HubMsg {
 struct Stream {
     freq: f64,
     priority: bool,
-    /// Order of arrival, for "follow" mode.
+    /// Order of arrival (first come first, among equals in "best" mode).
     order: u64,
 }
 
@@ -218,12 +227,22 @@ pub fn encode_frame(id: u64, seq: u32, packet: &[u8]) -> Vec<u8> {
     v
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Pins and mutes match a transmission on the same channel: within this.
+const MATCH_HZ: f64 = 3e3;
+/// "best" moves to another transmission only when it is this much stronger
+/// than the one playing, so two similar signals don't trade places.
+const BEST_MARGIN_DB: f32 = 3.0;
+/// How often "best" looks at signal strengths again.
+const BEST_EVERY: Duration = Duration::from_millis(500);
+/// Most pins or mutes one listener may send.
+const MAX_LIST: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode {
     Off,
-    Follow,
+    Selected,
+    Best,
     All,
-    Freqs(Vec<f64>),
 }
 
 #[derive(Deserialize)]
@@ -231,34 +250,139 @@ struct ClientMsg {
     #[serde(rename = "type")]
     kind: String,
     mode: Option<String>,
+    pins: Option<Vec<f64>>,
+    mutes: Option<Vec<f64>>,
+    /// The pins, as pages before "selected" sent them (mode "freqs").
     freqs: Option<Vec<f64>>,
+}
+
+fn near(list: &[f64], freq: f64) -> bool {
+    list.iter().any(|&x| (x - freq).abs() <= MATCH_HZ)
 }
 
 /// Which transmissions one listener gets.
 struct Selector {
     mode: Mode,
+    /// Channels this listener always hears (mode "selected").
+    pins: Vec<f64>,
+    /// Channels this listener never hears.
+    mutes: Vec<f64>,
     /// Streams this listener has been told about (sent "start").
     sending: Vec<u64>,
+    /// The stream "best" is playing.
+    best: Option<u64>,
 }
 
 impl Selector {
-    fn wants(&self, s: &Stream) -> bool {
-        match &self.mode {
+    fn new() -> Self {
+        Selector {
+            mode: Mode::Off,
+            pins: Vec::new(),
+            mutes: Vec::new(),
+            sending: Vec::new(),
+            best: None,
+        }
+    }
+
+    fn set(&mut self, m: ClientMsg) {
+        let list = |v: Option<Vec<f64>>| -> Vec<f64> {
+            v.unwrap_or_default()
+                .into_iter()
+                .filter(|f| f.is_finite())
+                .take(MAX_LIST)
+                .collect()
+        };
+        let mut pins = list(m.pins);
+        self.mode = match m.mode.as_deref() {
+            Some("selected") => Mode::Selected,
+            Some("best") | Some("follow") => Mode::Best,
+            Some("all") => Mode::All,
+            Some("freqs") => {
+                pins = list(m.freqs);
+                Mode::Selected
+            }
+            _ => Mode::Off,
+        };
+        self.pins = pins;
+        self.mutes = list(m.mutes);
+    }
+
+    /// Whether this listener could hear anything (the DSP thread makes live
+    /// audio only while someone could).
+    fn listening(&self) -> bool {
+        match self.mode {
             Mode::Off => false,
-            Mode::All => true,
-            Mode::Follow => false, // decided by `follow_pick`
-            Mode::Freqs(f) => f.iter().any(|&x| (x - s.freq).abs() <= 3e3),
+            Mode::Selected => !self.pins.is_empty(),
+            Mode::Best | Mode::All => true,
+        }
+    }
+
+    /// The streams this listener should get now. `snr` gives the current
+    /// signal strength on a frequency, if the status has it yet.
+    fn want(
+        &mut self,
+        active: &HashMap<u64, Stream>,
+        snr: impl Fn(f64) -> Option<f32>,
+    ) -> Vec<u64> {
+        let pick = |f: &dyn Fn(&Stream) -> bool| -> Vec<u64> {
+            active
+                .iter()
+                .filter(|(_, s)| f(s))
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        match self.mode {
+            Mode::Off => {
+                self.best = None;
+                Vec::new()
+            }
+            Mode::Selected => {
+                self.best = None;
+                pick(&|s| near(&self.pins, s.freq) && !near(&self.mutes, s.freq))
+            }
+            Mode::All => {
+                self.best = None;
+                pick(&|s| !near(&self.mutes, s.freq))
+            }
+            Mode::Best => {
+                self.best = best_pick(active, &snr, &self.mutes, self.best);
+                self.best.into_iter().collect()
+            }
         }
     }
 }
 
-/// The transmission "follow" mode should play: priority channels first,
-/// then the one that started first.
-fn follow_pick(active: &HashMap<u64, Stream>) -> Option<u64> {
-    active
+/// The transmission "best" should play: the strongest one that isn't
+/// muted (the earliest, among equals and ones not yet measured). It stays
+/// with `current` unless another beats it by [`BEST_MARGIN_DB`].
+fn best_pick(
+    active: &HashMap<u64, Stream>,
+    snr: &impl Fn(f64) -> Option<f32>,
+    mutes: &[f64],
+    current: Option<u64>,
+) -> Option<u64> {
+    let level = |s: &Stream| snr(s.freq).unwrap_or(f32::NEG_INFINITY);
+    let top = active
         .iter()
-        .min_by_key(|(_, s)| (!s.priority, s.order))
-        .map(|(id, _)| *id)
+        .filter(|(_, s)| !near(mutes, s.freq))
+        .max_by(|a, b| {
+            level(a.1)
+                .total_cmp(&level(b.1))
+                .then(b.1.order.cmp(&a.1.order))
+        });
+    let cur = current.and_then(|c| {
+        active
+            .get(&c)
+            .filter(|s| !near(mutes, s.freq))
+            .map(|s| (c, s))
+    });
+    match (cur, top) {
+        (Some((c, cs)), Some((t, ts))) if *t != c && level(ts) > level(cs) + BEST_MARGIN_DB => {
+            Some(*t)
+        }
+        (Some((c, _)), _) => Some(c),
+        (None, top) => top.map(|(id, _)| *id),
+    }
 }
 
 struct ListenerGuard<'a> {
@@ -331,13 +455,11 @@ async fn run(
         hub: &hub,
         counted: false,
     };
-    let mut sel = Selector {
-        mode: Mode::Off,
-        sending: Vec::new(),
-    };
-    let mut follow: Option<u64> = None;
+    let mut sel = Selector::new();
     let mut check = tokio::time::interval(RECHECK);
     check.tick().await;
+    let mut best_tick = tokio::time::interval(BEST_EVERY);
+    best_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     sock.send(Message::Text(
         serde_json::json!({"type": "hello", "frame_ms": FRAME_MS})
             .to_string()
@@ -354,38 +476,10 @@ async fn run(
                         if m.kind != "listen" {
                             continue;
                         }
-                        sel.mode = match m.mode.as_deref() {
-                            Some("follow") => Mode::Follow,
-                            Some("all") => Mode::All,
-                            Some("freqs") => Mode::Freqs(
-                                m.freqs.unwrap_or_default().into_iter().take(32).collect(),
-                            ),
-                            _ => Mode::Off,
-                        };
-                        guard.set(sel.mode != Mode::Off);
+                        sel.set(m);
+                        guard.set(sel.listening());
                         // Re-evaluate what this listener gets right away.
-                        let active = hub.active.lock().map(|a| a.clone()).unwrap_or_default();
-                        let want: Vec<u64> = if sel.mode == Mode::Follow {
-                            follow = follow_pick(&active);
-                            follow.into_iter().collect()
-                        } else {
-                            follow = None;
-                            active.iter().filter(|(_, st)| sel.wants(st)).map(|(id, _)| *id).collect()
-                        };
-                        for id in sel.sending.clone() {
-                            if !want.contains(&id) {
-                                send_end(&mut sock, id).await?;
-                            }
-                        }
-                        sel.sending.retain(|id| want.contains(id));
-                        for id in want {
-                            if !sel.sending.contains(&id) {
-                                if let Some(st) = active.get(&id) {
-                                    send_start(&mut sock, id, st).await?;
-                                }
-                                sel.sending.push(id);
-                            }
-                        }
+                        reconcile(&mut sock, &mut sel, &hub, &s).await?;
                     }
                     Message::Close(_) => return Ok(()),
                     _ => {}
@@ -399,31 +493,8 @@ async fn run(
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 };
                 match &*m {
-                    HubMsg::Start { id, freq, priority } => {
-                        let st = Stream { freq: *freq, priority: *priority, order: 0 };
-                        let take = match sel.mode {
-                            Mode::Follow => {
-                                // Idle, or a priority channel cuts in.
-                                let cut_in = *priority && follow.is_some_and(|f| {
-                                    !hub.active.lock().map(|a| a.get(&f).is_some_and(|s| s.priority)).unwrap_or(false)
-                                });
-                                if follow.is_none() || cut_in {
-                                    if let Some(old) = follow.take() {
-                                        send_end(&mut sock, old).await?;
-                                        sel.sending.retain(|x| *x != old);
-                                    }
-                                    follow = Some(*id);
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            _ => sel.wants(&st),
-                        };
-                        if take {
-                            send_start(&mut sock, *id, &st).await?;
-                            sel.sending.push(*id);
-                        }
+                    HubMsg::Start { .. } | HubMsg::End { .. } => {
+                        reconcile(&mut sock, &mut sel, &hub, &s).await?;
                     }
                     HubMsg::Frame { id, seq, packet } => {
                         if sel.sending.contains(id) {
@@ -437,23 +508,12 @@ async fn run(
                             sock.send(Message::Binary(encode_frame(*id, *seq, packet).into())).await?;
                         }
                     }
-                    HubMsg::End { id } => {
-                        if sel.sending.contains(id) {
-                            send_end(&mut sock, *id).await?;
-                            sel.sending.retain(|x| x != id);
-                        }
-                        if follow == Some(*id) {
-                            // Move on to whatever else is on the air.
-                            let active = hub.active.lock().map(|a| a.clone()).unwrap_or_default();
-                            follow = follow_pick(&active);
-                            if let Some(next) = follow
-                                && let Some(st) = active.get(&next)
-                            {
-                                send_start(&mut sock, next, st).await?;
-                                sel.sending.push(next);
-                            }
-                        }
-                    }
+                }
+            }
+            _ = best_tick.tick() => {
+                // Signal strengths change while transmissions go on.
+                if sel.mode == Mode::Best {
+                    reconcile(&mut sock, &mut sel, &hub, &s).await?;
                 }
             }
             _ = check.tick() => {
@@ -470,6 +530,51 @@ async fn run(
             }
         }
     }
+}
+
+/// Bring what this listener gets in line with what is on the air: "end"
+/// for streams it should no longer get, "start" (in order of arrival) for
+/// new ones.
+async fn reconcile(
+    sock: &mut Sock,
+    sel: &mut Selector,
+    hub: &AudioHub,
+    s: &AppState,
+) -> Result<(), axum::Error> {
+    let active = hub.active.lock().map(|a| a.clone()).unwrap_or_default();
+    let levels: Vec<(f64, f32)> = if sel.mode == Mode::Best && active.len() > 1 {
+        s.status
+            .read()
+            .map(|g| g.active.iter().map(|a| (a.freq_hz, a.snr_db)).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let snr = |f: f64| {
+        levels
+            .iter()
+            .filter(|(x, _)| (x - f).abs() <= MATCH_HZ)
+            .map(|(_, v)| *v)
+            .reduce(f32::max)
+    };
+    let want = sel.want(&active, snr);
+    for id in sel.sending.clone() {
+        if !want.contains(&id) {
+            send_end(sock, id).await?;
+        }
+    }
+    sel.sending.retain(|id| want.contains(id));
+    let mut new: Vec<(u64, Stream)> = want
+        .into_iter()
+        .filter(|id| !sel.sending.contains(id))
+        .filter_map(|id| active.get(&id).map(|st| (id, *st)))
+        .collect();
+    new.sort_by_key(|(_, st)| st.order);
+    for (id, st) in new {
+        send_start(sock, id, &st).await?;
+        sel.sending.push(id);
+    }
+    Ok(())
 }
 
 async fn send_start(sock: &mut Sock, id: u64, st: &Stream) -> Result<(), axum::Error> {
@@ -560,36 +665,103 @@ mod tests {
         assert!(got.is_empty());
     }
 
+    fn streams(list: &[(u64, f64, u64)]) -> HashMap<u64, Stream> {
+        list.iter()
+            .map(|&(id, freq, order)| {
+                (
+                    id,
+                    Stream {
+                        freq,
+                        priority: false,
+                        order,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn listen(sel: &mut Selector, json: &str) {
+        sel.set(serde_json::from_str(json).unwrap());
+    }
+
     #[test]
-    fn follow_prefers_priority_then_the_earliest() {
-        let mut a = HashMap::new();
-        assert_eq!(follow_pick(&a), None);
-        a.insert(
-            1,
-            Stream {
-                freq: 1.0,
-                priority: false,
-                order: 5,
-            },
+    fn best_takes_the_strongest_unmuted_and_holds_against_small_gains() {
+        let a = streams(&[(1, 146.52e6, 5), (2, 146.84e6, 3), (3, 146.94e6, 9)]);
+        let levels = |f: f64| match f as u64 {
+            146_520_000 => Some(20.0),
+            146_840_000 => Some(10.0),
+            _ => None,
+        };
+        assert_eq!(best_pick(&HashMap::new(), &levels, &[], None), None);
+        assert_eq!(best_pick(&a, &levels, &[], None), Some(1));
+        // Muted (within 3 kHz) never plays, even when strongest.
+        assert_eq!(best_pick(&a, &levels, &[146.521e6], None), Some(2));
+        // Holds the one playing unless another is 3 dB stronger.
+        let close = |f: f64| match f as u64 {
+            146_520_000 => Some(12.0),
+            146_840_000 => Some(10.0),
+            _ => None,
+        };
+        assert_eq!(best_pick(&a, &close, &[], Some(2)), Some(2));
+        assert_eq!(best_pick(&a, &levels, &[], Some(2)), Some(1));
+        // Nothing measured yet: the earliest.
+        assert_eq!(best_pick(&a, &|_| None, &[], None), Some(2));
+        // The one playing ended or got muted: move on.
+        assert_eq!(best_pick(&a, &levels, &[], Some(7)), Some(1));
+        assert_eq!(best_pick(&a, &levels, &[146.52e6], Some(1)), Some(2));
+    }
+
+    #[test]
+    fn selected_plays_pins_and_all_skips_mutes() {
+        let a = streams(&[(1, 146.52e6, 1), (2, 146.84e6, 2), (3, 146.94e6, 3)]);
+        let mut sel = Selector::new();
+        assert!(!sel.listening());
+        listen(
+            &mut sel,
+            r#"{"type":"listen","mode":"selected","pins":[],"mutes":[146940000]}"#,
         );
-        a.insert(
-            2,
-            Stream {
-                freq: 2.0,
-                priority: false,
-                order: 3,
-            },
+        assert!(!sel.listening(), "selected with no pins hears nothing");
+        listen(
+            &mut sel,
+            r#"{"type":"listen","mode":"selected","pins":[146521000],"mutes":[146940000]}"#,
         );
-        assert_eq!(follow_pick(&a), Some(2));
-        a.insert(
-            3,
-            Stream {
-                freq: 3.0,
-                priority: true,
-                order: 9,
-            },
+        assert!(sel.listening());
+        assert_eq!(sel.want(&a, |_| None), vec![1]);
+        listen(
+            &mut sel,
+            r#"{"type":"listen","mode":"all","pins":[146520000],"mutes":[146940000]}"#,
         );
-        assert_eq!(follow_pick(&a), Some(3));
+        let mut got = sel.want(&a, |_| None);
+        got.sort();
+        assert_eq!(got, vec![1, 2]);
+        // Best ignores pins.
+        listen(
+            &mut sel,
+            r#"{"type":"listen","mode":"best","pins":[146520000],"mutes":[]}"#,
+        );
+        let snr = |f: f64| {
+            Some(if f > 146.8e6 && f < 146.9e6 {
+                30.0
+            } else {
+                5.0
+            })
+        };
+        assert_eq!(sel.want(&a, snr), vec![2]);
+        // Older pages.
+        listen(
+            &mut sel,
+            r#"{"type":"listen","mode":"freqs","freqs":[146940000]}"#,
+        );
+        assert_eq!(sel.mode, Mode::Selected);
+        assert_eq!(sel.want(&a, |_| None), vec![3]);
+        listen(&mut sel, r#"{"type":"listen","mode":"follow"}"#);
+        assert_eq!(sel.mode, Mode::Best);
+        listen(
+            &mut sel,
+            r#"{"type":"listen","mode":"off","pins":[146520000]}"#,
+        );
+        assert!(!sel.listening());
+        assert!(sel.want(&a, |_| None).is_empty());
     }
 
     #[test]
