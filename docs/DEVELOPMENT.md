@@ -210,6 +210,16 @@ loaded from other sites. Edit the files and rebuild to change it.
   plays the small Opus copy) or download the WAV. Admins can star a
   recording (retention never deletes it) or delete one (its WAV, Opus copy
   and index row go at once); "Starred only" lists the starred ones.
+- **Timelines**: above the Recordings and Packets tables, every call (a
+  line) or packet (a dot) matching the filters, time across and frequency
+  up, for the past 3 days unless Since says otherwise. They ask for up to
+  20,000 rows apart from the table's page, and the server runs calls on one
+  frequency together when they are under ~1.5 px apart at that zoom
+  (`merge`), so a busy net night stays a few bars. Packets stay single
+  dots, drawn faint so busy hours look brighter. Click a merged bar to zoom
+  in; drag to narrow the page to a time range.
+- **Packets**: decoded AX.25 frames, filtered by channel or frequency,
+  Since and Until, and text anywhere in the `SRC>DEST,PATH:info` line.
 - **Channels**: every watched slot with its name, type, mode and lockout or
   priority flag; repeaters link their input and output.
 - **Admin**: log in and out, change your password, and create or revoke API

@@ -1006,21 +1006,36 @@
   const hmFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
   const mdFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
+  /** Points the timelines ask for: enough for a busy week of nets. The
+   * server runs calls on one frequency together when they're closer than a
+   * pixel or two apart, so a long window still comes back small. */
+  const TIMELINE_LIMIT = 20000;
+
   /**
-   * Every call matching the page's filters drawn as a horizontal line: time
-   * across, frequency up. Hover for details, click to play, drag across to
+   * Everything matching a page's filters drawn on time across, frequency
+   * up: calls as horizontal lines, packets as dots. Hover for details, click
+   * to pick one (a merged run of calls zooms in on it), drag across to
    * narrow the page to that time range.
+   *
+   * `o`: `params` (the page's URL query), `page` (its hash route), `path`
+   * (the API route), `query(params)` (the API filters), `noun` ([one,
+   * many]), `label` (canvas aria-label), `hint` (idle header text),
+   * `onPick(id)`, optional `selectedId()` and `describe(item)` (more
+   * detail nodes for one item).
    */
-  function recordingsTimeline(params, onPick) {
-    const canvas = h('canvas', { class: 'tl-canvas', 'aria-label': 'Timeline of recordings, time across and frequency up' });
+  function timelinePanel(o) {
+    const params = o.params;
+    const canvas = h('canvas', { class: 'tl-canvas', 'aria-label': o.label });
     // Details of the hovered call sit in the header, out of the way of the
-    // calls around it.
-    const idle = () => h('span', { class: 'muted' }, canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details');
+    // calls around it; the last one clicked stays there.
+    let pinned = null;
+    const idle = () => (pinned ? detailOf(pinned) : [h('span', { class: 'muted' }, o.hint)]);
     const detail = h('span', { class: 'tl-detail', 'aria-live': 'polite' }, idle());
     const summary = h('span', { class: 'muted' });
+    const go = (p) => { location.hash = `#/${o.page}${p.toString() ? '?' + p : ''}`; };
     const zoomOut = h('button', { type: 'button', hidden: !params.get('until'), onclick: () => {
       const p = new URLSearchParams(params); p.delete('since'); p.delete('until');
-      location.hash = `#/recordings${p.toString() ? '?' + p : ''}`;
+      go(p);
     } }, 'Show all times');
     const wrap = h('div', { class: 'tl' }, canvas);
     const el = h('section', { class: 'panel tl-panel', hidden: true },
@@ -1030,12 +1045,13 @@
     // Without a Since filter the timeline shows the past few days.
     const DEFAULT_DAYS = 3;
     const defaultSince = params.get('since') ? null : Date.now() - DEFAULT_DAYS * 86400e3;
-    let spans = [];          // [id, freq_hz, start_ms, secs], newest first
+    let spans = [];          // [id, freq_hz, start_ms, secs, count], newest first
+    let truncated = false;
     let view = null;         // {t0, t1, f0, f1}
     let hoverId = null, drag = null;
 
     function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-    const playingId = () => (!$('#player').hidden && player.list[player.index] ? player.list[player.index].id : null);
+    const selectedId = () => (o.selectedId ? o.selectedId() : null);
 
     function computeView() {
       const now = Date.now();
@@ -1047,8 +1063,10 @@
         f0 = Math.min(f0, f); f1 = Math.max(f1, f);
       }
       // Up to now unless the page ends earlier, so quiet time shows as quiet.
+      // From Since, unless the limit cut the oldest off: then from those
+      // there are, rather than an empty stretch that only looks quiet.
       t1 = !isNaN(until) ? until : Math.max(t1, now);
-      if (!isNaN(since)) t0 = since;
+      if (!isNaN(since) && !(truncated && t0 > since)) t0 = since;
       const tp = Math.max((t1 - t0) * 0.02, 5000);
       t0 -= tp;
       if (isNaN(until)) t1 += tp / 2;
@@ -1135,17 +1153,20 @@
       // The calls, oldest first so the newest sit on top.
       ctx.save();
       ctx.beginPath(); ctx.rect(PAD.l, 0, plotW, H); ctx.clip();
-      ctx.lineCap = 'round'; ctx.lineWidth = 3;
-      ctx.strokeStyle = accent; ctx.globalAlpha = 0.8;
-      ctx.beginPath();
+      ctx.lineCap = 'round'; ctx.lineWidth = o.dots ? 4 : 3;
+      ctx.strokeStyle = accent; ctx.globalAlpha = o.dots ? 0.45 : 0.8;
+      // Dots as separate strokes, so overlapping ones add up.
+      if (!o.dots) ctx.beginPath();
       for (let i = spans.length - 1; i >= 0; i--) {
         const [, f, s, secs] = spans[i];
         const x0 = xOf(s, W), x1 = Math.max(xOf(s + secs * 1000, W), x0 + 1), y = yOf(f, H);
+        if (o.dots) ctx.beginPath();
         ctx.moveTo(x0, y); ctx.lineTo(x1, y);
+        if (o.dots) ctx.stroke();
       }
-      ctx.stroke();
+      if (!o.dots) ctx.stroke();
       ctx.globalAlpha = 1;
-      const marks = [[playingId(), text, 4], [hoverId, text, 5]];
+      const marks = [[selectedId(), text, 4], [hoverId, text, 5]];
       for (const [id, color, lw] of marks) {
         const sp = id !== null && spans.find((x) => x[0] === id);
         if (!sp) continue;
@@ -1196,32 +1217,57 @@
       canvas.classList.toggle('pointing', !!sp);
       if (id !== hoverId) { hoverId = id; draw(); showDetail(sp); }
     });
-    function showDetail(sp) {
-      if (!sp) { fill(detail, idle()); return; }
+    function detailOf(sp) {
       const when = new Date(sp[2]);
-      fill(detail,
+      const n = sp[4] || 1;
+      const out = [
         h('span', { class: 'mono' }, `${MHZ(sp[1], 4)} MHz`),
         channelName(sp[1]) ? h('span', {}, channelName(sp[1])) : null,
-        h('span', { class: 'muted' }, `${dayLabel(when)} ${timeFmt.format(when)}`),
-        h('span', { class: 'muted mono' }, fmtSecs(sp[3])));
+      ];
+      if (n > 1) {
+        // A run of calls merged at this zoom: when it began and ended.
+        const end = new Date(sp[2] + sp[3] * 1000);
+        const sameDay = dayLabel(end) === dayLabel(when);
+        out.push(
+          h('span', {}, `${fmtCount(n)} ${o.noun[1]}`),
+          h('span', { class: 'muted' }, `${dayLabel(when)} ${hmFmt.format(when)}–${sameDay ? '' : dayLabel(end) + ' '}${hmFmt.format(end)}`),
+          h('span', { class: 'muted' }, 'click to zoom in'));
+      } else {
+        out.push(h('span', { class: 'muted' }, `${dayLabel(when)} ${timeFmt.format(when)}`));
+        if (!o.dots) out.push(h('span', { class: 'muted mono' }, fmtSecs(sp[3])));
+        if (o.describe) out.push(...o.describe(sp));
+      }
+      return out;
+    }
+    function showDetail(sp) { fill(detail, sp ? detailOf(sp) : idle()); }
+    /** Narrow the page to a time range (ms). */
+    function zoomTo(a, b) {
+      const p = new URLSearchParams(params);
+      p.set('since', localInput(Math.floor(a / 1000) * 1000));
+      p.set('until', localInput(Math.ceil(b / 1000) * 1000));
+      go(p);
     }
     const endDrag = (e) => {
       if (!drag) return;
       const d = drag; drag = null;
       const { W } = size();
       if (Math.abs(d.x1 - d.x0) > 6) {
-        const a = tOf(Math.min(d.x0, d.x1), W), b = tOf(Math.max(d.x0, d.x1), W);
-        const p = new URLSearchParams(params);
-        p.set('since', localInput(Math.floor(a / 1000) * 1000));
-        p.set('until', localInput(Math.ceil(b / 1000) * 1000));
-        location.hash = `#/recordings?${p}`;
+        zoomTo(tOf(Math.min(d.x0, d.x1), W), tOf(Math.max(d.x0, d.x1), W));
         return;
       }
       draw();
       if (e.type === 'pointerup') {
         const { x, y } = local(e);
         const sp = hit(x, y);
-        if (sp) onPick(sp[0]);
+        if (!sp) return;
+        if ((sp[4] || 1) > 1) {
+          const pad = Math.max(sp[3] * 1000 * 0.1, 30e3);
+          zoomTo(sp[2] - pad, sp[2] + sp[3] * 1000 + pad);
+          return;
+        }
+        pinned = sp;
+        showDetail(sp);
+        o.onPick(sp[0]);
       }
     };
     canvas.addEventListener('pointerup', endDrag);
@@ -1232,25 +1278,43 @@
     ro.observe(canvas);
     const audio = $('#audio');
     audio.addEventListener('play', draw);
+    function refresh() { if (pinned) showDetail(pinned); draw(); }
     const scheme = window.matchMedia('(prefers-color-scheme: light)');
     scheme.addEventListener('change', draw);
 
+    /** Seconds apart that still look like one line: about 1.5 px at the
+     * width the panel will have, over the window the page asks for. */
+    function mergeSecs() {
+      const since = defaultSince !== null ? defaultSince : new Date(params.get('since')).getTime();
+      const until = params.get('until') ? new Date(params.get('until')).getTime() : Date.now();
+      const width = (el.parentElement && el.parentElement.clientWidth) || window.innerWidth;
+      const plotW = Math.max(200, width - PAD.l - PAD.r - 32);
+      if (isNaN(since) || !(until > since)) return null;
+      return ((until - since) / 1000 / plotW) * 1.5;
+    }
+
     async function load() {
-      const q = recordingQuery(params);
-      q.set('limit', '2000');
+      const q = o.query(params);
+      q.set('limit', String(TIMELINE_LIMIT));
       if (defaultSince !== null) q.set('since', String(defaultSince / 1000));
+      // Packets stay single dots, drawn faint so that busy hours show up
+      // brighter; a merged run would just be one solid line.
+      const merge = o.dots ? null : mergeSecs();
+      if (merge !== null) q.set('merge', merge.toFixed(1));
       try {
-        const res = await api(`/recordings/timeline?${q}`);
+        const res = await api(`${o.path}?${q}`);
         spans = res.items;
+        truncated = res.truncated;
         el.hidden = spans.length === 0 && defaultSince === null;
         wrap.hidden = spans.length === 0;
-        if (!spans.length) { summary.textContent = `no calls in the past ${DEFAULT_DAYS} days`; return; }
+        if (!spans.length) { summary.textContent = `no ${o.noun[1]} in the past ${DEFAULT_DAYS} days`; return; }
         const freqs = new Set(spans.map((s) => s[1]));
-        const n = fmtCount(spans.length);
-        const when = defaultSince !== null ? ` in the past ${DEFAULT_DAYS} days` : '';
-        summary.textContent = res.truncated
-          ? `latest ${n} calls on ${fmtCount(freqs.size)} frequencies${when} · drag to zoom in`
-          : `${n} call${spans.length === 1 ? '' : 's'} on ${fmtCount(freqs.size)} frequenc${freqs.size === 1 ? 'y' : 'ies'}${when} · drag to zoom in`;
+        const total = spans.reduce((n, s) => n + (s[4] || 1), 0);
+        const n = fmtCount(total);
+        const when = defaultSince !== null && !truncated ? ` in the past ${DEFAULT_DAYS} days` : '';
+        summary.textContent = truncated
+          ? `latest ${n} ${o.noun[1]} on ${fmtCount(freqs.size)} frequencies · drag to zoom in`
+          : `${n} ${total === 1 ? o.noun[0] : o.noun[1]} on ${fmtCount(freqs.size)} frequenc${freqs.size === 1 ? 'y' : 'ies'}${when} · drag to zoom in`;
         computeView();
         draw();
       } catch (_) {
@@ -1259,7 +1323,7 @@
     }
 
     return {
-      el, load,
+      el, load, refresh,
       dispose() { ro.disconnect(); audio.removeEventListener('play', draw); scheme.removeEventListener('change', draw); },
     };
   }
@@ -1307,7 +1371,13 @@
       tbody);
     const more = h('button', { type: 'button' }, 'Load older');
     const status = h('div', { class: 'empty', hidden: true });
-    const timeline = recordingsTimeline(params, pick);
+    const timeline = timelinePanel({
+      params, page: 'recordings', path: '/recordings/timeline', query: recordingQuery,
+      noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
+      hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
+      onPick: pick,
+      selectedId: () => (!$('#player').hidden && player.list[player.index] ? player.list[player.index].id : null),
+    });
     root.append(
       h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
       h('div', { style: 'height:16px' }),
@@ -1440,54 +1510,168 @@
   }
 
   // ----- Packets -----
-  function viewPackets(root) {
+  /** The packet list's filters (from the page's URL) as API query
+   * parameters, shared by the table and the timeline. */
+  function packetQuery(params) {
+    const q = new URLSearchParams();
+    const f = parseFloat(params.get('freq'));
+    if (!isNaN(f)) {
+      const t = parseFloat(params.get('tol') || '0.005');
+      q.set('freq_min', String(Math.round((f - t) * 1e6)));
+      q.set('freq_max', String(Math.round((f + t) * 1e6)));
+    }
+    for (const k of ['since', 'until']) {
+      if (!params.get(k)) continue;
+      const t = new Date(params.get(k)).getTime();
+      if (!isNaN(t)) q.set(k, String(t / 1000));
+    }
+    if (params.get('q')) q.set('q', params.get('q'));
+    return q;
+  }
+
+  /** `text` with each match of `needle` (any case) in a <mark>. */
+  function marked(text, needle) {
+    if (!needle) return [text];
+    const out = [];
+    const lo = text.toLowerCase(), n = needle.toLowerCase();
+    let i = 0;
+    for (let j = lo.indexOf(n); j >= 0; j = lo.indexOf(n, i)) {
+      if (j > i) out.push(text.slice(i, j));
+      out.push(h('mark', {}, text.slice(j, j + n.length)));
+      i = j + n.length;
+    }
+    if (i < text.length) out.push(text.slice(i));
+    return out;
+  }
+
+  function viewPackets(root, params) {
     root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Packets'), h('span', { class: 'muted', id: 'pk-count' })));
     if (!canRecordings()) {
       root.append(notice('Packets are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
       return null;
     }
+    const packetChans = state.channels.filter((c) => c.mode === 'afsk1200').sort((a, b) => a.freq_hz - b.freq_hz);
+    const freq = h('input', { type: 'number', step: '0.0025', min: '0', placeholder: '144.3900', value: params.get('freq') || '' });
+    const tol = h('select', {}, [['0.005', '±5 kHz'], ['0.0125', '±12.5 kHz'], ['0.1', '±100 kHz'], ['1', '±1 MHz']]
+      .map(([v, t]) => h('option', { value: v, selected: (params.get('tol') || '0.005') === v }, t)));
+    const chan = h('select', {}, h('option', { value: '' }, 'Any channel'),
+      packetChans.map((c) => h('option', { value: MHZ(c.freq_hz, 4) }, `${MHZ(c.freq_hz, 4)}${c.name ? ' ' + c.name : ''}`)));
+    chan.value = params.get('freq') || '';
+    chan.onchange = () => { freq.value = chan.value; apply(); };
+    const since = h('input', { type: 'datetime-local', step: '1', value: params.get('since') || '' });
+    const until = h('input', { type: 'datetime-local', step: '1', value: params.get('until') || '' });
+    const text = h('input', { type: 'search', placeholder: 'callsign or any text', value: params.get('q') || '', style: 'width:200px', 'aria-label': 'Text the packet contains' });
+    const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
+      packetChans.length ? h('label', {}, 'Channel', chan) : null,
+      h('label', {}, 'Frequency (MHz)', freq),
+      h('label', {}, 'Within', tol),
+      h('label', {}, 'Since', since),
+      h('label', {}, 'Until', until),
+      h('label', { title: 'Matches anywhere in SRC>DEST,PATH:info, any case' }, 'Contains', text),
+      h('button', { type: 'submit', class: 'primary' }, 'Search'),
+      h('button', { type: 'button', onclick: () => { location.hash = '#/packets'; } }, 'Clear'));
+    function apply() {
+      const p = new URLSearchParams();
+      if (freq.value) { p.set('freq', freq.value); p.set('tol', tol.value); }
+      if (since.value) p.set('since', since.value);
+      if (until.value) p.set('until', until.value);
+      if (text.value.trim()) p.set('q', text.value.trim());
+      location.hash = `#/packets${p.toString() ? '?' + p : ''}`;
+    }
+
+    const needle = params.get('q') || '';
+    const known = new Map();     // id -> packet, for the timeline's details
+    let picked = null;
+    const timeline = timelinePanel({
+      params, page: 'packets', path: '/packets/timeline', query: packetQuery, dots: true,
+      noun: ['packet', 'packets'], label: 'Timeline of decoded packets, time across and frequency up',
+      hint: 'Hover a packet for details, click to show it',
+      onPick: pickPacket,
+      selectedId: () => picked,
+      describe: (sp) => {
+        const p = known.get(sp[0]);
+        return p ? [h('span', { class: 'mono packet' }, marked(p.text, needle))] : [];
+      },
+    });
     const tbody = h('tbody');
     const status = h('div', { class: 'empty', hidden: true });
     const more = h('button', { type: 'button' }, 'Load older');
-    root.append(h('section', { class: 'panel' },
-      h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Packet'))),
-        tbody)),
-      status, h('div', { class: 'more' }, more)));
+    root.append(
+      h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
+      h('div', { style: 'height:16px' }),
+      timeline.el,
+      h('section', { class: 'panel' },
+        h('div', { class: 'table-wrap' }, h('table', {},
+          h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Packet'))),
+          tbody)),
+        status, h('div', { class: 'more' }, more)));
     let newest = 0, oldest = null;
     const row = (p) => {
+      known.set(p.id, p);
       const when = nsDate(p.time_ns);
-      return h('tr', {},
+      return h('tr', { dataset: { pk: p.id }, class: p.id === picked ? 'playing' : '' },
         h('td', { class: 'mono' }, `${dayLabel(when)} ${timeFmt.format(when)}`),
         h('td', { class: 'mono' }, MHZ(p.freq_hz, 4)),
-        h('td', { class: 'grow mono packet' }, p.text));
+        h('td', { class: 'grow mono packet' }, marked(p.text, needle)));
     };
+    const filtered = [...packetQuery(params).keys()].length > 0;
     async function load(older) {
-      const q = new URLSearchParams({ limit: '100' });
+      const q = packetQuery(params);
+      q.set('limit', '100');
       if (older && oldest !== null) q.set('before_id', String(oldest));
       try {
         const res = await api(`/packets?${q}`);
+        let fresh = 0;
         if (older || newest === 0) {
           tbody.append(...res.items.map(row));
           if (res.items.length) oldest = res.items[res.items.length - 1].id;
           more.hidden = res.next_before_id === null;
         } else {
-          const fresh = res.items.filter((p) => p.id > newest);
-          tbody.prepend(...fresh.map(row));
+          const items = res.items.filter((p) => p.id > newest);
+          fresh = items.length;
+          tbody.prepend(...items.map(row));
         }
         if (res.items.length) newest = Math.max(newest, res.items[0].id);
         const n = tbody.children.length;
-        $('#pk-count').textContent = n ? `${fmtCount(n)} shown` : '';
+        $('#pk-count').textContent = n ? `${fmtCount(n)}${more.hidden ? '' : '+'} shown` : '';
         status.hidden = n > 0;
-        status.textContent = 'No packets decoded yet. Channels with mode afsk1200 (144.390 APRS, 144.920) decode them.';
+        status.textContent = filtered
+          ? 'No packets match.'
+          : 'No packets decoded yet. Channels with mode afsk1200 (144.390 APRS, 144.920) decode them.';
+        return fresh;
       } catch (e) {
         status.hidden = false; status.textContent = e.message;
+        return 0;
       }
     }
+
+    /** A packet clicked on the timeline: highlight its row when the table
+     * has it, and show its text in the timeline's header either way. */
+    async function pickPacket(id) {
+      picked = id;
+      tbody.querySelectorAll('tr.playing').forEach((r) => r.classList.remove('playing'));
+      const tr = tbody.querySelector(`[data-pk="${id}"]`);
+      if (tr) { tr.classList.add('playing'); tr.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      if (!known.has(id)) {
+        try {
+          const res = await api(`/packets?before_id=${id + 1}&limit=1`);
+          if (res.items[0] && res.items[0].id === id) known.set(id, res.items[0]);
+        } catch (_) { /* gone since */ }
+      }
+      timeline.refresh();
+    }
+
     more.onclick = () => load(true);
     load(false);
-    const timer = setInterval(() => load(false), 5000);
-    return () => clearInterval(timer);
+    timeline.load();
+    // New packets show up on top unless the page ends at an Until; the
+    // chart catches up at most once a minute.
+    let chartAt = Date.now();
+    const timer = params.get('until') ? null : setInterval(async () => {
+      const fresh = await load(false);
+      if (fresh && Date.now() - chartAt > 60e3) { chartAt = Date.now(); timeline.load(); }
+    }, 5000);
+    return () => { if (timer) clearInterval(timer); timeline.dispose(); };
   }
 
   // ----- FT8 -----
