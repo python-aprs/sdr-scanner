@@ -274,7 +274,8 @@
     ctx: null,
     master: null,
     volume: 0.8,
-    streams: new Map(),     // id -> {freq, decoder, next}
+    streams: new Map(),     // id -> {freq, decoder, next, started}
+    tail: 0,                // audio clock time the last scheduled sound ends
     retry: 1000,
     listeners: new Set(),   // fn() on any change
 
@@ -374,19 +375,21 @@
       };
     },
     start(m) {
-      const st = { freq: m.freq_hz, next: 0, decoder: null };
+      const st = { freq: m.freq_hz, next: 0, decoder: null, started: Date.now() };
       st.decoder = new AudioDecoder({
         output: (data) => this.play(st, data),
         error: () => {},
       });
       st.decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
       this.streams.set(m.id, st);
+      duck.start();
       this.changed();
     },
     end(id) {
       const st = this.streams.get(id);
       if (!st) return;
       this.streams.delete(id);
+      if (!this.streams.size) duck.end();
       st.decoder.flush().catch(() => {}).finally(() => { try { st.decoder.close(); } catch (_) { /* closed */ } });
       this.changed();
     },
@@ -404,7 +407,12 @@
       src.connect(this.master);
       src.start(st.next);
       st.next += buf.duration;
+      this.tail = Math.max(this.tail, st.next);
     },
+    /** Seconds of live audio still queued to play. */
+    queued() { return this.ctx ? Math.max(0, this.tail - this.ctx.currentTime) : 0; },
+    /** Whether live audio is actually reaching the speakers. */
+    audible() { return !!this.ctx && this.ctx.state === 'running' && !this.muted; },
     playing() { return [...this.streams.values()].map((s) => s.freq); },
     isPlaying(hz) { return this.playing().some((f) => Math.abs(f - hz) <= MATCH_HZ); },
     changed() { for (const fn of this.listeners) fn(); },
@@ -500,15 +508,17 @@
   const playUrl = (r) => (r.opus_path && playsOpus ? r.audio_url : r.wav_url);
   const player = {
     list: [], index: -1,
+    open: false,   // a recording is loaded (the bar can also be up for live audio alone)
     play(list, index) {
       this.list = list; this.index = index;
       const r = list[index];
       if (!r) return;
       const audio = $('#audio');
+      duck.release();
       audio.src = playUrl(r);
       audio.play().catch(() => {});
-      $('#player').hidden = false;
-      document.body.classList.add('has-player');
+      this.open = true;
+      liveBar.render();
       $('#player-freq').textContent = `${MHZ(r.freq_hz)} MHz`;
       const when = nsDate(r.start_ns);
       $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, fmtSecs(r.audio_secs), callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`]
@@ -523,11 +533,83 @@
     },
     close() {
       const audio = $('#audio');
+      duck.release();
       audio.pause(); audio.removeAttribute('src'); audio.load();
-      $('#player').hidden = true;
-      document.body.classList.remove('has-player');
+      this.open = false;
+      liveBar.render();
     },
   };
+
+  // A live transmission interrupts a recording: pause it while live audio
+  // plays, and pick it up again RESUME_MS after the last of it is heard.
+  // Pressing play (or picking another recording) meanwhile hands control
+  // back to the person until the next transmission starts.
+  const RESUME_MS = 2000;
+  const duck = {
+    held: false,      // we paused the recording and owe it a resume
+    timer: null,
+    start() {
+      clearTimeout(this.timer); this.timer = null;
+      const audio = $('#audio');
+      if (player.open && !audio.paused && listen.audible()) {
+        this.held = true;
+        audio.pause();
+      }
+      liveBar.render();
+    },
+    end() {
+      if (!this.held) return;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        if (!this.held || listen.streams.size) return;
+        this.held = false;
+        $('#audio').play().catch(() => {});
+        liveBar.render();
+      }, listen.queued() * 1000 + RESUME_MS);
+      liveBar.render();
+    },
+    release() { this.held = false; clearTimeout(this.timer); this.timer = null; },
+  };
+  // A play we didn't start (the person pressed play) cancels the resume.
+  $('#audio').addEventListener('play', () => { if (duck.held) { duck.release(); liveBar.render(); } });
+
+  // The bar shows what is live while live audio plays, above the recording
+  // if one is loaded, and stays up on its own for live audio alone.
+  const liveBar = {
+    tick: null,
+    render() {
+      const bar = $('#player'), box = $('#player-live');
+      const streams = [...listen.streams.values()].sort((a, b) => a.started - b.started);
+      const show = player.open || streams.length > 0;
+      bar.hidden = !show;
+      bar.classList.toggle('no-rec', !player.open);
+      document.body.classList.toggle('has-player', show);
+      document.body.classList.toggle('has-live', streams.length > 0 && player.open);
+      if (streams.length && !this.tick) this.tick = setInterval(() => this.render(), 1000);
+      if (!streams.length && this.tick) { clearInterval(this.tick); this.tick = null; }
+      box.hidden = !streams.length;
+      if (!streams.length) { box.replaceChildren(); return; }
+      const now = Date.now();
+      const calls = streams.map((st) => {
+        const r = onAir.find(st.freq);
+        const c = channelAt(st.freq);
+        const mode = (r && r.mode) || (c && c.mode);
+        const name = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
+        return h('span', { class: 'live-call' },
+          h('span', { class: 'player-freq mono' }, `${MHZ(st.freq)} MHz`),
+          h('span', { class: 'player-meta' }, [name, mode && (modeLabel[mode] || mode.toUpperCase()), r && r.active && r.snr > 0 ? fmtDb(r.snr) : null, fmtSecs((now - st.started) / 1000)]
+            .filter(Boolean).join(' · ')));
+      });
+      const note = !listen.audible()
+        ? (listen.muted ? null : h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio'))
+        : duck.held ? h('span', { class: 'player-meta' }, 'Recording paused until this ends') : null;
+      fill(box, h('span', { class: 'live-tag', title: 'Live audio playing' }, h('i', { class: 'air-dot on', 'aria-hidden': 'true' }), 'Live'),
+        ...calls, h('span', { class: 'spacer' }), note);
+    },
+  };
+  listen.listeners.add(() => liveBar.render());
+  live.listeners.add((kind) => { if (kind === 'status' && listen.streams.size) liveBar.render(); });
   $('#player-prev').onclick = () => player.step(-1);
   $('#player-next').onclick = () => player.step(1);
   $('#player-close').onclick = () => player.close();
@@ -1382,7 +1464,7 @@
       noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
       hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
       onPick: pick,
-      selectedId: () => (!$('#player').hidden && player.list[player.index] ? player.list[player.index].id : null),
+      selectedId: () => (player.open && player.list[player.index] ? player.list[player.index].id : null),
     });
     root.append(
       h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
@@ -1446,7 +1528,7 @@
         $('#rec-count').textContent = `${fmtCount(items.length)}${next !== null ? '+' : ''} shown`;
         status.hidden = items.length > 0;
         status.textContent = 'No recordings match.';
-        if (player.list.length && !$('#player').hidden) {
+        if (player.list.length && player.open) {
           const cur = player.list[player.index];
           if (cur) document.querySelectorAll(`[data-rec="${cur.id}"]`).forEach((el) => el.classList.add('playing'));
         }
@@ -1484,7 +1566,7 @@
       await api(`/recordings/${r.id}`, { method: 'DELETE' });
       const i = items.indexOf(r);
       if (i < 0) return;
-      if (player.list === items && !$('#player').hidden) {
+      if (player.list === items && player.open) {
         if (player.index === i) player.close();
         else if (player.index > i) player.index -= 1;
       }
