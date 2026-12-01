@@ -434,7 +434,7 @@
     const hash = location.hash.replace(/^#\/?/, '') || 'live';
     const [name, query] = hash.split('?');
     const params = new URLSearchParams(query || '');
-    const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, channels: viewChannels, admin: viewAdmin };
+    const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, channels: viewChannels, admin: viewAdmin };
     const fn = views[name] || viewLive;
     state.view = views[name] ? name : 'live';
     document.querySelectorAll('.tabs a').forEach((a) => {
@@ -1310,6 +1310,142 @@
     load(false);
     const timer = setInterval(() => load(false), 5000);
     return () => clearInterval(timer);
+  }
+
+  // ----- FT8 -----
+  function viewFt8(root, params) {
+    root.append(h('div', { class: 'page-title' }, h('h1', {}, 'FT8'), h('span', { class: 'muted', id: 'ft8-count' })));
+    if (!canRecordings()) {
+      root.append(notice('FT8 messages are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
+      return null;
+    }
+    // FT8 decoding runs all the time, so it can be switched off: that locks
+    // the FT8 channel out (an override, like any lockout), which stops its
+    // demodulation and decoding until it is switched back on.
+    const decodeCtl = h('div', { class: 'ft8-switch' });
+    function renderDecode() {
+      const chans = state.channels.filter((c) => c.mode === 'ft8');
+      fill(decodeCtl, chans.map((c) => {
+        const label = chans.length > 1 ? `Decode ${MHZ(c.freq_hz, 3)}` : 'Decode FT8';
+        if (!isAdmin()) {
+          return h('span', { class: `badge${c.locked_out ? ' lock' : ''}` }, c.locked_out ? `${label}: off` : `${label}: on`);
+        }
+        const box = h('input', { type: 'checkbox', checked: !c.locked_out });
+        box.onchange = async () => {
+          box.disabled = true;
+          try {
+            await editChannel(c.freq_hz, { locked_out: !box.checked });
+            renderDecode();
+            load(false);
+          } catch (e) {
+            box.checked = !box.checked;
+            box.disabled = false;
+            decodeCtl.append(h('span', { class: 'muted' }, e.message));
+          }
+        };
+        return h('label', { class: 'check', title: 'Off: the FT8 channel is locked out, and neither demodulated nor decoded' }, box, label);
+      }));
+    }
+    root.querySelector('.page-title').append(decodeCtl);
+    renderDecode();
+    let call = (params && params.get('call')) || '';
+    const search = h('input', { type: 'search', placeholder: 'Callsign', 'aria-label': 'Only messages from or to this callsign', value: call });
+    const tbody = h('tbody');
+    const status = h('div', { class: 'empty', hidden: true });
+    const more = h('button', { type: 'button' }, 'Load older');
+    root.append(h('section', { class: 'panel' },
+      h('div', { class: 'panel-head' }, h('h2', {}, 'Decoded messages'), h('span', { class: 'spacer' }), search),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'ft8' },
+        h('thead', {}, h('tr', {}, ['Time', 'MHz', 'dB', 'DT', 'Hz', 'Message', 'Grid'].map((t, i) => h('th', { class: i >= 2 && i <= 4 ? 'num' : null }, t)))),
+        tbody)),
+      status, h('div', { class: 'more' }, more)));
+    let newest = 0, oldest = null;
+    const pick = (c) => { search.value = c; setCall(c); };
+    // The message with its callsigns as links that filter by them.
+    const message = (m) => {
+      const calls = new Set([m.call_de, m.call_to].filter((c) => c && c !== 'CQ' && !c.startsWith('CQ ') && c !== 'QRZ'));
+      return m.message.split(' ').flatMap((w, i) => {
+        const bare = w.replace(/^<|>$/g, '');
+        const word = calls.has(bare)
+          ? h('a', { href: `#/ft8?call=${encodeURIComponent(bare)}`, onclick: (e) => { e.preventDefault(); pick(bare); } }, w)
+          : w;
+        return i ? [' ', word] : [word];
+      });
+    };
+    // Slot of the last row made (rows are made newest first), and of the
+    // row on top.
+    let lastSlot = null, topSlot = null;
+    const row = (m) => {
+      const when = nsDate(m.time_ns);
+      const first = m.time_ns !== lastSlot;
+      lastSlot = m.time_ns;
+      const cq = m.call_to === 'CQ' || (m.call_to || '').startsWith('CQ ');
+      return h('tr', { class: [first ? 'slot-first' : '', cq ? 'cq' : ''].join(' ').trim() || null },
+        h('td', { class: 'mono', title: `${when.toISOString().slice(11, 19)} UTC` }, first ? [h('span', { class: 'day' }, `${dayLabel(when)} `), timeFmt.format(when)] : ''),
+        h('td', { class: 'mono' }, MHZ(m.freq_hz, 3)),
+        h('td', { class: 'mono num' }, String(Math.round(m.snr_db))),
+        h('td', { class: 'mono num' }, m.dt.toFixed(1)),
+        h('td', { class: 'mono num' }, String(Math.round(m.offset_hz))),
+        h('td', { class: 'grow mono' }, message(m)),
+        h('td', { class: 'mono' }, m.grid || ''));
+    };
+    async function load(older) {
+      const q = new URLSearchParams({ limit: '200' });
+      if (call) q.set('call', call);
+      if (older && oldest !== null) q.set('before_id', String(oldest));
+      try {
+        const res = await api(`/ft8?${q}`);
+        if (older || newest === 0) {
+          tbody.append(...res.items.map(row));
+          if (res.items.length) oldest = res.items[res.items.length - 1].id;
+          more.hidden = res.next_before_id === null;
+        } else {
+          const fresh = res.items.filter((m) => m.id > newest);
+          if (fresh.length) {
+            // Newer rows go on top, grouped by slot among themselves; the
+            // old top row loses its time if it is in the same slot.
+            const bottom = lastSlot;
+            lastSlot = null;
+            const rows = fresh.map(row);
+            const top = tbody.firstElementChild;
+            if (top && topSlot === fresh[fresh.length - 1].time_ns) {
+              top.classList.remove('slot-first');
+              top.firstElementChild.textContent = '';
+            }
+            tbody.prepend(...rows);
+            lastSlot = bottom;
+          }
+        }
+        if (res.items.length && res.items[0].id > newest) {
+          newest = res.items[0].id;
+          topSlot = res.items[0].time_ns;
+        }
+        const n = tbody.children.length;
+        $('#ft8-count').textContent = n ? `${fmtCount(n)} shown` : '';
+        status.hidden = n > 0;
+        const ft8 = state.channels.filter((c) => c.mode === 'ft8');
+        status.textContent = call
+          ? `Nothing from or to ${call} yet.`
+          : ft8.length && ft8.every((c) => c.locked_out)
+            ? 'FT8 decoding is switched off.'
+            : 'No FT8 decoded yet. A channel with mode ft8 (144.174 on 2 m) is decoded every 15 s.';
+      } catch (e) {
+        status.hidden = false; status.textContent = e.message;
+      }
+    }
+    function setCall(c) {
+      call = c.trim().toUpperCase();
+      history.replaceState(null, '', call ? `#/ft8?call=${encodeURIComponent(call)}` : '#/ft8');
+      tbody.replaceChildren();
+      newest = 0; oldest = null; lastSlot = null; topSlot = null;
+      load(false);
+    }
+    let typing = null;
+    search.oninput = () => { clearTimeout(typing); typing = setTimeout(() => setCall(search.value), 300); };
+    more.onclick = () => load(true);
+    load(false);
+    const timer = setInterval(() => load(false), 5000);
+    return () => { clearInterval(timer); clearTimeout(typing); };
   }
 
   // ----- Channels -----

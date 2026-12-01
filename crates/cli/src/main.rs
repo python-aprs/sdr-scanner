@@ -12,6 +12,7 @@
 //!   WAV per transmission plus the SQLite index
 //! - `scanner dtmf <wav or recordings folder>...`: decode DTMF digits, and
 //!   tag a folder's index rows with them
+//! - `scanner ft8 <wav>...`: decode FT8 from 15 s slots of USB audio
 //! - `scanner ambe <file.amb>...`: turn a digital call's raw voice frames into
 //!   WAV (needs the `mbelib` build)
 
@@ -72,6 +73,13 @@ enum Cmd {
     /// `index.sqlite`) has every complete recording scanned and its index
     /// rows tagged, for recordings made before DTMF tagging.
     Dtmf(DtmfArgs),
+    /// Decode FT8 from WAV files of USB audio, each one 15 s slot starting
+    /// at the slot boundary (as WSJT-X saves them). Prints lines like
+    /// WSJT-X's: SNR, DT, audio frequency, message.
+    Ft8 {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// Decode DMR, System Fusion and D-STAR calls' raw voice frames (`.amb`, kept beside each call's
     /// recording) to WAV next to them. Needs a build with `--features
     /// mbelib`; for calls recorded by a build without it.
@@ -472,6 +480,7 @@ fn main() -> Result<()> {
         } => peaks(recording, fft, threshold, merge, json),
         Cmd::Run(args) => run(args),
         Cmd::Dtmf(args) => dtmf(args),
+        Cmd::Ft8 { files } => ft8(&files),
         Cmd::Ambe { files, force } => ambe(&files, force),
         Cmd::Devices => devices(),
         Cmd::Admin(a) => admin::run(a),
@@ -811,6 +820,37 @@ fn dtmf(a: DtmfArgs) -> Result<()> {
             "{}: scanned {scanned} recordings, {tagged} with DTMF",
             path.display()
         );
+    }
+    Ok(())
+}
+
+fn ft8(files: &[PathBuf]) -> Result<()> {
+    use scanner_core::ft8::Decoder;
+    let mut decoder: Option<Decoder> = None;
+    for path in files {
+        let (rate, samples) = scanner_store::wav::read(path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if rate < 6250 || rate % 25 != 0 {
+            bail!(
+                "{}: FT8 needs a rate over 6.25 kHz, a multiple of 25 Hz (got {rate})",
+                path.display()
+            );
+        }
+        let d = match &mut decoder {
+            Some(d) if d.rate() == rate => d,
+            _ => decoder.insert(Decoder::new(rate)),
+        };
+        let mut got = d.decode(&samples);
+        got.sort_by(|a, b| b.snr_db.total_cmp(&a.snr_db));
+        if files.len() > 1 {
+            println!("{}", path.display());
+        }
+        for m in got {
+            println!(
+                "{:+4.0} {:+5.1} {:5.0} ~  {}",
+                m.snr_db, m.dt, m.offset_hz, m.message.text
+            );
+        }
     }
     Ok(())
 }
@@ -1170,6 +1210,7 @@ fn run(a: RunArgs) -> Result<()> {
                 "calls": stats.calls,
                 "spurs": stats.spurs,
                 "packets": stats.packets,
+                "ft8": stats.ft8,
                 "not_recorded": stats.not_recorded,
                 "duplicates": stats.duplicates,
                 "max_concurrent": stats.max_concurrent,
@@ -1196,7 +1237,7 @@ fn run(a: RunArgs) -> Result<()> {
             }
         }
         println!(
-            "{} transmissions ({} opened, {} too short, {} not recorded, {} turned out digital, {} digital calls, {} packets), {:.1} s of audio, {:.1} MB WAV, {:.1} MB Opus",
+            "{} transmissions ({} opened, {} too short, {} not recorded, {} turned out digital, {} digital calls, {} packets, {} FT8 messages), {:.1} s of audio, {:.1} MB WAV, {:.1} MB Opus",
             rec.files,
             stats.opened,
             stats.discarded_short + stats.discarded_silent,
@@ -1204,6 +1245,7 @@ fn run(a: RunArgs) -> Result<()> {
             stats.discarded_digital,
             stats.calls,
             stats.packets,
+            stats.ft8,
             rec.audio_secs,
             rec.bytes as f64 / 1e6,
             rec.opus_bytes as f64 / 1e6

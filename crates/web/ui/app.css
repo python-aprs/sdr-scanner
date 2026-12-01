@@ -311,6 +311,19 @@ table.compact th, table.compact td { padding: 4px 8px; }
 
 td.packet { white-space: pre-wrap; word-break: break-all; }
 
+/* FT8 messages: a rule between slots, CQ calls picked out. */
+table.ft8 th.num, table.ft8 td.num { text-align: right; }
+table.ft8 tr.slot-first td { border-top: 1px solid var(--line); }
+table.ft8 tr.cq td.grow { color: var(--good); }
+.ft8-switch { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+/* On a phone: no day, dial or grid column (the grid is in the message). */
+@media (max-width: 640px) {
+  table.ft8 .day, table.ft8 th:nth-child(2), table.ft8 td:nth-child(2),
+  table.ft8 th:nth-child(7), table.ft8 td:nth-child(7) { display: none; }
+  table.ft8 th, table.ft8 td { padding-left: 6px; padding-right: 6px; }
+}
+table.ft8 td a { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+
 /* DTMF digits in the recordings list; long control strings wrap. */
 td.dtmf { word-break: break-all; max-width: 12rem; }
 

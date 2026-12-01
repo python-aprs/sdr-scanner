@@ -34,6 +34,8 @@ pub struct RecorderStats {
     pub opus_errors: u64,
     /// AX.25 packets stored.
     pub packets: u64,
+    /// FT8 messages stored.
+    pub ft8: u64,
     /// Recordings thrown away part-way (a carrier found to be a spur).
     pub discarded: u64,
     /// Recordings tagged with DTMF digits.
@@ -306,6 +308,11 @@ impl Recorder {
                 self.index
                     .insert_packet(&crate::index::PacketRow::from_decoded(&p))?;
                 self.stats.packets += 1;
+            }
+            Output::Ft8(spot) => {
+                self.index
+                    .insert_ft8(&crate::index::Ft8Row::from_spot(&spot))?;
+                self.stats.ft8 += 1;
             }
             Output::Discard { id } => {
                 if let Some(o) = self.open.remove(&id) {

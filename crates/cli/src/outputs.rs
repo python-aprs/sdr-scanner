@@ -111,6 +111,17 @@ impl Outputs {
                             ));
                         }
                     }
+                    Output::Ft8(f) if self.log => {
+                        let d = &f.decode;
+                        eprintln!(
+                            "  ft8   {} {:+3.0} {:+4.1} {:4.0} {}",
+                            Hz(f.slot.freq),
+                            d.snr_db,
+                            d.dt,
+                            d.offset_hz,
+                            d.message.text
+                        );
+                    }
                     _ => {}
                 }
             }
