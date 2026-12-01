@@ -448,6 +448,76 @@ pub struct Span {
     pub secs: f64,
 }
 
+/// Filters for [`Index::packets`] and [`Index::packet_timeline`]. `None`
+/// means no constraint.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PacketQuery {
+    pub freq_min: Option<f64>,
+    pub freq_max: Option<f64>,
+    pub since_ns: Option<i64>,
+    pub until_ns: Option<i64>,
+    /// Text the packet's `SRC>DEST,PATH:info` line contains, ignoring ASCII
+    /// case.
+    pub text: Option<String>,
+    /// Paging: only rows with a smaller id.
+    pub before_id: Option<i64>,
+    pub limit: usize,
+}
+
+/// [`PacketQuery`] as SQL; [`packet_params`] binds it (`?7` is the limit).
+const PACKET_WHERE: &str = "(?1 IS NULL OR freq_hz >= ?1) AND (?2 IS NULL OR freq_hz <= ?2)
+    AND (?3 IS NULL OR time_ns >= ?3) AND (?4 IS NULL OR time_ns < ?4)
+    AND (?5 IS NULL OR instr(lower(text), lower(?5)) > 0)
+    AND (?6 IS NULL OR id < ?6)";
+
+fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 7] {
+    [
+        &q.freq_min,
+        &q.freq_max,
+        &q.since_ns,
+        &q.until_ns,
+        &q.text,
+        &q.before_id,
+        limit,
+    ]
+}
+
+/// Spans run together for a zoomed-out chart, newest first in and out: on
+/// the same frequency (to the Hz), a span starting no more than `gap_secs`
+/// after the previous one ends joins it. Each result carries how many spans
+/// it holds; its id is the newest one's. A busy net on a repeater, hundreds
+/// of overs, comes back as a few bars.
+pub fn merge_spans(spans: &[Span], gap_secs: f64) -> Vec<(Span, u32)> {
+    let gap_ns = (gap_secs.max(0.0) * 1e9) as i64;
+    let end = |s: &Span| s.start_ns + (s.secs * 1e9) as i64;
+    // (span, end_ns, count), oldest first, and the open one per frequency.
+    let mut out: Vec<(Span, i64, u32)> = Vec::new();
+    let mut open: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    let mut sorted: Vec<&Span> = spans.iter().collect();
+    sorted.sort_by_key(|s| (s.start_ns, s.id));
+    for s in sorted {
+        let key = s.freq_hz.round() as i64;
+        if let Some(&i) = open.get(&key) {
+            let (m, m_end, n) = &mut out[i];
+            if s.start_ns <= *m_end + gap_ns {
+                *m_end = (*m_end).max(end(s));
+                m.id = s.id;
+                *n += 1;
+                continue;
+            }
+        }
+        open.insert(key, out.len());
+        out.push((s.clone(), end(s), 1));
+    }
+    out.into_iter()
+        .rev()
+        .map(|(mut s, e, n)| {
+            s.secs = (e - s.start_ns) as f64 / 1e9;
+            (s, n)
+        })
+        .collect()
+}
+
 /// A decoded AX.25 frame.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PacketRow {
@@ -592,17 +662,13 @@ impl Index {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// Packets newest first, optionally only those with a smaller id.
-    pub fn packets(
-        &self,
-        before_id: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<PacketRow>, IndexError> {
-        let mut st = self.db.prepare(
-            "SELECT * FROM packets WHERE (?1 IS NULL OR id < ?1)
-             ORDER BY id DESC LIMIT ?2",
-        )?;
-        st.query_map(params![before_id, limit.clamp(1, 1000) as i64], |r| {
+    /// Packets matching `q`, newest first.
+    pub fn packets(&self, q: &PacketQuery) -> Result<Vec<PacketRow>, IndexError> {
+        let mut st = self.db.prepare(&format!(
+            "SELECT * FROM packets WHERE {PACKET_WHERE} ORDER BY id DESC LIMIT ?7"
+        ))?;
+        let limit = q.limit.clamp(1, 1000) as i64;
+        st.query_map(packet_params(q, &limit), |r| {
             Ok(PacketRow {
                 id: r.get("id")?,
                 time_ns: r.get("time_ns")?,
@@ -613,6 +679,26 @@ impl Index {
                 path: r.get("path")?,
                 text: r.get("text")?,
                 raw: r.get("raw")?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(Into::into)
+    }
+
+    /// When and where each packet matching `q` was heard, newest first, as
+    /// zero-length [`Span`]s. `q.limit` up to [`Self::TIMELINE_MAX`].
+    pub fn packet_timeline(&self, q: &PacketQuery) -> Result<Vec<Span>, IndexError> {
+        let mut st = self.db.prepare(&format!(
+            "SELECT id, freq_hz, time_ns FROM packets WHERE {PACKET_WHERE}
+             ORDER BY time_ns DESC, id DESC LIMIT ?7"
+        ))?;
+        let limit = q.limit.clamp(1, Self::TIMELINE_MAX) as i64;
+        st.query_map(packet_params(q, &limit), |r| {
+            Ok(Span {
+                id: r.get(0)?,
+                freq_hz: r.get(1)?,
+                start_ns: r.get(2)?,
+                secs: 0.0,
             })
         })?
         .collect::<rusqlite::Result<_>>()
@@ -1354,5 +1440,142 @@ mod tests {
             Some("*73 1234#")
         );
         assert_eq!(ix.complete_after(ids[0], 10).unwrap().len(), 2);
+    }
+
+    fn packet(time_ns: i64, freq_hz: f64, text: &str) -> PacketRow {
+        PacketRow {
+            id: 0,
+            time_ns,
+            freq_hz,
+            channel: None,
+            source: text.split('>').next().unwrap().to_string(),
+            dest: "APRS".into(),
+            path: String::new(),
+            text: text.into(),
+            raw: vec![1, 2, 3],
+        }
+    }
+
+    #[test]
+    fn packet_filters() {
+        let ix = Index::in_memory().unwrap();
+        let a = ix
+            .insert_packet(&packet(
+                1_000_000_000_000,
+                144.39e6,
+                "KF7HVM-9>APRS:!4730.00N/12200.00W>",
+            ))
+            .unwrap();
+        let b = ix
+            .insert_packet(&packet(2_000_000_000_000, 144.39e6, "N7XYZ>APRS:>status"))
+            .unwrap();
+        let c = ix
+            .insert_packet(&packet(
+                3_000_000_000_000,
+                144.92e6,
+                "KF7HVM-1>BEACON:hello",
+            ))
+            .unwrap();
+        let ids = |q: PacketQuery| -> Vec<i64> {
+            ix.packets(&PacketQuery {
+                limit: if q.limit == 0 { 100 } else { q.limit },
+                ..q
+            })
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect()
+        };
+        assert_eq!(ids(PacketQuery::default()), vec![c, b, a]);
+        assert_eq!(
+            ids(PacketQuery {
+                freq_max: Some(144.5e6),
+                ..Default::default()
+            }),
+            vec![b, a]
+        );
+        assert_eq!(
+            ids(PacketQuery {
+                text: Some("kf7hvm".into()),
+                ..Default::default()
+            }),
+            vec![c, a]
+        );
+        assert_eq!(
+            ids(PacketQuery {
+                text: Some("%".into()),
+                ..Default::default()
+            }),
+            Vec::<i64>::new()
+        );
+        assert_eq!(
+            ids(PacketQuery {
+                since_ns: Some(2_000_000_000_000),
+                until_ns: Some(3_000_000_000_000),
+                ..Default::default()
+            }),
+            vec![b]
+        );
+        assert_eq!(
+            ids(PacketQuery {
+                before_id: Some(c),
+                limit: 1,
+                ..Default::default()
+            }),
+            vec![b]
+        );
+        let tl = ix
+            .packet_timeline(&PacketQuery {
+                text: Some("KF7HVM".into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            tl.iter().map(|s| (s.id, s.start_ns)).collect::<Vec<_>>(),
+            vec![(c, 3_000_000_000_000), (a, 1_000_000_000_000)]
+        );
+    }
+
+    #[test]
+    fn merging_spans() {
+        let sp = |id, f, s: i64, secs| Span {
+            id,
+            freq_hz: f,
+            start_ns: s * 1_000_000_000,
+            secs,
+        };
+        // Newest first, as the timeline queries return them.
+        let spans = vec![
+            sp(5, 146.52e6, 200, 5.0),
+            sp(4, 147.0e6, 31, 2.0),
+            sp(3, 146.52e6, 30, 5.0),
+            sp(2, 146.52e6, 12, 3.0),
+            sp(1, 146.52e6, 0, 10.0),
+        ];
+        let m = merge_spans(&spans, 20.0);
+        let got: Vec<_> = m
+            .iter()
+            .map(|(s, n)| (s.id, s.start_ns / 1_000_000_000, s.secs, *n))
+            .collect();
+        // 1..3 run together (gaps 2 s and 15 s); 5 starts 165 s after; the
+        // 147.0 call stays apart.
+        assert_eq!(
+            got,
+            vec![(5, 200, 5.0, 1), (4, 31, 2.0, 1), (3, 0, 35.0, 3)]
+        );
+        // No gap allowed: only overlapping or touching spans join.
+        assert_eq!(merge_spans(&spans, 0.0).len(), 5);
+        // Points (packets) merge the same way.
+        let pts = vec![
+            sp(3, 144.39e6, 100, 0.0),
+            sp(2, 144.39e6, 60, 0.0),
+            sp(1, 144.39e6, 0, 0.0),
+        ];
+        let got: Vec<_> = merge_spans(&pts, 45.0)
+            .iter()
+            .map(|(s, n)| (s.id, s.secs, *n))
+            .collect();
+        assert_eq!(got, vec![(3, 40.0, 2), (1, 0.0, 1)]);
     }
 }

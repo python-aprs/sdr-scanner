@@ -316,3 +316,5 @@ td.dtmf { word-break: break-all; max-width: 12rem; }
 
 /* DMR call details (timeslot, talkgroup, radio, alias) under the channel. */
 td .call { font-size: 0.85em; margin-top: 2px; }
+.tl-detail .packet { overflow-wrap: anywhere; min-width: 0; }
+mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px var(--active-edge); }

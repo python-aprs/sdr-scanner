@@ -6,12 +6,13 @@
 //! |---|---|
 //! | `GET /api/v1/status` | anonymous if `public.live` (default on), else admin |
 //! | `GET /api/v1/recordings` | anonymous if `public.recordings` (default off), else admin |
-//! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs]` rows for the timeline (`limit` default 2000) |
+//! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together) |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
 //! | `PATCH /api/v1/recordings/{id}` | admin (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | admin (+ CSRF): delete the recording's files and its row |
 //! | `GET /api/v1/recordings/{id}/audio` | anonymous if `public.audio` (default off), else admin: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
-//! | `GET /api/v1/packets` | same as the recordings list: decoded AX.25 frames, newest first (`before_id`, `limit`) |
+//! | `GET /api/v1/packets` | same as the recordings list: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `limit`) |
+//! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
 //! | `GET /api/v1/channels` | same as status |
 //! | `GET /api/v1/storage` | admin: disk usage, budget, free space and what retention deleted |
 //! | `GET /api/v1/egress` | admin: bytes sent per role this month and earlier ones (see [`egress`]) |
@@ -58,7 +59,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use scanner_store::settings::{Override, Settings};
-use scanner_store::{Index, Query, Row};
+use scanner_store::{Index, PacketQuery, Query, Row, Span, merge_spans};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -419,6 +420,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
         .route("/api/v1/packets", get(list_packets))
+        .route("/api/v1/packets/timeline", get(packets_timeline))
         .route(
             "/api/v1/recordings/{id}",
             get(get_recording)
@@ -757,40 +759,79 @@ async fn list_recordings(
     ))
 }
 
+/// Query string the two timelines add to their list's filters.
+#[derive(Debug, Default, Deserialize)]
+struct TimelineParams {
+    /// Run calls on one frequency together when the next starts within this
+    /// many seconds of the last one's end: about a pixel or two of the
+    /// chart, so a long window stays a small response.
+    merge: Option<f64>,
+}
+
+/// Timeline rows as the browser takes them: `[id, freq_hz, start_ms, secs,
+/// count]`, `count` being how many calls (or packets) a merged row holds,
+/// its id the newest one's. `truncated` says the limit cut off older ones.
+fn timeline_json(spans: Vec<Span>, limit: usize, merge: Option<f64>) -> serde_json::Value {
+    let truncated = spans.len() == limit;
+    let rows: Vec<(Span, u32)> = match merge {
+        Some(gap) if gap.is_finite() && gap >= 0.0 => merge_spans(&spans, gap),
+        _ => spans.into_iter().map(|s| (s, 1)).collect(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(sp, n)| {
+            serde_json::json!([
+                sp.id,
+                sp.freq_hz.round() as i64,
+                sp.start_ns / 1_000_000,
+                (sp.secs * 10.0).round() / 10.0,
+                n
+            ])
+        })
+        .collect();
+    serde_json::json!({ "items": items, "truncated": truncated })
+}
+
 /// When and where the recordings matching the list's filters were, for the
 /// timeline above the recordings table. Compact, since it can be thousands
-/// of rows: `items` are `[id, freq_hz, start_ms, secs]`, newest first, and
-/// `truncated` says the limit (default 2000) cut off older ones.
+/// of rows (`limit` default 2000, at most [`Index::TIMELINE_MAX`]); see
+/// [`timeline_json`] and [`TimelineParams`].
 async fn recordings_timeline(
     State(s): State<AppState>,
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<ListParams>,
+    UrlQuery(t): UrlQuery<TimelineParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     s.caller(&headers).await?.require(s.public.recordings)?;
     let q = list_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
     let spans = blocking(move || s.index()?.timeline(&q).map_err(db_err)).await?;
-    let truncated = spans.len() == limit;
-    let items: Vec<serde_json::Value> = spans
-        .into_iter()
-        .map(|sp| {
-            serde_json::json!([
-                sp.id,
-                sp.freq_hz.round() as i64,
-                sp.start_ns / 1_000_000,
-                (sp.secs * 10.0).round() / 10.0
-            ])
-        })
-        .collect();
-    Ok(Json(
-        serde_json::json!({ "items": items, "truncated": truncated }),
-    ))
+    Ok(Json(timeline_json(spans, limit, t.merge)))
 }
 
+/// Query string for the packet list and timeline. Frequencies in Hz, times
+/// as Unix seconds, `q` text the packet contains (any case).
 #[derive(Debug, Default, Deserialize)]
 struct PacketParams {
+    freq_min: Option<f64>,
+    freq_max: Option<f64>,
+    since: Option<f64>,
+    until: Option<f64>,
+    q: Option<String>,
     before_id: Option<i64>,
     limit: Option<usize>,
+}
+
+fn packet_query(p: PacketParams, default_limit: usize) -> PacketQuery {
+    PacketQuery {
+        freq_min: p.freq_min,
+        freq_max: p.freq_max,
+        since_ns: p.since.map(|t| (t * 1e9) as i64),
+        until_ns: p.until.map(|t| (t * 1e9) as i64),
+        text: p.q.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        before_id: p.before_id,
+        limit: p.limit.unwrap_or(default_limit),
+    }
 }
 
 async fn list_packets(
@@ -799,14 +840,31 @@ async fn list_packets(
     UrlQuery(p): UrlQuery<PacketParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     s.caller(&headers).await?.require(s.public.recordings)?;
-    let limit = p.limit.unwrap_or(100);
-    let rows = blocking(move || s.index()?.packets(p.before_id, limit).map_err(db_err)).await?;
-    let next = (rows.len() == limit.clamp(1, 1000))
+    let q = packet_query(p, 100);
+    let limit = q.limit.clamp(1, 1000);
+    let rows = blocking(move || s.index()?.packets(&q).map_err(db_err)).await?;
+    let next = (rows.len() == limit)
         .then(|| rows.last().map(|r| r.id))
         .flatten();
     Ok(Json(
         serde_json::json!({ "items": rows, "next_before_id": next }),
     ))
+}
+
+/// When and where the packets matching the list's filters were heard, for
+/// the timeline above the packets table: rows as [`timeline_json`] gives
+/// them, each `secs` 0 unless merged.
+async fn packets_timeline(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlQuery(p): UrlQuery<PacketParams>,
+    UrlQuery(t): UrlQuery<TimelineParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    s.caller(&headers).await?.require(s.public.recordings)?;
+    let q = packet_query(p, 2000);
+    let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
+    let spans = blocking(move || s.index()?.packet_timeline(&q).map_err(db_err)).await?;
+    Ok(Json(timeline_json(spans, limit, t.merge)))
 }
 
 async fn get_recording(
@@ -1998,6 +2056,71 @@ mod tests {
         assert_eq!(v["items"].as_array().unwrap().len(), 0);
         // Private like the list.
         let (st, _) = get(&state, "/api/v1/recordings/timeline", None, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn packets_filter_and_chart() {
+        let (dir, state, _, token) = setup(Public::default());
+        let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        let mut ids = Vec::new();
+        for (t, f, text) in [
+            (1_000.0, 144.39e6, "KF7HVM-9>APRS:>one"),
+            (1_030.0, 144.39e6, "N7XYZ>APRS:>two"),
+            (2_000.0, 144.92e6, "KF7HVM-1>APRS:>three"),
+        ] {
+            let p = scanner_store::index::PacketRow {
+                id: 0,
+                time_ns: (t * 1e9) as i64,
+                freq_hz: f,
+                channel: None,
+                source: text.split('>').next().unwrap().into(),
+                dest: "APRS".into(),
+                path: String::new(),
+                text: text.into(),
+                raw: vec![0],
+            };
+            ids.push(ix.insert_packet(&p).unwrap());
+        }
+        let fetch = |path: &'static str| {
+            let state = state.clone();
+            let token = token.clone();
+            async move {
+                let (st, body) = get(&state, path, Some(&token), None).await;
+                assert_eq!(st, StatusCode::OK, "{path}");
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+            }
+        };
+        let v = fetch("/api/v1/packets?q=kf7hvm").await;
+        let got: Vec<i64> = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(got, vec![ids[2], ids[0]]);
+        let v = fetch("/api/v1/packets?freq_max=144.5e6&since=1010").await;
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        assert_eq!(v["items"][0]["id"], ids[1]);
+        let v = fetch("/api/v1/packets/timeline?freq_max=144.5e6").await;
+        assert_eq!(
+            v["items"],
+            serde_json::json!([
+                [ids[1], 144_390_000, 1_030_000, 0.0, 1],
+                [ids[0], 144_390_000, 1_000_000, 0.0, 1]
+            ])
+        );
+        // Merged: the two 144.39 packets 30 s apart become one row.
+        let v = fetch("/api/v1/packets/timeline?merge=60").await;
+        assert_eq!(
+            v["items"],
+            serde_json::json!([
+                [ids[2], 144_920_000, 2_000_000, 0.0, 1],
+                [ids[1], 144_390_000, 1_000_000, 30.0, 2]
+            ])
+        );
+        assert_eq!(v["truncated"], false);
+        let (st, _) = get(&state, "/api/v1/packets/timeline", None, None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
     }
 
