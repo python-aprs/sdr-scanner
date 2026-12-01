@@ -23,6 +23,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+/// Chains at which `on_block` processes them on the rayon pool.
+const PARALLEL_CHAINS: usize = 2;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScannerConfig {
     pub detector: DetectorParams,
@@ -516,10 +519,12 @@ impl Scanner {
 
         // Existing chains process this block (new chains catch up from
         // history when they open, below).
-        // Each chain is ~50 µs of work per block; below a dozen chains the
-        // fan-out costs more than it saves.
+        // A chain on an auto-detect slot runs FM plus four digital receivers,
+        // a few hundred µs per block on a Pi, so even two of them are worth
+        // spreading over the cores (on one thread, three linked repeaters
+        // keyed together outran a Pi 4 and the input ring overflowed).
         let close = self.cfg.detector.close_db;
-        if self.cfg.parallel && self.chains.len() >= 12 {
+        if self.cfg.parallel && self.chains.len() >= PARALLEL_CHAINS {
             self.chains
                 .par_iter_mut()
                 .for_each(|c| c.process(&block, snrs[c.slot] >= close));

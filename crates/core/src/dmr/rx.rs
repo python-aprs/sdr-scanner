@@ -100,7 +100,9 @@ pub struct Receiver {
     frame: u64,
     lock: u32,
     source: Source,
-    signs: Vec<(Source, [f32; SYNC_SYMBOLS])>,
+    /// Per sync pattern: 1.0 where its symbol is positive, else 0.0, and
+    /// the number of positive symbols.
+    signs: Vec<(Source, [f32; SYNC_SYMBOLS], f32)>,
     /// Delay from channel IQ to the filtered signal, 48 kHz samples.
     delay: f64,
     pub syncs: u64,
@@ -129,7 +131,10 @@ impl Receiver {
             source: Source::Base,
             signs: VOICE_SYNCS
                 .iter()
-                .map(|&(s, p)| (s, burst::sync_signs(p).map(|v| v as f32)))
+                .map(|&(s, p)| {
+                    let mask = burst::sync_signs(p).map(|v| (v > 0) as u8 as f32);
+                    (s, mask, mask.iter().sum())
+                })
                 .collect(),
             delay,
             syncs: 0,
@@ -155,7 +160,7 @@ impl Receiver {
         self.hist.extend_from_slice(&self.tmp2);
         for i in 0..self.tmp2.len() {
             let w = &self.hist[i..i + n];
-            let acc: f32 = w.iter().zip(&self.rrc).map(|(a, b)| a * b).sum();
+            let acc = crate::dsp::dot(w, &self.rrc);
             self.buf.push(acc);
         }
         let drop = self.hist.len() - (n - 1);
@@ -180,15 +185,12 @@ impl Receiver {
         let sum: f32 = x.iter().sum();
         let sq: f32 = x.iter().map(|v| v * v).sum();
         let mut best = (0.0f32, Source::Base, true, 0.0, 0.0);
-        for (src, s) in &self.signs {
-            let (mut sp, mut qp, mut np) = (0.0f32, 0.0f32, 0.0f32);
-            for (v, sg) in x.iter().zip(s) {
-                if *sg > 0.0 {
-                    sp += v;
-                    qp += v * v;
-                    np += 1.0;
-                }
-            }
+        let x2 = x.map(|v| v * v);
+        for &(src, ref mask, np) in &self.signs {
+            // Branch-free sums over the positive symbols (this runs for
+            // every sample while searching).
+            let sp = crate::dsp::dot(&x, mask);
+            let qp = crate::dsp::dot(&x2, mask);
             let nm = SYNC_SYMBOLS as f32 - np;
             let (sm, qm) = (sum - sp, sq - qp);
             let (mp, mm) = (sp / np, sm / nm);
@@ -200,7 +202,7 @@ impl Receiver {
             if score.abs() > best.0.abs() {
                 // A data sync is the voice sync negated.
                 let (hi, lo) = if score > 0.0 { (mp, mm) } else { (mm, mp) };
-                best = (score, *src, score > 0.0, hi, lo);
+                best = (score, src, score > 0.0, hi, lo);
             }
         }
         best

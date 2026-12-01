@@ -243,8 +243,13 @@ fn main() {
         .collect();
     txs.push(afsk);
     run("8 voice + 1 AFSK", &txs);
+    // One, then three keyed together (linked repeaters): auto-detect
+    // chains, the second on the parallel path (2 or more).
+    run("1 voice", &[voice(0, 0.2, 2.9)]);
+    let three: Vec<Tx> = (0..3).map(|k| voice(k, 0.2, 2.9)).collect();
+    run("3 voice (parallel)", &three);
 
-    // Sixteen at once: takes the parallel channel path (12 or more).
+    // Sixteen at once.
     let txs: Vec<Tx> = (0..16)
         .map(|k| Tx {
             freq: 144.225e6 + k as f64 * 225e3,

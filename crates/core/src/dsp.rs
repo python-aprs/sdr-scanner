@@ -98,6 +98,30 @@ pub struct Resampler {
     phase: usize,
 }
 
+/// Dot product of two equal-length slices. Eight independent partial sums
+/// let the compiler vectorise it (a single running sum is a serial chain of
+/// float adds it may not reorder); the result differs from a left-to-right
+/// sum only by rounding.
+#[inline]
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut acc = [0f32; 8];
+    let mut ca = a.chunks_exact(8);
+    let mut cb = b.chunks_exact(8);
+    for (x, y) in (&mut ca).zip(&mut cb) {
+        for k in 0..8 {
+            acc[k] += x[k] * y[k];
+        }
+    }
+    let mut tail = 0f32;
+    for (x, y) in ca.remainder().iter().zip(cb.remainder()) {
+        tail += x * y;
+    }
+    ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])) + tail
+}
+
 impl Resampler {
     /// `cutoff_hz` is the low-pass -6 dB point and `transition_hz` the full
     /// transition width (stopband edge = cutoff + transition / 2). Keep the
@@ -153,13 +177,7 @@ impl Resampler {
         while m / self.up < n_in {
             let i = m / self.up;
             let p = m % self.up;
-            let window = &buf[i..i + t];
-            let taps = &self.phases[p];
-            let mut acc = 0.0f32;
-            for k in 0..t {
-                acc += window[k] * taps[k];
-            }
-            out.push(acc);
+            out.push(dot(&buf[i..i + t], &self.phases[p]));
             m += self.down;
         }
         self.phase = m - n_in * self.up;
@@ -589,6 +607,17 @@ impl FmDiscriminator {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn dot_matches_a_plain_sum_for_every_length() {
+        for n in 0..40 {
+            let a: Vec<f32> = (0..n).map(|i| (i as f32 * 0.37).sin()).collect();
+            let b: Vec<f32> = (0..n).map(|i| (i as f32 * 0.91).cos()).collect();
+            let want: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+            assert!((dot(&a, &b) - want).abs() < 1e-5, "n = {n}");
+        }
+    }
+
     use super::*;
 
     fn tone(rate: f64, f: f64, n: usize) -> Vec<f32> {
