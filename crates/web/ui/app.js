@@ -575,6 +575,38 @@
   const waterfallLabels = h('canvas', { class: 'wf-times', 'aria-hidden': 'true' });
   const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallLabels);
 
+  // The waterfall as it was drawn, kept in localStorage so a reload (or a
+  // new tab) picks up where it left off: the canvas as a PNG, its rows'
+  // times, and the span it covers. Saved every few seconds while frames
+  // arrive and when the page is left; used only when the span and width
+  // still match. The time since then shows as a pause in the labels.
+  const WF_KEY = 'scanner.waterfall';
+  const WF_KEEP_MS = 12 * 3600e3;
+  const waterfallSaved = (() => {
+    let v = null;
+    try { v = JSON.parse(localStorage.getItem(WF_KEY) || 'null'); } catch (_) { return null; }
+    if (!v || v.v !== 1 || !Array.isArray(v.times) || !v.times.length || Date.now() - v.times[0] > WF_KEEP_MS) return null;
+    v.img = new Image();
+    v.img.src = v.png;
+    return v;
+  })();
+  let waterfallSpan = null;   // {start, stop} of the rows drawn
+  let waterfallRestored = false;   // tried once, on the first frame
+  let waterfallDirty = false;
+  function saveWaterfall() {
+    if (!waterfallDirty || !waterfallSpan || !waterfallTimes.length) return;
+    waterfallDirty = false;
+    try {
+      localStorage.setItem(WF_KEY, JSON.stringify({
+        v: 1, width: waterfallCanvas.width, start: waterfallSpan.start, stop: waterfallSpan.stop,
+        times: waterfallTimes, png: waterfallCanvas.toDataURL('image/png'),
+      }));
+    } catch (_) { /* storage full or blocked: the next reload starts empty */ }
+  }
+  setInterval(saveWaterfall, 10000);
+  window.addEventListener('pagehide', saveWaterfall);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveWaterfall(); });
+
   function viewLive(root) {
     const stats = h('div', { class: 'stats' });
     const statEls = {};
@@ -715,7 +747,17 @@
         fall.width = n; fall.height = WF_ROWS; wfWidth = n;
         wfCtx.fillStyle = `rgb(${lut[0]},${lut[1]},${lut[2]})`; wfCtx.fillRect(0, 0, n, WF_ROWS);
         waterfallTimes.length = 0;
+        // The rows from before a reload, when they cover the same span.
+        const sv = waterfallSaved;
+        if (sv && !waterfallRestored && sv.img.complete && sv.img.naturalWidth === n
+          && sv.width === n && sv.start === frame.start && sv.stop === frame.stop) {
+          wfCtx.drawImage(sv.img, 0, 0);
+          waterfallTimes.push(...sv.times.slice(0, WF_ROWS));
+        }
+        waterfallRestored = true;
       }
+      waterfallSpan = { start: frame.start, stop: frame.stop };
+      waterfallDirty = true;
       wfCtx.drawImage(fall, 0, 0, wfWidth, WF_ROWS - 1, 0, 1, wfWidth, WF_ROWS - 1);
       const row = wfCtx.createImageData(n, 1);
       const { lo, hi } = range();
@@ -1011,7 +1053,7 @@
     const relisten = () => renderAir();
     listen.listeners.add(relisten);
     renderAir();
-    return () => { live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); clearInterval(airTimer); };
+    return () => { saveWaterfall(); live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); clearInterval(airTimer); };
   }
 
   /** 256-entry colour map for the waterfall: deep blue, teal, green, yellow, white. */
