@@ -524,7 +524,9 @@
     list: [], index: -1,
     source: null,  // { label, title, more?: () => Promise<boolean>, hasMore?: () => bool }
     open: false,   // a recording is loaded (the bar can also be up for live audio alone)
-    play(list, index, source) {
+    listeners: new Set(),   // fn(recording, list) when a recording is loaded
+    /** `autoplay: false` loads the call paused (a link without play=1). */
+    play(list, index, source, { autoplay = true } = {}) {
       this.list = list; this.index = index;
       if (source !== undefined) this.source = source || null;
       const r = list[index];
@@ -532,7 +534,8 @@
       const audio = $('#audio');
       duck.release();
       audio.src = playUrl(r);
-      audio.play().catch(() => {});
+      if (autoplay) audio.play().catch(() => {});
+      for (const fn of this.listeners) fn(r, list);
       this.open = true;
       liveBar.render();
       $('#player-freq').textContent = `${MHZ(r.freq_hz)} MHz`;
@@ -829,9 +832,38 @@
   let cleanup = null;
   const view = () => $('#view');
 
+  // Each list page's filters and selection (its URL query), kept for this
+  // tab so going back to the page from another one finds it as it was left.
+  const TAB_KEY = 'scanner.tabs';
+  const KEPT = ['recordings', 'packets'];
+  const tabState = (() => { try { return JSON.parse(sessionStorage.getItem(TAB_KEY) || '{}') || {}; } catch (_) { return {}; } })();
+  function keepQuery(name, query) {
+    const q = new URLSearchParams(query);
+    q.delete('play');   // a link's autoplay happens once
+    tabState[name] = q.toString();
+    try { sessionStorage.setItem(TAB_KEY, JSON.stringify(tabState)); } catch (_) { /* storage blocked */ }
+  }
+  /** Change a page's URL query without reloading the page, and keep it. */
+  function setQuery(name, params) {
+    const qs = params.toString();
+    history.replaceState(null, '', `#/${name}${qs ? '?' + qs : ''}`);
+    keepQuery(name, qs);
+  }
+  /** Clear a page's filters: forget what was kept and load it bare. */
+  function clearQuery(name) {
+    keepQuery(name, '');
+    location.hash = `#/${name}`;
+  }
+
   function route() {
     const hash = location.hash.replace(/^#\/?/, '') || 'live';
     const [name, query] = hash.split('?');
+    // A bare page link (a tab) comes back to that page's last filters.
+    if (KEPT.includes(name) && query === undefined && tabState[name]) {
+      location.replace(`#/${name}?${tabState[name]}`);
+      return;
+    }
+    if (KEPT.includes(name)) keepQuery(name, query || '');
     const params = new URLSearchParams(query || '');
     const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, channels: viewChannels, admin: viewAdmin };
     const fn = views[name] || viewLive;
@@ -2141,6 +2173,30 @@
   }
 
   // ----- Recordings -----
+  /** "Copy link" for a list page's filter panel, shown while the page has
+   * filters or a selection. With a selected recording, "autoplay" adds
+   * play=1 so the link starts playing it. */
+  function copyLinkControl(name, params, { autoplayOption = false } = {}) {
+    const btn = h('button', { type: 'button', title: 'Copy a link to this page with its filters and selection' }, 'Copy link');
+    const auto = h('input', { type: 'checkbox' });
+    const autoLabel = autoplayOption ? h('label', { class: 'check', title: 'The link plays the selected recording when opened' }, auto, 'Autoplay') : null;
+    const el = h('span', { class: 'copy-link' }, btn, autoLabel);
+    btn.onclick = async () => {
+      const q = new URLSearchParams(params);
+      q.delete('play');
+      if (autoplayOption && auto.checked && q.get('id')) q.set('play', '1');
+      const url = `${location.origin}${location.pathname}#/${name}?${q}`;
+      try { await navigator.clipboard.writeText(url); btn.textContent = 'Copied'; } catch (_) { btn.textContent = 'Copy failed'; }
+      setTimeout(() => { btn.textContent = 'Copy link'; }, 1500);
+    };
+    const update = () => {
+      el.hidden = [...params.keys()].filter((k) => k !== 'play').length === 0;
+      if (autoLabel) autoLabel.hidden = !params.get('id');
+    };
+    update();
+    return { el, update };
+  }
+
   function viewRecordings(root, params) {
     root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Recordings'), h('span', { class: 'muted', id: 'rec-count' })));
     if (!canRecordings()) {
@@ -2163,6 +2219,7 @@
     const radio = h('input', { type: 'number', min: '0', placeholder: '3171501', value: params.get('radio') || '', style: 'width:110px', 'aria-label': 'Calling radio id' });
     const callsign = h('input', { type: 'text', placeholder: 'KF7HVM', value: params.get('call') || '', style: 'width:100px', 'aria-label': 'Calling callsign' });
     const starredOnly = h('input', { type: 'checkbox', checked: params.get('starred') === '1' });
+    const copy = copyLinkControl('recordings', params, { autoplayOption: canAudio() });
     const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
       h('label', {}, 'Channel', chan),
       h('label', {}, 'Frequency (MHz)', freq),
@@ -2176,7 +2233,8 @@
       h('label', { title: 'System Fusion or D-STAR callsign that made the call' }, 'Callsign', callsign),
       h('label', { class: 'check', title: 'Starred recordings are kept when old ones are deleted for space' }, starredOnly, 'Starred only'),
       h('button', { type: 'submit', class: 'primary' }, 'Search'),
-      h('button', { type: 'button', onclick: () => { location.hash = '#/recordings'; } }, 'Clear'));
+      h('button', { type: 'button', onclick: () => clearQuery('recordings') }, 'Clear'),
+      copy.el);
     const tbody = h('tbody');
     const table = h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, 'Tone'), h('th', {}, 'DTMF'), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''))),
@@ -2188,13 +2246,17 @@
       noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
       hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
       onPick: pick,
-      selectedId: () => (player.open && player.list[player.index] ? player.list[player.index].id : atId),
+      selectedId: () => selId,
       // Stars change, so a starred-only chart isn't cached.
       uncached: (p) => p.get('starred') === '1',
     });
     // From a waterfall click: the call nearest that time is picked out.
     const at = Number(params.get('at'));
-    let atId = null, atDone = !(at > 0);
+    let atDone = !(at > 0);
+    // The selected call: the one playing from this list, a linked one
+    // (id=), or the one nearest a waterfall click (at=). Kept in the URL.
+    let selId = Number(params.get('id')) || null;
+    const linkPlay = params.get('play') === '1';
     root.append(
       h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
       h('div', { style: 'height:16px' }),
@@ -2234,7 +2296,7 @@
       const when = nsDate(r.start_ns);
       // Rows can be deleted or added, so look the index up when clicked.
       const play = () => player.play(items, items.indexOf(r), source);
-      const tr = h('tr', { dataset: { rec: r.id }, class: canAudio() ? 'clickable' : '', onclick: canAudio() ? play : null },
+      const tr = h('tr', { dataset: { rec: r.id }, class: `${canAudio() ? 'clickable' : ''}${r.id === selId ? ' selected' : ''}`, onclick: canAudio() ? play : () => select(r.id) },
         h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
         h('td', { class: 'star-cell' }, starControl(r)),
         h('td', { class: 'mono' }, timeFmt.format(when)),
@@ -2287,6 +2349,7 @@
         showCount();
         markPlaying();
         if (!atDone) { atDone = true; pickNearest(); }
+        if (!linked) { linked = true; openLinked(); }
       } catch (e) {
         status.hidden = false; status.textContent = e.message;
       } finally { more.disabled = false; }
@@ -2392,11 +2455,45 @@
         if (d < bestD) { bestD = d; best = r; }
       }
       if (!best) return;
-      atId = best.id;
-      const row = tbody.querySelector(`[data-rec="${best.id}"]`);
-      if (row) { row.classList.add('selected'); row.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      select(best.id, true);
+    }
+
+    /** Make `id` the selected call: its row marked, the timeline's mark,
+     * and id= in the URL (so a tab change or a copied link keeps it). */
+    function select(id, scroll) {
+      selId = id;
+      tbody.querySelectorAll('tr.selected').forEach((el) => el.classList.remove('selected'));
+      const row = tbody.querySelector(`[data-rec="${id}"]`);
+      if (row) {
+        row.classList.add('selected');
+        if (scroll) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      params.set('id', String(id));
+      params.delete('at'); params.delete('play');
+      setQuery('recordings', params);
+      copy.update();
       timeline.draw();
     }
+
+    /** A link's id= (and play=1): select that call, and load it into the
+     * player, playing only when the link asks. A call older than the
+     * first page is fetched on its own. */
+    let linked = !selId;
+    async function openLinked() {
+      const id = selId;
+      const i = items.findIndex((r) => r.id === id);
+      select(id, true);
+      if (!canAudio()) return;
+      if (i >= 0) { player.play(items, i, source, { autoplay: linkPlay }); return; }
+      try {
+        player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Opened from a link; it isn’t in the table, so there is no previous or next' }, { autoplay: linkPlay });
+      } catch (_) { /* gone since */ }
+    }
+
+    // Whatever plays from this list (next, previous, autoplay) becomes the
+    // selection.
+    const onPlay = (r, list) => { if (list === items && r.id !== selId) select(r.id); };
+    player.listeners.add(onPlay);
 
     more.onclick = load;
     load();
@@ -2411,11 +2508,12 @@
       const i = items.findIndex((r) => r.id === id);
       const row = tbody.querySelector(`[data-rec="${id}"]`);
       if (row) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      select(id);
       if (!canAudio()) return;
       if (i >= 0) { player.play(items, i, source); return; }
       try { player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the table, so there is no previous or next' }); } catch (_) { /* gone since */ }
     }
-    return () => { if (stopLive) stopLive(); timeline.dispose(); };
+    return () => { player.listeners.delete(onPlay); if (stopLive) stopLive(); timeline.dispose(); };
   }
 
   // ----- Packets -----
@@ -2470,6 +2568,7 @@
     const since = h('input', { type: 'datetime-local', step: '1', value: params.get('since') || '' });
     const until = h('input', { type: 'datetime-local', step: '1', value: params.get('until') || '' });
     const text = h('input', { type: 'search', placeholder: 'callsign or any text', value: params.get('q') || '', style: 'width:200px', 'aria-label': 'Text the packet contains' });
+    const copy = copyLinkControl('packets', params);
     const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
       packetChans.length ? h('label', {}, 'Channel', chan) : null,
       h('label', {}, 'Frequency (MHz)', freq),
@@ -2478,7 +2577,8 @@
       h('label', {}, 'Until', until),
       h('label', { title: 'Matches anywhere in SRC>DEST,PATH:info, any case' }, 'Contains', text),
       h('button', { type: 'submit', class: 'primary' }, 'Search'),
-      h('button', { type: 'button', onclick: () => { location.hash = '#/packets'; } }, 'Clear'));
+      h('button', { type: 'button', onclick: () => clearQuery('packets') }, 'Clear'),
+      copy.el);
     function apply() {
       const p = new URLSearchParams();
       if (freq.value) { p.set('freq', freq.value); p.set('tol', tol.value); }
@@ -2490,7 +2590,10 @@
 
     const needle = params.get('q') || '';
     const known = new Map();     // id -> packet, for the timeline's details
-    let picked = null;
+    // The selected packet (clicked in the table or on the timeline, or
+    // linked with id=), kept in the URL.
+    let picked = Number(params.get('id')) || null;
+    let linkDone = !picked;
     const timeline = timelinePanel({
       params, page: 'packets', path: '/packets/timeline', query: packetQuery, dots: true,
       noun: ['packet', 'packets'], label: 'Timeline of decoded packets, time across and frequency up',
@@ -2518,7 +2621,7 @@
     const row = (p) => {
       known.set(p.id, p);
       const when = nsDate(p.time_ns);
-      return h('tr', { dataset: { pk: p.id }, class: p.id === picked ? 'playing' : '' },
+      return h('tr', { dataset: { pk: p.id }, class: `clickable${p.id === picked ? ' selected' : ''}`, onclick: () => pickPacket(p.id) },
         h('td', { class: 'mono' }, `${dayLabel(when)} ${timeFmt.format(when)}`),
         h('td', { class: 'mono' }, MHZ(p.freq_hz, 4)),
         h('td', { class: 'grow mono packet' }, marked(p.text, needle)));
@@ -2542,6 +2645,7 @@
           tbody.prepend(...items.map((p) => { const tr = row(p); tr.classList.add('fresh'); return tr; }));
         }
         if (res.items.length) newest = Math.max(newest, res.items[0].id);
+        if (!linkDone) { linkDone = true; pickPacket(picked, true); }
         const n = tbody.children.length;
         $('#pk-count').textContent = n ? `${fmtCount(n)}${more.hidden ? '' : '+'} shown` : '';
         status.hidden = n > 0;
@@ -2557,11 +2661,14 @@
 
     /** A packet clicked on the timeline: highlight its row when the table
      * has it, and show its text in the timeline's header either way. */
-    async function pickPacket(id) {
+    async function pickPacket(id, center) {
       picked = id;
-      tbody.querySelectorAll('tr.playing').forEach((r) => r.classList.remove('playing'));
+      tbody.querySelectorAll('tr.selected').forEach((r) => r.classList.remove('selected'));
       const tr = tbody.querySelector(`[data-pk="${id}"]`);
-      if (tr) { tr.classList.add('playing'); tr.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      if (tr) { tr.classList.add('selected'); tr.scrollIntoView({ block: center ? 'center' : 'nearest', behavior: 'smooth' }); }
+      params.set('id', String(id));
+      setQuery('packets', params);
+      copy.update();
       if (!known.has(id)) {
         try {
           const res = await api(`/packets?before_id=${id + 1}&limit=1`);

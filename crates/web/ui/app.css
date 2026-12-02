@@ -202,6 +202,9 @@ td.star-cell { padding-left: 2px; padding-right: 2px; text-align: center; }
 .filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
 .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .filters label.check { display: inline-flex; align-self: center; padding-top: 16px; }
+.copy-link { display: inline-flex; align-items: center; gap: 10px; align-self: end; }
+.copy-link[hidden], .copy-link label[hidden] { display: none; }
+.copy-link label.check { padding-top: 0; }
 .filters input[type="number"] { width: 112px; }
 .filters select { max-width: 320px; }
 .error { color: var(--bad); font-size: 13px; }
