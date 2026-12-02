@@ -572,6 +572,12 @@
   // in step with the canvas's rows. Frames stop while the tab is hidden or
   // another page is open, so neighbouring rows can be minutes apart.
   const waterfallTimes = [];
+  // A waterfall click opens recordings this long either side of the row's time.
+  const REC_AROUND_MS = 10 * 60e3;
+  // Crosshair lines' dash pattern, CSS px.
+  const CROSS_DASH = [5, 4];
+  // The dark theme's --muted and --grid, for labels on the (always dark) waterfall.
+  const WF_MUTED = '#8c9bb0', WF_GRID = 'rgba(140, 155, 176, 0.16)';
   const waterfallLabels = h('canvas', { class: 'wf-times', 'aria-hidden': 'true' });
   const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallLabels);
 
@@ -623,10 +629,9 @@
       [40, 60, 80].map((r) => h('option', { value: r, selected: r === 60 }, `${r} dB`)));
     const spec = h('canvas', { id: 'spectrum', 'aria-label': 'Spectrum' });
     const fall = waterfallCanvas;
-    const tip = h('div', { class: 'scope-tip', hidden: true });
     const empty = h('div', { class: 'scope-empty' }, budgetSpent() ? 'Spectrum paused until the data allowance resets' : 'Waiting for the first spectrum…');
     const toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
-    const scope = h('div', { class: 'scope' }, spec, waterfallWrap, tip, empty, toasts);
+    const scope = h('div', { class: 'scope' }, spec, waterfallWrap, empty, toasts);
 
     const activeList = h('ul', { class: 'active-list' });
     const listenCtl = listenControls();
@@ -652,7 +657,7 @@
     const specCtx = spec.getContext('2d');
     let frame = null;           // last spectrum
     let floor = null;           // smoothed noise floor estimate
-    let hover = null;           // {x, y} in CSS px
+    let hover = null;           // {x, y, target, sticky} in CSS px; sticky: set by a long press
     let wfWidth = fall.width;
     const lut = colorLut();
 
@@ -682,14 +687,43 @@
       if (!frame) return;
       const { lo, hi } = range();
       const yOf = (db) => H - ((db - lo) / (hi - lo)) * (H - 18 * dpr) - 18 * dpr;
+      const axisY = H - 16 * dpr;
+      // Crosshair: the hovered frequency on the frequency axis, and over the
+      // spectrum the hovered level on the dB axis. Axis labels it would
+      // cover are left out.
+      const hx = hover ? hover.x * dpr : null;
+      const hy = hover && hover.target === spec && hover.y * dpr < axisY ? hover.y * dpr : null;
+      ctx.font = `${11 * dpr}px ${css('--mono')}`;
+      // The signal's peak at the hovered frequency: the highest bin across
+      // its channel, or the bins within 5 kHz off-channel.
+      let peak = -Infinity;
+      if (hx !== null) {
+        const hz = frame.start + (hx / w) * (frame.stop - frame.start);
+        const ch = channelAt(hz);
+        const lo2 = ch ? ch.freq_hz - ch.bandwidth_hz / 2 : hz - 5e3, hi2 = ch ? ch.freq_hz + ch.bandwidth_hz / 2 : hz + 5e3;
+        const nb = frame.db.length, binOf = (f) => Math.floor(((f - frame.start) / (frame.stop - frame.start)) * nb);
+        for (let i = Math.max(0, binOf(lo2)); i <= Math.min(nb - 1, binOf(hi2)); i++) peak = Math.max(peak, frame.db[i]);
+      }
+      const peakY = peak > -Infinity ? Math.min(axisY, yOf(peak)) : null;
+      let fTag = null;
+      if (hx !== null) {
+        const text = MHZ(frame.start + (hx / w) * (frame.stop - frame.start), 4);
+        const half = ctx.measureText(text).width / 2 + 5 * dpr;
+        const cx = Math.min(Math.max(hx, half), w - half);
+        fTag = { text, cx, x0: cx - half, x1: cx + half };
+      }
       // Grid: every 10 dB, and a frequency step that gives ~6-10 labels.
       ctx.strokeStyle = css('--grid'); ctx.lineWidth = 1; ctx.fillStyle = css('--muted');
       ctx.font = `${11 * dpr}px ${css('--mono')}`;
+      const right = labelsRight();
+      const ax = right ? w - 4 * dpr : 4 * dpr, tagAlign = right ? 'right' : 'left', tagX = right ? w - 2 * dpr : 2 * dpr;
+      ctx.textAlign = tagAlign;
       for (let db = Math.ceil(lo / 10) * 10; db <= hi; db += 10) {
         const y = Math.round(yOf(db)) + 0.5;
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-        ctx.fillText(`${db}`, 4 * dpr, y - 3 * dpr);
+        if ((hy === null || Math.abs(y - 8 * dpr - hy) > 16 * dpr) && (peakY === null || Math.abs(y - 8 * dpr - peakY) > 16 * dpr)) ctx.fillText(`${db}`, ax, y - 3 * dpr);
       }
+      ctx.textAlign = 'left';
       const spanHz = frame.stop - frame.start;
       const steps = [10e3, 25e3, 50e3, 100e3, 250e3, 500e3, 1e6, 2e6];
       const step = steps.find((s) => spanHz / s <= (w / dpr) / 90) || 5e6;
@@ -699,7 +733,9 @@
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H - 16 * dpr); ctx.stroke();
         const label = MHZ(f, step < 100e3 ? 3 : step < 1e6 ? 2 : 1);
         const half = ctx.measureText(label).width / 2 + 2 * dpr;
-        ctx.fillText(label, Math.min(Math.max(x, half), w - half), H - 4 * dpr);
+        const lx = Math.min(Math.max(x, half), w - half);
+        if (fTag && lx + half > fTag.x0 - 6 * dpr && lx - half < fTag.x1 + 6 * dpr) continue;
+        ctx.fillText(label, lx, H - 4 * dpr);
       }
       ctx.textAlign = 'left';
       // Active transmissions.
@@ -733,13 +769,67 @@
       ctx.strokeStyle = css('--spec-line'); ctx.lineWidth = 1.2 * dpr; ctx.stroke();
       ctx.lineTo(w, H - 16 * dpr); ctx.lineTo(0, H - 16 * dpr); ctx.closePath();
       ctx.fillStyle = css('--spec-fill'); ctx.fill();
-      // Hover crosshair.
-      if (hover) {
-        const x = hover.x * dpr;
-        ctx.strokeStyle = css('--muted'); ctx.lineWidth = 1; ctx.setLineDash([3 * dpr, 3 * dpr]);
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H - 16 * dpr); ctx.stroke(); ctx.setLineDash([]);
+      // Crosshair.
+      if (fTag) {
+        const accent = css('--accent');
+        ctx.strokeStyle = accent; ctx.lineWidth = 1 * dpr; ctx.setLineDash(CROSS_DASH.map((d) => d * dpr));
+        const x = Math.round(hx) + 0.5;
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, axisY); ctx.stroke();
+        ctx.setLineDash([]);
+        axisTag(ctx, fTag.text, fTag.cx, H - 8 * dpr, 'center', dpr);
+        // The signal's live peak at the hovered frequency (dotted), wherever
+        // the pointer is; over the spectrum also the pointer's level.
+        const tagY = hy !== null ? Math.max(hy, 9 * dpr) : null;
+        if (peakY !== null) {
+          ctx.setLineDash([1 * dpr, 3 * dpr]);
+          ctx.beginPath(); ctx.moveTo(0, Math.round(peakY) + 0.5); ctx.lineTo(w, Math.round(peakY) + 0.5); ctx.stroke();
+          ctx.setLineDash([]);
+          // Kept clear of the pointer's tag.
+          let pty = Math.max(peakY, 9 * dpr);
+          if (tagY !== null && Math.abs(pty - tagY) < 17 * dpr) pty = pty <= tagY ? tagY - 17 * dpr : tagY + 17 * dpr;
+          axisTag(ctx, `${Math.round(peak)} dB peak`, tagX, Math.min(Math.max(pty, 9 * dpr), axisY - 9 * dpr), tagAlign, dpr, true);
+        }
+        if (hy !== null) {
+          const y = Math.round(hy) + 0.5;
+          ctx.setLineDash(CROSS_DASH.map((d) => d * dpr));
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+          ctx.setLineDash([]);
+          const db = lo + ((H - 18 * dpr - hy) / (H - 18 * dpr)) * (hi - lo);
+          axisTag(ctx, `${Math.round(db)} dB`, tagX, tagY, tagAlign, dpr);
+        }
       }
     }
+
+    /** A crosshair's value on an axis: accent text on a box of the panel
+     * colour, `align` 'left' (x is the box's left edge), 'right' (its
+     * right edge) or 'center'. */
+    function axisTag(ctx, text, x, y, align, dpr, dashed) {
+      ctx.font = `${11 * dpr}px ${css('--mono')}`;
+      const tw = ctx.measureText(text).width, pad = 4 * dpr, bh = 15 * dpr;
+      const x0 = align === 'center' ? x - tw / 2 - pad : align === 'right' ? x - tw - 2 * pad : x;
+      ctx.fillStyle = css('--panel');
+      ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1 * dpr;
+      if (dashed) ctx.setLineDash([1 * dpr, 2 * dpr]);
+      ctx.beginPath(); ctx.roundRect(x0, y - bh / 2, tw + 2 * pad, bh, 3 * dpr); ctx.fill(); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = css('--accent'); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+      ctx.fillText(text, x0 + pad, y + 0.5 * dpr);
+      ctx.textBaseline = 'alphabetic';
+    }
+
+    /** Axis labels move to the right edge while the pointer is on the left
+     * half, so they never sit under it. */
+    function labelsRight() { return !!hover && hover.x < spec.getBoundingClientRect().width / 2; }
+
+    /** The waterfall row at `y` (CSS px from its top): when it arrived and
+     * the y of its middle. Below the oldest row, that row. Undefined t when
+     * there are no rows. */
+    function rowAt(y) {
+      const H = fall.getBoundingClientRect().height, n = waterfallTimes.length;
+      const row = Math.min(Math.max(0, Math.floor((y / H) * WF_ROWS)), n - 1);
+      return row < 0 ? { t: undefined } : { t: waterfallTimes[row], y: Math.min(y, ((row + 0.5) / WF_ROWS) * H) };
+    }
+    function rowTime(y) { return rowAt(y).t; }
 
     function pushWaterfall() {
       const n = frame.db.length;
@@ -780,65 +870,90 @@
       const ctx = c.getContext('2d');
       ctx.clearRect(0, 0, w, H);
       const ts = waterfallTimes, n = ts.length;
-      if (n < 2) return;
       const rowH = H / WF_ROWS;
-      // Typical seconds per row, ignoring pauses.
-      const gaps = [];
-      for (let i = 1; i < n; i++) gaps.push((ts[i - 1] - ts[i]) / 1000);
-      gaps.sort((a, b) => a - b);
-      const per = Math.max(0.05, gaps[Math.floor(gaps.length / 2)]);
-      const pauseAt = Math.max(per * 4, per + 2);
-      // A step that puts labels at least ~48 CSS px apart.
-      const minGap = 48 * dpr;
-      const secsPerLabel = (minGap / rowH) * per;
-      const step = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find((s) => s >= secsPerLabel) || 7200;
-      const fmt = step < 60 ? timeFmt : hmFmt;
-      ctx.font = `${10.5 * dpr}px ${css('--mono')}`;
-      ctx.textBaseline = 'middle';
-      const labels = [];   // {y, text, pause}
-      for (let i = 1; i < n; i++) {
-        const newer = ts[i - 1], t = ts[i];
-        if ((newer - t) / 1000 > pauseAt) {
-          labels.push({ y: i * rowH, row: i, t, pause: true });
-        } else if (Math.floor(newer / (step * 1000)) !== Math.floor(t / (step * 1000))) {
-          // Row i is the first one before a round time; the boundary lies
-          // between rows i-1 and i.
-          labels.push({ y: i * rowH, row: i, t: Math.floor(newer / (step * 1000)) * step * 1000, pause: false });
-        }
-      }
       const half = 7 * dpr;
-      // Placed in priority order: the newest row (so the top says when "now"
-      // was), then pauses, then round times wherever there's room.
-      const placed = [{ y: half + 2 * dpr, row: 0, t: ts[0], top: true }];
-      const clear = (y) => placed.every((p) => Math.abs(p.labelY - y) >= minGap * 0.6);
-      placed[0].labelY = placed[0].y;
-      for (const pass of [true, false]) {
-        for (const l of labels) {
-          if (l.pause !== pass) continue;
-          // A pause's label names the older rows, so it sits just under the line.
-          l.labelY = Math.min(Math.max(l.y + (l.pause ? half + dpr : 0), half), H - half);
-          if (clear(l.labelY)) placed.push(l);
+      // The crosshair: a vertical line wherever the pointer is, and over the
+      // waterfall a horizontal one with the row's time on the time axis.
+      let hTag = null;
+      if (hover) {
+        ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1 * dpr; ctx.setLineDash(CROSS_DASH.map((d) => d * dpr));
+        const x = Math.round(hover.x * dpr) + 0.5;
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+        const r = hover.target === fall ? rowAt(hover.y) : { t: undefined };
+        if (r.t !== undefined) {
+          const y = Math.round(r.y * dpr) + 0.5;
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+          hTag = { t: r.t, labelY: Math.min(Math.max(r.y * dpr, half + dpr), H - half - dpr) };
         }
-      }
-      ctx.lineJoin = 'round';
-      for (const l of labels) {
-        if (!l.pause) continue;
-        ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1 * dpr; ctx.setLineDash([4 * dpr, 4 * dpr]);
-        ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(w, Math.round(l.y) + 0.5); ctx.stroke();
         ctx.setLineDash([]);
       }
-      for (const l of placed) {
-        const text = (l.pause || l.top ? timeFmt : fmt).format(new Date(l.t));
-        const x = 7 * dpr, y = l.labelY;
-        if (!l.top) {
-          ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1 * dpr;
-          ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(4 * dpr, Math.round(l.y) + 0.5); ctx.stroke();
+      const placed = [];
+      if (hTag) placed.push(hTag);
+      const clear = (y, r) => placed.every((p) => Math.abs(p.labelY - y) >= r);
+      if (n >= 2) {
+        // Typical seconds per row, ignoring pauses.
+        const gaps = [];
+        for (let i = 1; i < n; i++) gaps.push((ts[i - 1] - ts[i]) / 1000);
+        gaps.sort((a, b) => a - b);
+        const per = Math.max(0.05, gaps[Math.floor(gaps.length / 2)]);
+        const pauseAt = Math.max(per * 4, per + 2);
+        // A step that puts labels at least ~48 CSS px apart.
+        const minGap = 48 * dpr;
+        const secsPerLabel = (minGap / rowH) * per;
+        const step = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find((s) => s >= secsPerLabel) || 7200;
+        const fmt = step < 60 ? timeFmt : hmFmt;
+        const labels = [];   // {y, t, pause}
+        for (let i = 1; i < n; i++) {
+          const newer = ts[i - 1], t = ts[i];
+          if ((newer - t) / 1000 > pauseAt) {
+            labels.push({ y: i * rowH, t, pause: true });
+          } else if (Math.floor(newer / (step * 1000)) !== Math.floor(t / (step * 1000))) {
+            // Row i is the first one before a round time; the boundary lies
+            // between rows i-1 and i.
+            labels.push({ y: i * rowH, t: Math.floor(newer / (step * 1000)) * step * 1000, pause: false, fmt });
+          }
         }
-        ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-        ctx.strokeText(text, x, y);
-        ctx.fillStyle = 'rgba(255,255,255,0.82)';
-        ctx.fillText(text, x, y);
+        // Placed in priority order after the crosshair's: the newest row (so
+        // the top says when "now" was), then pauses, then round times
+        // wherever there's room. Labels near the crosshair's are left out.
+        const near = 20 * dpr;
+        const top = { y: half + 2 * dpr, labelY: half + 2 * dpr, t: ts[0], top: true };
+        if (clear(top.labelY, near)) placed.push(top);
+        for (const pass of [true, false]) {
+          for (const l of labels) {
+            if (l.pause !== pass) continue;
+            // Like the dB axis, a round time sits just above its grid line; a
+            // pause's label names the older rows, so it sits just under its line.
+            l.labelY = Math.min(Math.max(l.y + (l.pause ? half + dpr : -8 * dpr), half), H - half);
+            if (clear(l.labelY, near) && placed.every((p) => p === hTag || Math.abs(p.labelY - l.labelY) >= minGap * 0.6)) placed.push(l);
+          }
+        }
+        ctx.lineJoin = 'round';
+        for (const l of labels) {
+          if (!l.pause) continue;
+          ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1 * dpr; ctx.setLineDash([4 * dpr, 4 * dpr]);
+          ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(w, Math.round(l.y) + 0.5); ctx.stroke();
+          ctx.setLineDash([]);
+        }
       }
+      // The same type as the dB axis. The waterfall is dark in either theme,
+      // so its colours are the dark theme's.
+      const right = labelsRight();
+      ctx.font = `${11 * dpr}px ${css('--mono')}`;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = right ? 'right' : 'left';
+      const ax = right ? w - 4 * dpr : 4 * dpr;
+      for (const l of placed) {
+        if (l === hTag) continue;
+        if (!l.top && !l.pause) {
+          ctx.strokeStyle = WF_GRID; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(0, Math.round(l.y) + 0.5); ctx.lineTo(w, Math.round(l.y) + 0.5); ctx.stroke();
+        }
+        ctx.fillStyle = WF_MUTED;
+        ctx.fillText((l.fmt || timeFmt).format(new Date(l.t)), ax, l.labelY);
+      }
+      ctx.textAlign = 'left';
+      if (hTag) axisTag(ctx, timeFmt.format(new Date(hTag.t)), right ? w - 2 * dpr : 2 * dpr, hTag.labelY, right ? 'right' : 'left', dpr);
     }
 
     function onSpectrum(f) {
@@ -851,52 +966,77 @@
       $('#span-label').textContent = `${MHZ(f.start, 3)}–${MHZ(f.stop, 3)} MHz`;
       pushWaterfall();
       drawSpectrum();
-      if (hover) showTip();
     }
 
-    function showTip() {
-      if (!frame || !hover) { tip.hidden = true; return; }
-      const r = spec.getBoundingClientRect();
-      const hz = frame.start + (hover.x / r.width) * (frame.stop - frame.start);
-      const i = Math.min(frame.db.length - 1, Math.max(0, Math.floor((hover.x / r.width) * frame.db.length)));
-      const c = channelAt(hz);
-      // Over the waterfall: when the row under the pointer arrived.
-      let when = null;
-      if (hover.target === fall) {
-        const row = Math.floor((hover.y / fall.getBoundingClientRect().height) * WF_ROWS);
-        const t = waterfallTimes[row];
-        if (t !== undefined) {
-          const ago = Math.max(0, Math.round((Date.now() - t) / 1000));
-          when = h('div', { class: 'muted' }, `${timeFmt.format(new Date(t))} · ${ago < 120 ? `${ago} s` : `${Math.round(ago / 60)} min`} ago`);
-        }
+    function setHover(h2) { hover = h2; if (frame) drawSpectrum(); drawTimes(); }
+    function pointAt(c, e) { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, target: c }; }
+
+    // A click opens recordings on that frequency; on the waterfall, around
+    // the time that row arrived, with the nearest call picked out.
+    function openRecordings(c, e) {
+      if (!frame || !canRecordings()) return;
+      const pt = pointAt(c, e);
+      const hz = frame.start + (pt.x / c.getBoundingClientRect().width) * (frame.stop - frame.start);
+      const ch = channelAt(hz);
+      const f = ch ? ch.freq_hz : Math.round(hz / 2500) * 2500;
+      const p = new URLSearchParams({ freq: MHZ(f, 4) });
+      const t = c === fall ? rowTime(pt.y) : undefined;
+      if (t !== undefined) {
+        p.set('tol', '0.005');
+        p.set('since', localInput(t - REC_AROUND_MS));
+        p.set('until', localInput(t + REC_AROUND_MS));
+        p.set('at', String(Math.round(t)));
       }
-      fill(tip,
-        h('span', { class: 'mono' }, `${MHZ(hz, 4)} MHz`), ` · ${fmtDb(frame.db[i])}`,
-        when,
-        c && c.name ? h('div', { class: 'muted' }, `${c.name} (${kindLabel[c.kind] || c.kind})`) : null,
-        canRecordings() ? h('div', { class: 'muted' }, 'Click for recordings') : null);
-      tip.hidden = false;
-      const tw = tip.offsetWidth;
-      tip.style.left = `${Math.min(Math.max(0, hover.x + 12), r.width - tw - 4)}px`;
-      tip.style.top = `${Math.max(0, hover.y - 10 + (hover.target === fall ? spec.offsetHeight : 0))}px`;
+      location.hash = `#/recordings?${p}`;
     }
 
+    // Mouse: hover follows the pointer. Touch: a tap is a click; a long
+    // press shows the crosshair (and dragging moves it), which stays until
+    // a tap outside the scope.
+    const LONG_PRESS_MS = 450;
+    let press = null;           // {c, x0, y0, timer, long}
+    let lastTouch = 0;
     for (const c of [spec, fall]) {
-      c.addEventListener('mousemove', (e) => {
-        const r = c.getBoundingClientRect();
-        hover = { x: e.clientX - r.left, y: e.clientY - r.top, target: c };
-        drawSpectrum(); showTip();
+      c.addEventListener('mousemove', (e) => { if (Date.now() - lastTouch > 800) setHover(pointAt(c, e)); });
+      c.addEventListener('mouseleave', () => { if (hover && !hover.sticky) setHover(null); });
+      c.addEventListener('click', (e) => openRecordings(c, e));
+      c.addEventListener('contextmenu', (e) => { if (Date.now() - lastTouch < 800) e.preventDefault(); });
+      c.addEventListener('touchstart', (e) => {
+        lastTouch = Date.now();
+        if (e.touches.length !== 1) { cancelPress(); return; }
+        const t = e.touches[0];
+        cancelPress();
+        press = { c, x0: t.clientX, y0: t.clientY, long: false };
+        press.timer = setTimeout(() => {
+          press.long = true;
+          setHover({ ...pointAt(c, t), sticky: true });
+          if (navigator.vibrate) try { navigator.vibrate(10); } catch (_) { /* not allowed */ }
+        }, LONG_PRESS_MS);
+      }, { passive: true });
+      c.addEventListener('touchmove', (e) => {
+        lastTouch = Date.now();
+        if (!press) return;
+        const t = e.touches[0];
+        if (press.long) {
+          e.preventDefault();
+          // Dragging can cross into the other canvas.
+          const other = c === spec ? fall : spec;
+          const target = document.elementFromPoint(t.clientX, t.clientY) === other ? other : c;
+          setHover({ ...pointAt(target, t), sticky: true });
+        } else if (Math.hypot(t.clientX - press.x0, t.clientY - press.y0) > 10) {
+          cancelPress();      // a scroll
+        }
+      }, { passive: false });
+      c.addEventListener('touchend', (e) => {
+        lastTouch = Date.now();
+        if (press && press.long) e.preventDefault();   // no click after a long press
+        cancelPress();
       });
-      c.addEventListener('mouseleave', () => { hover = null; tip.hidden = true; drawSpectrum(); });
-      c.addEventListener('click', (e) => {
-        if (!frame || !canRecordings()) return;
-        const r = c.getBoundingClientRect();
-        const hz = frame.start + ((e.clientX - r.left) / r.width) * (frame.stop - frame.start);
-        const ch = channelAt(hz);
-        const f = ch ? ch.freq_hz : Math.round(hz / 2500) * 2500;
-        location.hash = `#/recordings?freq=${MHZ(f, 4)}`;
-      });
+      c.addEventListener('touchcancel', () => cancelPress());
     }
+    function cancelPress() { if (press) { clearTimeout(press.timer); press = null; } }
+    const outside = (e) => { if (hover && hover.sticky && !scope.contains(e.target)) setHover(null); };
+    document.addEventListener('pointerdown', outside);
 
     // --- status ---
     let lastRecorded = null;
@@ -1053,7 +1193,7 @@
     const relisten = () => renderAir();
     listen.listeners.add(relisten);
     renderAir();
-    return () => { saveWaterfall(); live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); clearInterval(airTimer); };
+    return () => { saveWaterfall(); live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); clearInterval(airTimer); cancelPress(); document.removeEventListener('pointerdown', outside); };
   }
 
   /** 256-entry colour map for the waterfall: deep blue, teal, green, yellow, white. */
@@ -1685,7 +1825,7 @@
     }
 
     return {
-      el, load, refresh,
+      el, load, refresh, draw,
       /** A row deleted here: gone from the chart and the cache. */
       forget(id) {
         spans = spans.filter((sp) => sp[0] !== id);
@@ -1744,10 +1884,13 @@
       noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
       hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
       onPick: pick,
-      selectedId: () => (!$('#player').hidden && player.list[player.index] ? player.list[player.index].id : null),
+      selectedId: () => (!$('#player').hidden && player.list[player.index] ? player.list[player.index].id : atId),
       // Stars change, so a starred-only chart isn't cached.
       uncached: (p) => p.get('starred') === '1',
     });
+    // From a waterfall click: the call nearest that time is picked out.
+    const at = Number(params.get('at'));
+    let atId = null, atDone = !(at > 0);
     root.append(
       h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
       h('div', { style: 'height:16px' }),
@@ -1829,6 +1972,7 @@
         more.hidden = next === null;
         showCount();
         markPlaying();
+        if (!atDone) { atDone = true; pickNearest(); }
       } catch (e) {
         status.hidden = false; status.textContent = e.message;
       } finally { more.disabled = false; }
@@ -1918,6 +2062,22 @@
       }
       showCount();
       timeline.forget(r.id);
+    }
+
+    /** Select the call closest in time to `at` (0 when it was on the air then). */
+    function pickNearest() {
+      const atNs = at * 1e6;
+      let best = null, bestD = Infinity;
+      for (const r of items) {
+        const end = r.start_ns + (r.audio_secs || 0) * 1e9;
+        const d = atNs < r.start_ns ? r.start_ns - atNs : atNs > end ? atNs - end : 0;
+        if (d < bestD) { bestD = d; best = r; }
+      }
+      if (!best) return;
+      atId = best.id;
+      const row = tbody.querySelector(`[data-rec="${best.id}"]`);
+      if (row) { row.classList.add('selected'); row.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      timeline.draw();
     }
 
     more.onclick = load;
