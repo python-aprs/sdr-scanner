@@ -1,3 +1,9 @@
+CREATE TABLE cw (
+    transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+    text            TEXT    NOT NULL,
+    wpm             REAL,
+    tone_hz         REAL
+);
 CREATE TABLE dmr_calls (
     transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
     timeslot        INTEGER,

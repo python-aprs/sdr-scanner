@@ -447,4 +447,6 @@ td.dtmf { word-break: break-all; max-width: 12rem; }
 
 /* DMR call details (timeslot, talkgroup, radio, alias) under the channel. */
 td .call { font-size: 0.85em; margin-top: 2px; }
+/* CW (Morse) text heard, such as a repeater ID, under the channel. */
+td .call.cw { font-family: var(--mono); word-break: break-all; }
 mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px var(--active-edge); }

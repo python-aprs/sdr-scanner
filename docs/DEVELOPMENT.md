@@ -88,6 +88,22 @@ tone and ends after ~20 ms of gap. `scanner dtmf <wav>...` decodes files,
 and `scanner dtmf <recordings folder>` tags the rows of recordings made
 before this (rows with digits are skipped unless `--all`).
 
+CW (Morse) heard in a recording, such as a repeater's ID or a beacon, is
+stored as well (`cw` table: text, WPM, tone; `cw` in the API as
+`{text, wpm, tone_hz}`), from `cw::CwDecoder`, also on the recorder thread;
+`--no-cw` turns it off. Every 4 ms it takes a 16 ms Hann spectrum and keeps
+each 31 Hz bin's share of the power from 300 Hz to 2 kHz (one byte per bin,
+~14 kB per second of audio, decoded in 120 s blocks). At close it tries
+the three bins that most often hold a tone, thresholds each into a keying
+track at half the tone's usual share, fits the dot length (5 to 40 WPM) to
+the marks (1 or 3 units) and spaces (1, 3 or 7), and reads the Morse. Text
+is kept only with 3+ characters, under 20 % unknown patterns and marks
+within 20 % of a unit count on average, so voice, noise, a steady tone or a
+courtesy beep give nothing. Synthetic IDs decode down to about 0 dB SNR in
+the audio band, with ±30 % hand-sent timing, and at moderate level under
+voice. `scanner cw <wav>...` decodes files and `scanner cw <recordings
+folder>` tags older rows (`--all` rescans tagged ones).
+
 Spur detection (`--spur-secs`, 300 by default): each recording keeps its
 audio level in 100 ms frames. Once it has been on for `--spur-secs` with no
 muted frame and a level spread (standard deviation) under 2 dB, it is a
@@ -150,7 +166,7 @@ radio (`--source sdrplay` or `--source airspy`, below) or a recording replayed a
 to disable), routes under `/api/v1` (see `crates/web/src/lib.rs`):
 `status` (live snapshot: active channels, noise floor, DSP load, drops),
 `recordings` (search by `freq_min`/`freq_max` Hz, `since`/`until` Unix s,
-`min_secs`, `tone`, `dtmf` (digits contained, or `any`); page with `before_id`), `recordings/{id}` and
+`min_secs`, `tone`, `dtmf` (digits contained, or `any`), `cw` (text contained, any case, or `any`); page with `before_id`), `recordings/{id}` and
 `recordings/{id}/audio` (the Opus copy if there is one, else the WAV;
 `?format=wav` or `?format=opus` to choose; HTTP range requests). Anonymous visitors see
 live status only unless `--public-recordings` / `--public-audio`.

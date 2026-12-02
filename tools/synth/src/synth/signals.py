@@ -58,6 +58,36 @@ def dtmf(digits: str, on: float, off: float, rate: int) -> np.ndarray:
     return np.concatenate(parts) if parts else np.zeros(0)
 
 
+MORSE = {
+    "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.", "G": "--.", "H": "....",
+    "I": "..", "J": ".---", "K": "-.-", "L": ".-..", "M": "--", "N": "-.", "O": "---", "P": ".--.",
+    "Q": "--.-", "R": ".-.", "S": "...", "T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-",
+    "Y": "-.--", "Z": "--..", "0": "-----", "1": ".----", "2": "..---", "3": "...--", "4": "....-",
+    "5": ".....", "6": "-....", "7": "--...", "8": "---..", "9": "----.", "/": "-..-.", "?": "..--..",
+}  # fmt: skip
+
+
+def cw(text: str, wpm: float, freq: float, rate: int) -> np.ndarray:
+    """Morse at `wpm` (PARIS timing: a dot is 1.2 / wpm seconds) on a `freq`
+    tone, with 5 ms raised-cosine edges, as a repeater's ID keyer sends it."""
+    dot = 1.2 / wpm
+    keying: list[tuple[bool, float]] = []
+    for wi, word in enumerate(text.upper().split()):
+        if wi:
+            keying.append((False, 7))
+        for ci, ch in enumerate(word):
+            if ci:
+                keying.append((False, 3))
+            for ei, e in enumerate(MORSE[ch]):
+                if ei:
+                    keying.append((False, 1))
+                keying.append((True, 1 if e == "." else 3))
+    env = np.concatenate([np.full(round(u * dot * rate), float(on)) for on, u in keying])
+    ramp = int(0.005 * rate)
+    env = np.convolve(env, np.hanning(ramp) / np.hanning(ramp).sum(), mode="same")
+    return env * np.sin(2 * np.pi * freq * np.arange(len(env)) / rate)
+
+
 def preemphasize(x: np.ndarray, rate: int) -> np.ndarray:
     """6 dB/octave pre-emphasis above ~300 Hz, then limit and low-pass at 3 kHz,
     roughly what an NBFM transmitter's audio chain does."""
@@ -96,6 +126,10 @@ def modulating_audio(sc: Scenario, s: Signal, index: int) -> np.ndarray:
         x = np.tile(data, reps)[:n]
     elif a.kind == "dtmf":
         d = dtmf(a.digits, a.on, a.off, AUDIO_RATE)[:n]
+        x = np.zeros(n)
+        x[: len(d)] = d
+    elif a.kind == "cw":
+        d = cw(a.text, a.wpm, a.freq, AUDIO_RATE)[:n]
         x = np.zeros(n)
         x[: len(d)] = d
     else:  # validated earlier

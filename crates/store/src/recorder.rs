@@ -6,6 +6,7 @@ use crate::ogg::OggOpusWriter;
 use crate::retention::{DiskUsage, Policy, Retention};
 use crate::wav::WavWriter;
 use scanner_core::clock::{compact_utc, unix_ns};
+use scanner_core::cw::CwDecoder;
 use scanner_core::dmr::vocoder::Codec;
 use scanner_core::dtmf::DtmfDecoder;
 use scanner_core::scanner::{Output, TxStart};
@@ -40,6 +41,8 @@ pub struct RecorderStats {
     pub discarded: u64,
     /// Recordings tagged with DTMF digits.
     pub dtmf: u64,
+    /// Recordings tagged with CW text.
+    pub cw: u64,
     /// Digital voice calls recorded.
     pub calls: u64,
     /// Index row ids completed by this recorder, in close order.
@@ -55,6 +58,8 @@ struct Open {
     opus: Option<(String, OggOpusWriter)>,
     /// Listens to the recorded audio for DTMF digits.
     dtmf: Option<DtmfDecoder>,
+    /// Listens to the recorded audio for CW (Morse).
+    cw: Option<CwDecoder>,
     /// A digital call's raw voice frames, once it has some.
     amb: Option<AmbWriter>,
 }
@@ -136,6 +141,7 @@ pub struct Recorder {
     stats: RecorderStats,
     opus: bool,
     dtmf: bool,
+    cw: bool,
     retention: Option<Retention>,
     notify: Option<Box<dyn FnMut(Stored) + Send>>,
 }
@@ -192,6 +198,7 @@ impl Recorder {
             stats: RecorderStats::default(),
             opus: true,
             dtmf: true,
+            cw: true,
             retention: None,
             notify: None,
         })
@@ -239,6 +246,14 @@ impl Recorder {
     /// (on by default). Runs on the recorder thread, off the DSP path.
     pub fn with_dtmf(mut self, on: bool) -> Self {
         self.dtmf = on;
+        self
+    }
+
+    /// Decode CW (Morse) from each recording, such as a repeater's ID, and
+    /// store the text in the index (on by default). Runs on the recorder
+    /// thread, off the DSP path.
+    pub fn with_cw(mut self, on: bool) -> Self {
+        self.cw = on;
         self
     }
 
@@ -290,6 +305,8 @@ impl Recorder {
                 })?;
                 let dtmf = (self.dtmf && start.audio_rate >= 4000)
                     .then(|| DtmfDecoder::new(start.audio_rate as f64));
+                let cw = (self.cw && start.audio_rate as f64 >= 2.0 * CwDecoder::HIGH_HZ)
+                    .then(|| CwDecoder::new(start.audio_rate as f64));
                 self.open.insert(
                     start.id,
                     Open {
@@ -299,6 +316,7 @@ impl Recorder {
                         wav,
                         opus,
                         dtmf,
+                        cw,
                         amb: None,
                     },
                 );
@@ -317,6 +335,9 @@ impl Recorder {
                 if let Some(o) = self.open.get_mut(&id) {
                     o.wav.write(&samples)?;
                     if let Some(d) = &mut o.dtmf {
+                        d.push(&samples);
+                    }
+                    if let Some(d) = &mut o.cw {
                         d.push(&samples);
                     }
                     let failed = match &mut o.opus {
@@ -391,6 +412,11 @@ impl Recorder {
                     {
                         self.index.set_dtmf(o.row, Some(&d.text()))?;
                         self.stats.dtmf += 1;
+                    }
+                    if let Some(c) = o.cw.as_ref().and_then(CwDecoder::decode) {
+                        self.index
+                            .set_cw(o.row, Some(&crate::index::CwTag::from_cw(&c)))?;
+                        self.stats.cw += 1;
                     }
                     let mut amb_bytes = 0;
                     if let Some(w) = o.amb {
@@ -701,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn tags_dtmf_digits() {
+    fn tags_dtmf_digits_and_cw() {
         let dir = tempfile::tempdir().unwrap();
         let mut r = Recorder::new(dir.path()).unwrap().with_opus(false);
         let slot = Slot {
@@ -726,6 +752,10 @@ mod tests {
                 ),
             ),
             (2, vec![0.05; 8000]),
+            (
+                3,
+                scanner_core::cw::synth(8000.0, "W7ABC/R", 20.0, 1000.0, 0.2),
+            ),
         ] {
             r.handle(Output::Open(TxStart {
                 id,
@@ -759,5 +789,10 @@ mod tests {
         assert_eq!(by_id(0).dtmf.as_deref(), Some("*73"));
         assert_eq!(by_id(1).dtmf, None);
         assert_eq!(r.stats().dtmf, 1);
+        assert_eq!(by_id(0).cw, None);
+        let cw = by_id(2).cw.clone().unwrap();
+        assert_eq!(cw.text, "W7ABC/R");
+        assert_eq!(cw.tone_hz, Some(1000.0));
+        assert_eq!(r.stats().cw, 1);
     }
 }
