@@ -11,6 +11,32 @@ use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
+/// The UI script, served as one file (one URL and one content hash, see
+/// [`bodies`]) but kept as a file per part of the UI under `ui/js/`, in
+/// order: they share one scope, so a later part can use what an earlier one
+/// declares, and code that runs at load may only use what comes before it.
+/// There is still no build step: this is plain concatenation.
+const APP_JS: &str = concat!(
+    "// Scanner web UI. Plain JavaScript, no build step: it talks only to /api/v1\n",
+    "// and the /api/v1/live WebSocket. Text from the server is always set with\n",
+    "// textContent, never parsed as HTML.\n",
+    "'use strict';\n\n(() => {\n",
+    include_str!("../ui/js/01-core.js"),
+    include_str!("../ui/js/02-socket.js"),
+    include_str!("../ui/js/03-listen.js"),
+    include_str!("../ui/js/04-onair.js"),
+    include_str!("../ui/js/05-player.js"),
+    include_str!("../ui/js/06-views.js"),
+    include_str!("../ui/js/07-live.js"),
+    include_str!("../ui/js/08-timeline.js"),
+    include_str!("../ui/js/09-recordings.js"),
+    include_str!("../ui/js/10-packets.js"),
+    include_str!("../ui/js/11-channels.js"),
+    include_str!("../ui/js/12-admin.js"),
+    include_str!("../ui/js/13-main.js"),
+    "})();\n",
+);
+
 struct Asset {
     path: &'static str,
     content_type: &'static str,
@@ -26,7 +52,7 @@ const ASSETS: &[Asset] = &[
     Asset {
         path: "/assets/app.js",
         content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../ui/app.js"),
+        body: APP_JS.as_bytes(),
     },
     Asset {
         path: "/assets/app.css",

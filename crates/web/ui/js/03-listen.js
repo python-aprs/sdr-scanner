@@ -1,0 +1,215 @@
+// Live listening: pins, mutes and the audio streams.
+// One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
+
+// ---------- live listening ----------
+// Opus over /api/v1/audio, decoded with WebCodecs and scheduled on a Web
+// Audio clock with a short jitter buffer. See crates/web/src/audio.rs.
+//
+// The headphone button on an "On the air now" row cycles that channel
+// through pin (always heard), mute (never heard) and default. The mode
+// decides the rest: "selected" plays pins only, "best" the strongest
+// transmission that isn't muted (pins don't matter), "all" everything
+// that isn't muted. Pins, mutes and the mode belong to this tab
+// (sessionStorage), so other tabs and visitors keep their own.
+const LISTEN_KEY = 'scanner.listen';
+const MATCH_HZ = 3e3;   // a transmission within this of a pin or mute matches
+const listen = {
+  supported: typeof AudioDecoder !== 'undefined' && typeof AudioContext !== 'undefined',
+  mode: 'selected',       // selected | best | all
+  prefs: new Map(),       // channel Hz -> 'pin' | 'mute'
+  paused: false,          // the data allowance ran out
+  muted: false,           // speaker button: nothing plays, whatever the mode
+  ws: null,
+  ctx: null,
+  master: null,
+  volume: 0.8,
+  streams: new Map(),     // id -> {freq, decoder, next, started}
+  tail: 0,                // audio clock time the last scheduled sound ends
+  retry: 1000,
+  listeners: new Set(),   // fn() on any change
+
+  restore() {
+    try {
+      const v = JSON.parse(sessionStorage.getItem(LISTEN_KEY) || 'null');
+      if (!v) return;
+      if (['selected', 'best', 'all'].includes(v.mode)) this.mode = v.mode;
+      for (const [list, kind] of [[v.pins, 'pin'], [v.mutes, 'mute']]) {
+        for (const f of list || []) if (Number.isFinite(f)) this.prefs.set(f, kind);
+      }
+      if (Number.isFinite(v.volume)) this.volume = v.volume;
+      this.muted = v.muted === true;
+    } catch (_) { /* storage blocked or junk: start fresh */ }
+  },
+  save() {
+    try {
+      sessionStorage.setItem(LISTEN_KEY, JSON.stringify({ mode: this.mode, pins: this.list('pin'), mutes: this.list('mute'), volume: this.volume, muted: this.muted }));
+    } catch (_) { /* storage blocked: this tab just forgets on reload */ }
+  },
+  list(kind) { return [...this.prefs].filter(([, v]) => v === kind).map(([f]) => f); },
+  /** 'pin', 'mute' or 'default' for a channel. */
+  pref(hz) {
+    for (const [f, v] of this.prefs) if (Math.abs(f - hz) <= MATCH_HZ) return v;
+    return 'default';
+  },
+  /** Whether anything could play: a mode that plays by itself, or a pin. */
+  wants() { return this.mode !== 'selected' || this.list('pin').length > 0; },
+  setMode(mode) { this.mode = mode; this.apply(); },
+  /** Speaker button: silence everything (the server stops sending too). */
+  toggleMute() {
+    this.muted = !this.muted;
+    if (this.master) this.master.gain.value = this.muted ? 0 : this.volume;
+    if (this.muted) for (const id of [...this.streams.keys()]) this.end(id);
+    this.apply();
+  },
+  /** Headphone button: default -> pin -> mute -> default. */
+  cycle(hz) {
+    const next = { default: 'pin', pin: 'mute', mute: 'default' }[this.pref(hz)];
+    for (const f of [...this.prefs.keys()]) if (Math.abs(f - hz) <= MATCH_HZ) this.prefs.delete(f);
+    if (next !== 'default') this.prefs.set(hz, next);
+    this.apply();
+  },
+  apply() {
+    this.save();
+    if (this.wants() && canAudio() && this.supported) { this.unlock(); this.connect(); }
+    this.send();
+    this.changed();
+  },
+  /** Start (or resume) the audio clock. Browsers allow that only from a
+   * click, so after a reload it waits for the first one. */
+  unlock() {
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this.muted ? 0 : this.volume;
+      this.master.connect(this.ctx.destination);
+      this.ctx.onstatechange = () => this.changed();
+    }
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+  },
+  suspended() { return !!this.ctx && this.ctx.state !== 'running' && this.wants() && !this.muted; },
+  setVolume(v) { this.volume = v; if (this.master && !this.muted) this.master.gain.value = v; this.save(); },
+  send() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'listen', mode: this.muted ? 'off' : this.mode, pins: this.list('pin'), mutes: this.list('mute') }));
+    }
+  },
+  connect() {
+    if (this.ws || this.paused) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/api/v1/audio`);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onopen = () => { this.retry = 1000; this.send(); };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+        if (m.type === 'start') this.start(m);
+        else if (m.type === 'end') this.end(m.id);
+        else if (m.type === 'budget') { this.paused = true; setBudget(m.level); }
+      } else {
+        const dv = new DataView(ev.data);
+        const st = this.streams.get(dv.getUint32(4, true));
+        if (!st || st.decoder.state !== 'configured') return;
+        const seq = dv.getUint32(8, true);
+        st.decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: seq * 40000, data: new Uint8Array(ev.data, 12) }));
+      }
+    };
+    ws.onclose = () => {
+      this.ws = null;
+      for (const id of [...this.streams.keys()]) this.end(id);
+      if (this.wants() && !this.paused) {
+        setTimeout(() => { if (this.wants()) this.connect(); }, this.retry);
+        this.retry = Math.min(this.retry * 2, 30000);
+      }
+    };
+  },
+  start(m) {
+    const st = { freq: m.freq_hz, next: 0, decoder: null, started: Date.now() };
+    st.decoder = new AudioDecoder({
+      output: (data) => this.play(st, data),
+      error: () => {},
+    });
+    st.decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+    this.streams.set(m.id, st);
+    duck.start();
+    this.changed();
+  },
+  end(id) {
+    const st = this.streams.get(id);
+    if (!st) return;
+    this.streams.delete(id);
+    if (!this.streams.size) duck.end();
+    st.decoder.flush().catch(() => {}).finally(() => { try { st.decoder.close(); } catch (_) { /* closed */ } });
+    this.changed();
+  },
+  play(st, data) {
+    if (!this.ctx) { data.close(); return; }
+    const n = data.numberOfFrames;
+    const buf = this.ctx.createBuffer(1, n, data.sampleRate);
+    data.copyTo(buf.getChannelData(0), { planeIndex: 0, format: 'f32-planar' });
+    data.close();
+    const now = this.ctx.currentTime;
+    // Late (start, or a network hiccup): restart a quarter second ahead.
+    if (st.next < now + 0.02) st.next = now + 0.25;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.master);
+    src.start(st.next);
+    st.next += buf.duration;
+    this.tail = Math.max(this.tail, st.next);
+  },
+  /** Seconds of live audio still queued to play. */
+  queued() { return this.ctx ? Math.max(0, this.tail - this.ctx.currentTime) : 0; },
+  /** Whether live audio is actually reaching the speakers. */
+  audible() { return !!this.ctx && this.ctx.state === 'running' && !this.muted; },
+  playing() { return [...this.streams.values()].map((s) => s.freq); },
+  isPlaying(hz) { return this.playing().some((f) => Math.abs(f - hz) <= MATCH_HZ); },
+  changed() { for (const fn of this.listeners) fn(); },
+};
+listen.restore();
+// After a reload the audio clock waits for a click (autoplay rules).
+for (const ev of ['pointerdown', 'keydown']) {
+  document.addEventListener(ev, () => { if (listen.ctx && listen.wants()) listen.unlock(); }, { capture: true });
+}
+
+const hpTitle = {
+  default: 'Default: plays in Best and All. Click to pin',
+  pin: 'Pinned: always plays. Click to mute',
+  mute: 'Muted: never plays. Click for default',
+};
+function speakerButton() {
+  return h('button', {
+    type: 'button', class: `icon-btn speaker${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
+    title: listen.muted ? 'All audio muted. Click to unmute' : 'Mute all audio',
+    'aria-label': 'Mute all', onclick: () => listen.toggleMute(),
+  }, listen.muted ? '\u{1F507}' : '\u{1F50A}');
+}
+
+function listenControls() {
+  const wrap = h('div', { class: 'controls listen' });
+  function render() {
+    if (budgetSpent() && pub().audio) { wrap.replaceChildren(h('span', { class: 'muted', title: 'The data allowance for visitors is used up this month' }, 'Listening paused')); return; }
+    if (!canAudio()) { wrap.replaceChildren(h('span', { class: 'muted', title: 'Live audio is private on this scanner' }, 'Listening: log in')); return; }
+    if (!listen.supported) { wrap.replaceChildren(h('span', { class: 'muted' }, 'This browser can’t play live audio')); return; }
+    const titles = {
+      selected: 'Only channels you pinned with their headphone button',
+      best: 'One transmission at a time: the strongest that isn’t muted',
+      all: 'Everything on the air that isn’t muted, mixed',
+    };
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Listen' },
+      [['selected', 'Selected'], ['best', 'Best'], ['all', 'All']].map(([m, t]) =>
+        h('button', { type: 'button', 'aria-pressed': String(listen.mode === m), title: titles[m],
+          onclick: () => listen.setMode(m) }, t)));
+    const vol = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(listen.volume), 'aria-label': 'Volume', class: 'vol' });
+    vol.oninput = () => listen.setVolume(Number(vol.value));
+    const speaker = speakerButton();
+    fill(wrap, seg,
+      listen.suspended() ? h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio') : null,
+      h('span', { class: 'spacer' }), speaker, vol);
+  }
+  render();
+  listen.listeners.add(render);
+  wrap.dispose = () => listen.listeners.delete(render);
+  return wrap;
+}
+

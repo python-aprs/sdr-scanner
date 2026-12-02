@@ -1,0 +1,181 @@
+// Small helpers (h, api, formatting) and the shared state.
+// One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
+
+// ---------- small helpers ----------
+const $ = (sel, el = document) => el.querySelector(sel);
+
+/** Build an element: h('td', {class: 'x', onclick: fn}, 'text', child). */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    // CSSOM, not the style attribute: the CSP blocks inline style attributes.
+    else if (k === 'style') el.style.cssText = v;
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+// replaceChildren() turns null into the text "null"; skip empty children
+// the way h() does.
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+
+const MHZ = (hz, digits = 4) => (hz / 1e6).toFixed(digits);
+const fmtSecs = (s) => {
+  if (s === null || s === undefined) return '';
+  if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)} s`;
+  const m = Math.floor(s / 60);
+  return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+};
+const fmtUptime = (s) => {
+  const d = Math.floor(s / 86400), hh = Math.floor((s % 86400) / 3600), mm = Math.floor((s % 3600) / 60);
+  if (d) return `${d}d ${hh}h`;
+  if (hh) return `${hh}h ${mm}m`;
+  return `${mm}m ${Math.floor(s % 60)}s`;
+};
+const fmtCount = (n) => new Intl.NumberFormat().format(n);
+const fmtBytes = (n) => {
+  if (n === null || n === undefined) return '–';
+  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+};
+const fmtDb = (v) => `${Math.round(v) || 0} dB`;
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const hmFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+const dateTimeFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const nsDate = (ns) => new Date(ns / 1e6);
+function dayLabel(d) {
+  const today = new Date();
+  const y = new Date(today); y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === y.toDateString()) return 'Yesterday';
+  return dayFmt.format(d);
+}
+
+class ApiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+// ---------- state ----------
+const state = {
+  session: null,       // /api/v1/auth/session
+  channels: [],        // /api/v1/channels
+  status: null,        // latest status from the live socket
+  view: null,
+};
+
+async function api(path, opts = {}) {
+  const headers = { Accept: 'application/json' };
+  const init = { method: opts.method || 'GET', headers, credentials: 'same-origin' };
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(opts.body);
+  }
+  if (init.method !== 'GET' && state.session && state.session.csrf_token) {
+    headers['X-CSRF-Token'] = state.session.csrf_token;
+  }
+  const r = await fetch(`/api/v1${path}`, init);
+  if (r.status === 204) return null;
+  let data = null;
+  try { data = await r.json(); } catch (_) { /* empty body */ }
+  if (!r.ok) throw new ApiError(r.status, (data && data.error) || `${r.status} ${r.statusText}`);
+  return data;
+}
+
+const isAdmin = () => state.session && state.session.role === 'admin';
+const pub = () => (state.session && state.session.public) || { live: true, recordings: false, audio: false };
+const canRecordings = () => isAdmin() || pub().recordings;
+// Where visitors stand against the scanner's monthly data budget.
+const budgetSpent = () => !isAdmin() && state.budget === 'spent';
+const canAudio = () => isAdmin() || (pub().audio && !budgetSpent());
+const budgetBanner = h('div', { class: 'budget-banner', role: 'status', hidden: true });
+function setBudget(level) {
+  const was = state.budget;
+  state.budget = isAdmin() ? 'ok' : (level || 'ok');
+  const resets = state.session && state.session.budget_resets_ns;
+  const back = resets ? ` on ${dateTimeFmt.format(nsDate(resets))}` : ' next month';
+  budgetBanner.hidden = state.budget === 'ok';
+  budgetBanner.textContent = state.budget === 'spent'
+    ? `This scanner has used its data allowance for visitors this month. Live audio, recordings and the spectrum are back${back}.`
+    : 'This scanner is close to its monthly data allowance for visitors, so the spectrum updates once a second.';
+  if (was !== undefined && was !== state.budget && state.view) route();
+}
+
+async function loadSession() {
+  try { state.session = await api('/auth/session'); } catch (_) { state.session = null; }
+  setBudget(state.session && state.session.budget);
+  renderWho();
+}
+
+async function loadChannels() {
+  try { state.channels = await api('/channels'); } catch (_) { state.channels = []; }
+}
+
+/** Lock out / prioritise a frequency (admin), then refresh the channel list. */
+async function editChannel(freqHz, body) {
+  await api(`/channels/${Math.round(freqHz)}`, { method: 'PATCH', body });
+  await loadChannels();
+}
+async function resetChannel(freqHz) {
+  await api(`/channels/${Math.round(freqHz)}/override`, { method: 'DELETE' });
+  await loadChannels();
+}
+
+/** A button that asks once more before doing something. */
+function confirmButton(label, really, action, cls = '') {
+  const b = h('button', { type: 'button', class: cls });
+  b.textContent = label;
+  b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (b.dataset.confirm !== '1') {
+      b.dataset.confirm = '1'; b.textContent = really;
+      setTimeout(() => { if (b.isConnected) { b.dataset.confirm = ''; b.textContent = label; } }, 4000);
+      return;
+    }
+    b.disabled = true;
+    try { await action(); } catch (ex) { b.disabled = false; b.textContent = ex.message; }
+  });
+  return b;
+}
+
+/** The named channel a frequency belongs to, if any (within half a bandwidth). */
+function channelAt(hz) {
+  let best = null, bestD = Infinity;
+  for (const c of state.channels) {
+    const d = Math.abs(c.freq_hz - hz);
+    if (d <= Math.max(c.bandwidth_hz / 2, 3000) && d < bestD) { best = c; bestD = d; }
+  }
+  return best;
+}
+const kindLabel = {
+  channel: 'Channel', repeater_output: 'Repeater output', repeater_input: 'Repeater input', grid: 'Grid', lockout: 'Lockout',
+};
+function channelName(hz) {
+  const c = channelAt(hz);
+  if (!c) return '';
+  if (c.name) return c.kind === 'repeater_input' ? `${c.name} (input)` : c.name;
+  return '';
+}
+
+function renderWho() {
+  const who = $('#who');
+  if (isAdmin()) {
+    who.textContent = state.session.username;
+    who.title = 'Signed in';
+  } else {
+    who.textContent = 'Log in';
+    who.title = '';
+  }
+}
+

@@ -1,0 +1,15 @@
+// Start-up.
+// One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
+
+// ---------- start ----------
+window.addEventListener('hashchange', route);
+view().before(budgetBanner);
+(async () => {
+  await loadSession();
+  await loadChannels();
+  live.connect();
+  // Pick up this tab's listening from before a reload.
+  if (listen.wants() && canAudio() && listen.supported) listen.apply();
+  route();
+})();
+
