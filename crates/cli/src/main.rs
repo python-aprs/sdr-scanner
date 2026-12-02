@@ -12,6 +12,8 @@
 //!   WAV per transmission plus the SQLite index
 //! - `scanner dtmf <wav or recordings folder>...`: decode DTMF digits, and
 //!   tag a folder's index rows with them
+//! - `scanner cw <wav or recordings folder>...`: decode CW (Morse) such as
+//!   repeater IDs, and tag a folder's index rows with the text
 //! - `scanner ft8 <wav>...`: decode FT8 from 15 s slots of USB audio
 //! - `scanner ambe <file.amb>...`: turn a digital call's raw voice frames into
 //!   WAV (needs the `mbelib` build)
@@ -73,6 +75,11 @@ enum Cmd {
     /// `index.sqlite`) has every complete recording scanned and its index
     /// rows tagged, for recordings made before DTMF tagging.
     Dtmf(DtmfArgs),
+    /// Decode CW (Morse), such as repeater IDs and beacons, in WAV files.
+    /// A recordings folder (one with an `index.sqlite`) has every complete
+    /// recording scanned and its index rows tagged, for recordings made
+    /// before CW tagging.
+    Cw(CwArgs),
     /// Decode FT8 from WAV files of USB audio, each one 15 s slot starting
     /// at the slot boundary (as WSJT-X saves them). Prints lines like
     /// WSJT-X's: SNR, DT, audio frequency, message.
@@ -119,6 +126,16 @@ struct DtmfArgs {
     #[arg(long, short)]
     verbose: bool,
     /// For a folder: rescan rows that already have digits too.
+    #[arg(long)]
+    all: bool,
+}
+
+#[derive(clap::Args)]
+struct CwArgs {
+    /// WAV files, or recordings folders.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    /// For a folder: rescan rows that already have CW too.
     #[arg(long)]
     all: bool,
 }
@@ -353,6 +370,9 @@ struct Tuning {
     /// Don't listen for DTMF digits in recordings.
     #[arg(long)]
     no_dtmf: bool,
+    /// Don't listen for CW (Morse) IDs in recordings.
+    #[arg(long)]
+    no_cw: bool,
     /// Disk budget for the recordings in GB: past 95 % of it the oldest are
     /// deleted until under 85 % (their index rows stay, marked expired).
     /// 0 means no budget.
@@ -480,6 +500,7 @@ fn main() -> Result<()> {
         } => peaks(recording, fft, threshold, merge, json),
         Cmd::Run(args) => run(args),
         Cmd::Dtmf(args) => dtmf(args),
+        Cmd::Cw(args) => cw(args),
         Cmd::Ft8 { files } => ft8(&files),
         Cmd::Ambe { files, force } => ambe(&files, force),
         Cmd::Devices => devices(),
@@ -537,6 +558,7 @@ fn main() -> Result<()> {
                 out: &a.tuning.out,
                 opus: !a.tuning.no_opus,
                 dtmf: !a.tuning.no_dtmf,
+                cw: !a.tuning.no_cw,
                 retention: a.tuning.retention(),
                 anon_egress_bytes: (a.anon_egress_gb.max(0.0) * 1e9) as u64,
                 status_every: std::time::Duration::from_secs_f64(a.status_every.max(0.5)),
@@ -818,6 +840,68 @@ fn dtmf(a: DtmfArgs) -> Result<()> {
         }
         eprintln!(
             "{}: scanned {scanned} recordings, {tagged} with DTMF",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn cw(a: CwArgs) -> Result<()> {
+    use scanner_core::cw::{Cw, CwDecoder};
+    use scanner_store::index::CwTag;
+    let decode = |path: &Path| -> Result<Option<Cw>> {
+        let (rate, samples) = scanner_store::wav::read(path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if (rate as f64) < 2.0 * CwDecoder::HIGH_HZ {
+            bail!("{}: {rate} Hz is too low for CW", path.display());
+        }
+        let mut d = CwDecoder::new(rate as f64);
+        d.push(&samples);
+        Ok(d.decode())
+    };
+    let show = |name: &str, c: &Option<Cw>| match c {
+        Some(c) => println!("{name}\t{}\t{:.0} WPM\t{:.0} Hz", c.text, c.wpm, c.tone_hz),
+        None => println!("{name}\t"),
+    };
+    for path in &a.paths {
+        if !path.is_dir() {
+            let c = decode(path)?;
+            if c.is_some() || a.paths.len() == 1 {
+                show(&path.display().to_string(), &c);
+            }
+            continue;
+        }
+        let index = scanner_store::Index::open(&path.join("index.sqlite"))
+            .with_context(|| format!("{} is not a recordings folder", path.display()))?;
+        let (mut scanned, mut tagged, mut after) = (0u64, 0u64, 0i64);
+        loop {
+            let rows = index.complete_after(after, 500)?;
+            let Some(last) = rows.last() else { break };
+            after = last.id;
+            for r in rows {
+                if r.cw.is_some() && !a.all {
+                    continue;
+                }
+                let c = match decode(&path.join(&r.wav_path)) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("skipping row {}: {e:#}", r.id);
+                        continue;
+                    }
+                };
+                scanned += 1;
+                let tag = c.as_ref().map(CwTag::from_cw);
+                if tag.is_some() {
+                    tagged += 1;
+                    show(&r.wav_path, &c);
+                }
+                if tag != r.cw {
+                    index.set_cw(r.id, tag.as_ref())?;
+                }
+            }
+        }
+        eprintln!(
+            "{}: scanned {scanned} recordings, {tagged} with CW",
             path.display()
         );
     }
@@ -1131,6 +1215,7 @@ fn run(a: RunArgs) -> Result<()> {
     let recorder = Recorder::new(&a.tuning.out)?
         .with_opus(!a.tuning.no_opus)
         .with_dtmf(!a.tuning.no_dtmf)
+        .with_cw(!a.tuning.no_cw)
         .with_retention(a.tuning.retention())?;
     let (tx, writer) = recorder.spawn(64);
     let outputs = outputs::Outputs::new(tx, None, false);
@@ -1191,6 +1276,7 @@ fn run(a: RunArgs) -> Result<()> {
                     "peak_snr_db": r.peak_snr_db,
                     "mean_snr_db": r.mean_snr_db,
                     "dtmf": r.dtmf,
+                    "cw": r.cw.as_ref().map(|c| &c.text),
                     "wav": a.tuning.out.join(&r.wav_path),
                 })
             })
@@ -1234,6 +1320,9 @@ fn run(a: RunArgs) -> Result<()> {
             );
             if let Some(d) = &r.dtmf {
                 println!("{:>14} DTMF {d}", "");
+            }
+            if let Some(c) = &r.cw {
+                println!("{:>14} CW {}", "", c.text);
             }
         }
         println!(

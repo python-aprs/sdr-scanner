@@ -60,12 +60,14 @@ SSB_PASSBAND = (300.0, 2700.0)
 
 @dataclass
 class Audio:
-    kind: str = "tone"  # tone | speechlike | wav | silence | dtmf
-    freq: float = 1000.0  # tone
+    kind: str = "tone"  # tone | speechlike | wav | silence | dtmf | cw
+    freq: float = 1000.0  # tone, cw (its pitch)
     path: str | None = None  # wav
     digits: str = ""  # dtmf: 0-9 * # A-D, a space for a 1 s pause
     on: float = 0.1  # dtmf: seconds per digit
     off: float = 0.1  # dtmf: seconds between digits
+    text: str = ""  # cw: what is keyed in Morse
+    wpm: float = 20.0  # cw: PARIS words per minute
     level: float = 1.0  # peak level relative to full deviation
 
 
@@ -163,7 +165,9 @@ class Scenario:
                 raise ValueError(f"{name}: start must be >= 0 and duration > 0")
             if s.audio.kind == "dtmf" and not s.audio.digits.strip():
                 raise ValueError(f"{name}: audio kind dtmf needs digits")
-            if s.audio.kind not in ("tone", "speechlike", "wav", "silence", "dtmf"):
+            if s.audio.kind == "cw" and not s.audio.text.strip():
+                raise ValueError(f"{name}: audio kind cw needs text")
+            if s.audio.kind not in ("tone", "speechlike", "wav", "silence", "dtmf", "cw"):
                 raise ValueError(f"{name}: unknown audio kind {s.audio.kind!r}")
             if s.audio.kind == "wav" and not s.audio.path:
                 raise ValueError(f"{name}: audio kind wav needs a path")
