@@ -459,6 +459,9 @@ pub struct Query {
     pub src_id: Option<i64>,
     /// System Fusion or D-STAR calls from this callsign (any case).
     pub callsign: Option<String>,
+    /// DMR calls from any of these radio ids (with `callsign`, the ids
+    /// registered to it; see [`crate::dmr_ids`]).
+    pub callsign_ids: Vec<u32>,
     /// Paging: only rows with a smaller id.
     pub before_id: Option<i64>,
     pub limit: usize,
@@ -477,10 +480,21 @@ const SEARCH_WHERE: &str = "t.status = 'complete'
     AND (?10 IS NULL OR t.starred = ?10)
     AND (?11 IS NULL OR c.dst_id = ?11)
     AND (?12 IS NULL OR c.src_id = ?12)
-    AND (?13 IS NULL OR y.src = ?13 COLLATE NOCASE OR ds.my = ?13 COLLATE NOCASE)
+    AND (?13 IS NULL OR y.src = ?13 COLLATE NOCASE OR ds.my = ?13 COLLATE NOCASE
+         OR c.src_id IN (SELECT value FROM json_each(?15)))
     AND (?14 IS NULL OR instr(upper(w.text), upper(?14)) > 0)";
 
-fn search_params<'a>(q: &'a Query, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 14] {
+/// [`Query::callsign_ids`] as the JSON array `?15` reads.
+fn ids_json(q: &Query) -> String {
+    let ids: Vec<String> = q.callsign_ids.iter().map(u32::to_string).collect();
+    format!("[{}]", ids.join(","))
+}
+
+fn search_params<'a>(
+    q: &'a Query,
+    limit: &'a i64,
+    ids: &'a dyn rusqlite::ToSql,
+) -> [&'a dyn rusqlite::ToSql; 15] {
     [
         &q.freq_min,
         &q.freq_max,
@@ -496,6 +510,7 @@ fn search_params<'a>(q: &'a Query, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 
         &q.src_id,
         &q.callsign,
         &q.cw,
+        ids,
     ]
 }
 
@@ -1020,7 +1035,8 @@ impl Index {
              ORDER BY t.start_ns DESC, t.id DESC LIMIT ?7"
         ))?;
         let limit = q.limit.clamp(1, 1000) as i64;
-        st.query_map(search_params(q, &limit), row)?
+        let ids = ids_json(q);
+        st.query_map(search_params(q, &limit, &ids), row)?
             .collect::<rusqlite::Result<_>>()
             .map_err(Into::into)
     }
@@ -1036,7 +1052,8 @@ impl Index {
             tagged!()
         ))?;
         let limit = q.limit.clamp(1, Self::TIMELINE_MAX) as i64;
-        st.query_map(search_params(q, &limit), |r| {
+        let ids = ids_json(q);
+        st.query_map(search_params(q, &limit, &ids), |r| {
             let start_ns: i64 = r.get(2)?;
             let end_ns: Option<i64> = r.get(3)?;
             let audio: Option<f64> = r.get(4)?;
@@ -1626,6 +1643,53 @@ mod tests {
             })
             .unwrap();
         assert_eq!(found.iter().map(|r| r.id).collect::<Vec<_>>(), vec![b]);
+    }
+
+    #[test]
+    fn callsign_search_finds_dmr_calls_by_registered_id() {
+        let ix = Index::in_memory().unwrap();
+        let add = |wav: &str, src: u32| {
+            let id = ix
+                .insert(&NewRow {
+                    freq_hz: 440.7125e6,
+                    channel: None,
+                    origin: "listed",
+                    mode: "dmr",
+                    start_ns: 0,
+                    audio_rate: 8000,
+                    wav_path: wav,
+                })
+                .unwrap();
+            ix.complete(id, 1, 1.0, 1.0, 30.0, 20.0, wav, 100).unwrap();
+            let call = DmrCall {
+                src_id: Some(src),
+                dst_id: Some(3187),
+                call_type: Some("group"),
+                ..Default::default()
+            };
+            ix.set_digital(id, &Digital::Dmr(call), 10).unwrap();
+            id
+        };
+        let (a, _b, c) = (
+            add("a.wav", 3171501),
+            add("b.wav", 3100001),
+            add("c.wav", 3171502),
+        );
+        let q = Query {
+            callsign: Some("KF7HVM".into()),
+            callsign_ids: vec![3171501, 3171502],
+            limit: 10,
+            ..Default::default()
+        };
+        let found: Vec<i64> = ix.search(&q).unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(found, vec![c, a]);
+        assert_eq!(ix.timeline(&q).unwrap().len(), 2);
+        // Without registered ids the callsign matches no DMR call.
+        let q = Query {
+            callsign_ids: vec![],
+            ..q
+        };
+        assert!(ix.search(&q).unwrap().is_empty());
     }
 
     #[test]

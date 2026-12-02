@@ -1645,11 +1645,30 @@
     if (r.mode !== 'dmr') return '';
     const parts = [];
     if (r.timeslot) parts.push(`TS${r.timeslot}`);
-    if (r.dst_id !== null && r.dst_id !== undefined) parts.push(r.call_type === 'private' ? `to ${r.dst_id}` : `TG ${r.dst_id}`);
-    if (r.src_id !== null && r.src_id !== undefined) parts.push(`from ${r.src_id}`);
-    if (r.alias) parts.push(r.alias);
+    if (r.dst_id !== null && r.dst_id !== undefined) {
+      if (r.call_type === 'private') parts.push(`to ${r.dst_user ? r.dst_user.callsign : r.dst_id}`);
+      else parts.push(r.talkgroup ? `TG ${r.dst_id} ${r.talkgroup.name}` : `TG ${r.dst_id}`);
+    }
+    if (r.src_id !== null && r.src_id !== undefined) parts.push(`from ${r.src_user ? r.src_user.callsign : r.src_id}`);
+    // The talker alias is usually the callsign again.
+    if (r.alias && !(r.src_user && r.alias.trim().toUpperCase() === r.src_user.callsign)) parts.push(r.alias);
     if (r.encrypted) parts.push('encrypted');
     return parts.length ? parts.join(' · ') : 'DMR call';
+  }
+
+  /** Hover text for a digital call: the mode, and for DMR who the ids are
+   * registered to (radioid.net) and where a talkgroup's name came from. */
+  function callTitle(r) {
+    if (r.mode === 'ysf') return 'System Fusion';
+    if (r.mode === 'dstar') return 'D-STAR';
+    const lines = [r.color_code !== null && r.color_code !== undefined ? `DMR, colour code ${r.color_code}` : 'DMR'];
+    const who = (u) => [`${u.callsign} (${u.id})`, u.name, [u.city, u.state, u.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
+    if (r.talkgroup) lines.push(`TG ${r.dst_id}: ${r.talkgroup.name} (${r.talkgroup.source === 'pnw' ? 'PNWDigital' : 'BrandMeister'})`);
+    if (r.dst_user) lines.push(`To ${who(r.dst_user)}`);
+    if (r.src_user) lines.push(`From ${who(r.src_user)}`);
+    else if (r.src_id !== null && r.src_id !== undefined) lines.push(`From radio ${r.src_id}`);
+    if (r.alias) lines.push(`Talker alias: ${r.alias}`);
+    return lines.join('\n');
   }
 
   /** A local time as a datetime-local value, to the second. */
@@ -2240,7 +2259,7 @@
       h('label', { title: 'Text keyed in Morse, such as a repeater ID' }, 'CW', cw),
       h('label', { title: 'DMR talkgroup, or the radio a private call went to' }, 'Talkgroup', tg),
       h('label', { title: 'DMR radio id that made the call' }, 'Radio ID', radio),
-      h('label', { title: 'System Fusion or D-STAR callsign that made the call' }, 'Callsign', callsign),
+      h('label', { title: 'Callsign that made the call: System Fusion, D-STAR, or DMR by the radio ids registered to it' }, 'Callsign', callsign),
       h('label', { class: 'check', title: 'Starred recordings are kept when old ones are deleted for space' }, starredOnly, 'Starred only'),
       h('button', { type: 'submit', class: 'primary' }, 'Search'),
       h('button', { type: 'button', onclick: () => clearQuery('recordings') }, 'Clear'),
@@ -2315,7 +2334,7 @@
         h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
           r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
           r.cw ? h('div', { class: 'muted call cw', title: cwTitle(r.cw) }, `CW ${r.cw.text}`) : null,
-          callLabel(r) ? h('div', { class: 'muted call', title: r.mode === 'ysf' ? 'System Fusion' : r.mode === 'dstar' ? 'D-STAR' : r.color_code !== null && r.color_code !== undefined ? `DMR, colour code ${r.color_code}` : 'DMR' }, callLabel(r)) : null),
+          callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null),
         h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
         h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
         h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
