@@ -25,6 +25,7 @@ use scanner_core::config::{ConfigFile, SlotOrigin};
 use scanner_core::psd::{Welch, find_peaks, noise_floor_db};
 use scanner_core::units::Hz;
 use scanner_sources::{FileSource, Source};
+use scanner_store::tags::{self, AudioTag, Tagger};
 use std::path::{Path, PathBuf};
 
 mod admin;
@@ -503,8 +504,8 @@ fn main() -> Result<()> {
             json,
         } => peaks(recording, fft, threshold, merge, json),
         Cmd::Run(args) => run(args),
-        Cmd::Dtmf(args) => dtmf(args),
-        Cmd::Cw(args) => cw(args),
+        Cmd::Dtmf(a) => tag_audio(AudioTag::Dtmf, &a.paths, a.all, a.verbose),
+        Cmd::Cw(a) => tag_audio(AudioTag::Cw, &a.paths, a.all, false),
         Cmd::Ft8 { files } => ft8(&files),
         Cmd::Ambe { files, force } => ambe(&files, force),
         Cmd::Devices => devices(),
@@ -781,133 +782,31 @@ fn open(path: &Path) -> Result<FileSource> {
     FileSource::open(path).with_context(|| format!("opening {}", path.display()))
 }
 
-fn dtmf(a: DtmfArgs) -> Result<()> {
-    use scanner_core::dtmf::DtmfDecoder;
-    let decode = |path: &Path| -> Result<DtmfDecoder> {
-        let (rate, samples) = scanner_store::wav::read(path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if rate < 4000 {
-            bail!("{}: {rate} Hz is too low for DTMF", path.display());
-        }
-        let mut d = DtmfDecoder::new(rate as f64);
-        d.push(&samples);
-        Ok(d)
-    };
-    let show = |name: &str, d: &DtmfDecoder| {
-        println!("{name}\t{}", d.text());
-        if a.verbose {
-            for g in d.digits() {
-                println!(
-                    "  {}  {:8.3} s  {:4.0} ms",
-                    g.key,
-                    g.start as f64 / d.rate(),
-                    (g.end - g.start) as f64 / d.rate() * 1e3
-                );
-            }
+/// `scanner dtmf` / `scanner cw`: decode WAV files, or tag the rows of
+/// recordings folders made before the tag existed.
+fn tag_audio(tag: AudioTag, paths: &[PathBuf], all: bool, verbose: bool) -> Result<()> {
+    let show = |name: &str, t: &dyn Tagger| {
+        println!("{name}\t{}", t.text().unwrap_or_default());
+        if verbose {
+            t.details().iter().for_each(|l| println!("{l}"));
         }
     };
-    for path in &a.paths {
+    for path in paths {
         if !path.is_dir() {
-            let d = decode(path)?;
-            if !d.digits().is_empty() || a.paths.len() == 1 {
-                show(&path.display().to_string(), &d);
+            let t = tags::read_wav(tag, path).map_err(anyhow::Error::msg)?;
+            if t.text().is_some() || paths.len() == 1 {
+                show(&path.display().to_string(), t.as_ref());
             }
             continue;
         }
-        let index = scanner_store::Index::open(&path.join("index.sqlite"))
+        let done = tags::backfill(path, tag, all, show)
             .with_context(|| format!("{} is not a recordings folder", path.display()))?;
-        let (mut scanned, mut tagged, mut after) = (0u64, 0u64, 0i64);
-        loop {
-            let rows = index.complete_after(after, 500)?;
-            let Some(last) = rows.last() else { break };
-            after = last.id;
-            for r in rows {
-                if r.dtmf.is_some() && !a.all {
-                    continue;
-                }
-                let d = match decode(&path.join(&r.wav_path)) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        eprintln!("skipping row {}: {e:#}", r.id);
-                        continue;
-                    }
-                };
-                scanned += 1;
-                let text = (!d.digits().is_empty()).then(|| d.text());
-                if text.is_some() {
-                    tagged += 1;
-                    show(&r.wav_path, &d);
-                }
-                if text != r.dtmf {
-                    index.set_dtmf(r.id, text.as_deref())?;
-                }
-            }
-        }
         eprintln!(
-            "{}: scanned {scanned} recordings, {tagged} with DTMF",
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-fn cw(a: CwArgs) -> Result<()> {
-    use scanner_core::cw::{Cw, CwDecoder};
-    use scanner_store::index::CwTag;
-    let decode = |path: &Path| -> Result<Option<Cw>> {
-        let (rate, samples) = scanner_store::wav::read(path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if (rate as f64) < 2.0 * CwDecoder::HIGH_HZ {
-            bail!("{}: {rate} Hz is too low for CW", path.display());
-        }
-        let mut d = CwDecoder::new(rate as f64);
-        d.push(&samples);
-        Ok(d.decode())
-    };
-    let show = |name: &str, c: &Option<Cw>| match c {
-        Some(c) => println!("{name}\t{}\t{:.0} WPM\t{:.0} Hz", c.text, c.wpm, c.tone_hz),
-        None => println!("{name}\t"),
-    };
-    for path in &a.paths {
-        if !path.is_dir() {
-            let c = decode(path)?;
-            if c.is_some() || a.paths.len() == 1 {
-                show(&path.display().to_string(), &c);
-            }
-            continue;
-        }
-        let index = scanner_store::Index::open(&path.join("index.sqlite"))
-            .with_context(|| format!("{} is not a recordings folder", path.display()))?;
-        let (mut scanned, mut tagged, mut after) = (0u64, 0u64, 0i64);
-        loop {
-            let rows = index.complete_after(after, 500)?;
-            let Some(last) = rows.last() else { break };
-            after = last.id;
-            for r in rows {
-                if r.cw.is_some() && !a.all {
-                    continue;
-                }
-                let c = match decode(&path.join(&r.wav_path)) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("skipping row {}: {e:#}", r.id);
-                        continue;
-                    }
-                };
-                scanned += 1;
-                let tag = c.as_ref().map(CwTag::from_cw);
-                if tag.is_some() {
-                    tagged += 1;
-                    show(&r.wav_path, &c);
-                }
-                if tag != r.cw {
-                    index.set_cw(r.id, tag.as_ref())?;
-                }
-            }
-        }
-        eprintln!(
-            "{}: scanned {scanned} recordings, {tagged} with CW",
-            path.display()
+            "{}: scanned {} recordings, {} with {}",
+            path.display(),
+            done.scanned,
+            done.tagged,
+            tag.name()
         );
     }
     Ok(())

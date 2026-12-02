@@ -398,11 +398,6 @@ impl Receiver {
             self.base += n as u64;
         }
     }
-
-    /// Symbol rate in 48 kHz samples, for converting burst positions.
-    pub fn samples_per_frame() -> u64 {
-        (FRAME_SYMBOLS * SPS) as u64
-    }
 }
 
 /// Seconds of one TDMA frame.

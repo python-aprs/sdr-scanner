@@ -4,11 +4,10 @@
 use crate::index::{Index, IndexError, NewRow};
 use crate::ogg::OggOpusWriter;
 use crate::retention::{DiskUsage, Policy, Retention};
+use crate::tags::{AudioTag, Tagger};
 use crate::wav::WavWriter;
 use scanner_core::clock::{compact_utc, unix_ns};
-use scanner_core::cw::CwDecoder;
 use scanner_core::dmr::vocoder::Codec;
-use scanner_core::dtmf::DtmfDecoder;
 use scanner_core::scanner::{Output, TxStart};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,10 +55,8 @@ struct Open {
     wav: WavWriter,
     /// The web copy; dropped (leaving a stray `.part`) if it fails.
     opus: Option<(String, OggOpusWriter)>,
-    /// Listens to the recorded audio for DTMF digits.
-    dtmf: Option<DtmfDecoder>,
-    /// Listens to the recorded audio for CW (Morse).
-    cw: Option<CwDecoder>,
+    /// Listen to the recorded audio for DTMF digits, CW and the like.
+    taggers: Vec<(AudioTag, Box<dyn Tagger>)>,
     /// A digital call's raw voice frames, once it has some.
     amb: Option<AmbWriter>,
 }
@@ -140,8 +137,8 @@ pub struct Recorder {
     open: HashMap<u64, Open>,
     stats: RecorderStats,
     opus: bool,
-    dtmf: bool,
-    cw: bool,
+    /// Tags read from each recording's audio.
+    tags: Vec<AudioTag>,
     retention: Option<Retention>,
     notify: Option<Box<dyn FnMut(Stored) + Send>>,
 }
@@ -197,8 +194,7 @@ impl Recorder {
             open: HashMap::new(),
             stats: RecorderStats::default(),
             opus: true,
-            dtmf: true,
-            cw: true,
+            tags: AudioTag::ALL.to_vec(),
             retention: None,
             notify: None,
         })
@@ -244,16 +240,22 @@ impl Recorder {
 
     /// Decode DTMF digits from each recording and store them in the index
     /// (on by default). Runs on the recorder thread, off the DSP path.
-    pub fn with_dtmf(mut self, on: bool) -> Self {
-        self.dtmf = on;
-        self
+    pub fn with_dtmf(self, on: bool) -> Self {
+        self.with_tag(AudioTag::Dtmf, on)
     }
 
     /// Decode CW (Morse) from each recording, such as a repeater's ID, and
     /// store the text in the index (on by default). Runs on the recorder
     /// thread, off the DSP path.
-    pub fn with_cw(mut self, on: bool) -> Self {
-        self.cw = on;
+    pub fn with_cw(self, on: bool) -> Self {
+        self.with_tag(AudioTag::Cw, on)
+    }
+
+    fn with_tag(mut self, tag: AudioTag, on: bool) -> Self {
+        self.tags.retain(|&t| t != tag);
+        if on {
+            self.tags.push(tag);
+        }
         self
     }
 
@@ -303,10 +305,11 @@ impl Recorder {
                     audio_rate: start.audio_rate,
                     wav_path: &rel,
                 })?;
-                let dtmf = (self.dtmf && start.audio_rate >= 4000)
-                    .then(|| DtmfDecoder::new(start.audio_rate as f64));
-                let cw = (self.cw && start.audio_rate as f64 >= 2.0 * CwDecoder::HIGH_HZ)
-                    .then(|| CwDecoder::new(start.audio_rate as f64));
+                let taggers = self
+                    .tags
+                    .iter()
+                    .filter_map(|&t| Some((t, t.tagger(start.audio_rate)?)))
+                    .collect();
                 self.open.insert(
                     start.id,
                     Open {
@@ -315,8 +318,7 @@ impl Recorder {
                         rel,
                         wav,
                         opus,
-                        dtmf,
-                        cw,
+                        taggers,
                         amb: None,
                     },
                 );
@@ -334,11 +336,8 @@ impl Recorder {
             Output::Audio { id, samples } => {
                 if let Some(o) = self.open.get_mut(&id) {
                     o.wav.write(&samples)?;
-                    if let Some(d) = &mut o.dtmf {
-                        d.push(&samples);
-                    }
-                    if let Some(d) = &mut o.cw {
-                        d.push(&samples);
+                    for (_, t) in &mut o.taggers {
+                        t.push(&samples);
                     }
                     let failed = match &mut o.opus {
                         Some((orel, w)) => w.write(&samples).err().map(|e| (orel.clone(), e)),
@@ -407,16 +406,16 @@ impl Recorder {
                             self.index.set_channel(o.row, name.as_deref())?;
                         }
                     }
-                    if let Some(d) = &o.dtmf
-                        && !d.digits().is_empty()
-                    {
-                        self.index.set_dtmf(o.row, Some(&d.text()))?;
-                        self.stats.dtmf += 1;
-                    }
-                    if let Some(c) = o.cw.as_ref().and_then(CwDecoder::decode) {
-                        self.index
-                            .set_cw(o.row, Some(&crate::index::CwTag::from_cw(&c)))?;
-                        self.stats.cw += 1;
+                    for (tag, mut t) in o.taggers {
+                        t.finish();
+                        if t.text().is_none() {
+                            continue;
+                        }
+                        t.store(&self.index, o.row)?;
+                        match tag {
+                            AudioTag::Dtmf => self.stats.dtmf += 1,
+                            AudioTag::Cw => self.stats.cw += 1,
+                        }
                     }
                     let mut amb_bytes = 0;
                     if let Some(w) = o.amb {

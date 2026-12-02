@@ -16,6 +16,7 @@
 mod afsk;
 mod audio;
 mod auto;
+mod calls;
 mod dmr;
 mod dstar;
 mod nbfm;

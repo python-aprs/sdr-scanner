@@ -662,25 +662,21 @@ impl Scanner {
         let holdback = self.holdback();
         let min_blocks = (self.cfg.min_len / block_secs).ceil() as u64;
         let preroll = self.detector.signal_offset_blocks();
+        let mut emit = Emit {
+            clock: &self.clock,
+            stats: &mut self.stats,
+            params: self.bank.params(),
+            next_id: &mut self.next_id,
+            live: &mut self.live,
+        };
         for c in &mut self.chains {
-            Self::emit_packets(&self.clock, &mut self.stats, self.bank.params(), c, out);
-            Self::emit_calls(
-                &self.clock,
-                &mut self.stats,
-                self.bank.params(),
-                &mut self.next_id,
-                &mut self.live,
-                snrs[c.slot],
-                c,
-                out,
-            );
+            emit.packets(c, out);
+            emit.calls(snrs[c.slot], c, out);
             if c.audio && !c.records_audio() {
                 // Turned out digital: its FM recording is only noise.
                 c.audio = false;
-                self.stats.discarded_digital += 1;
-                if let (Some(live), Some(_)) = (&mut self.live, c.live_sent.take()) {
-                    live.push(LiveAudio::End { id: c.id });
-                }
+                emit.stats.discarded_digital += 1;
+                emit.end_live(c);
                 if c.confirmed {
                     out.push(Output::Discard { id: c.id });
                 }
@@ -723,10 +719,8 @@ impl Scanner {
             .filter_map(|(i, c)| c.demod.is_spur().then_some(i))
             .collect();
         for i in found.into_iter().rev() {
-            let c = self.chains.swap_remove(i);
-            if let (Some(live), Some(_)) = (&mut self.live, c.live_sent) {
-                live.push(LiveAudio::End { id: c.id });
-            }
+            let mut c = self.chains.swap_remove(i);
+            end_live(&mut self.live, &mut c);
             if c.confirmed {
                 out.push(Output::Discard { id: c.id });
             }
@@ -738,138 +732,14 @@ impl Scanner {
         }
     }
 
-    fn emit_packets(
-        clock: &SampleClock,
-        stats: &mut ScannerStats,
-        p: &BankParams,
-        c: &mut Channel,
-        out: &mut Vec<Output>,
-    ) {
-        for d in c.demod.take_frames() {
-            let at = c.audio_t0 + (d.at_sample as f64 * p.sample_rate / c.rate) as i64;
-            stats.packets += 1;
-            out.push(Output::Packet(Packet {
-                slot: c.tuned.clone(),
-                time: clock.time_at(at.max(0) as u64),
-                frame: d.frame,
-            }));
-        }
-    }
-
-    /// Turn a channel's digital call events into recordings: each call is
-    /// its own transmission, opened as it starts (sync has already shown
-    /// it is real) and streamed as its voice arrives.
-    #[allow(clippy::too_many_arguments)]
-    fn emit_calls(
-        clock: &SampleClock,
-        stats: &mut ScannerStats,
-        p: &BankParams,
-        next_id: &mut u64,
-        live: &mut Option<Vec<LiveAudio>>,
-        snr_db: f32,
-        c: &mut Channel,
-        out: &mut Vec<Output>,
-    ) {
-        use crate::demod::Call;
-        use crate::dmr::vocoder::AUDIO_RATE;
-        for rec in c.calls.iter_mut().flatten() {
-            rec.peak_snr_db = rec.peak_snr_db.max(snr_db);
-            rec.snr_sum += snr_db as f64;
-            rec.blocks += 1;
-        }
-        let stream = |c: &Channel, at: u64| -> u64 {
-            (c.audio_t0 + (at as f64 * p.sample_rate / c.rate) as i64).max(0) as u64
-        };
-        for e in c.demod.take_calls() {
-            match e {
-                Call::Start {
-                    key,
-                    at_sample,
-                    info,
-                } => {
-                    let start = stream(c, at_sample);
-                    let id = *next_id;
-                    *next_id += 1;
-                    // Recorded under the call's mode, whatever the slot's
-                    // (an NBFM slot that found a digital call).
-                    let mut slot = c.tuned.clone();
-                    slot.mode = info.mode();
-                    out.push(Output::Open(TxStart {
-                        id,
-                        slot,
-                        start_sample: start,
-                        start_time: clock.time_at(start),
-                        audio_rate: AUDIO_RATE,
-                    }));
-                    if let Some(l) = live.as_mut() {
-                        l.push(LiveAudio::Start {
-                            id,
-                            freq: c.tuned.freq,
-                            priority: c.tuned.priority,
-                            audio_rate: AUDIO_RATE,
-                        });
-                    }
-                    c.calls[key as usize & 1] = Some(CallRec {
-                        id,
-                        start,
-                        peak_snr_db: snr_db,
-                        snr_sum: snr_db as f64,
-                        blocks: 1,
-                        live: live.is_some(),
-                        codec: info.codec(),
-                    });
-                }
-                Call::Voice { key, frames, audio } => {
-                    let Some(rec) = &c.calls[key as usize & 1] else {
-                        continue;
-                    };
-                    if rec.live
-                        && let Some(l) = live.as_mut()
-                    {
-                        l.push(LiveAudio::Audio {
-                            id: rec.id,
-                            samples: audio.clone(),
-                        });
-                    }
-                    out.push(Output::Audio {
-                        id: rec.id,
-                        samples: audio,
-                    });
-                    if !frames.is_empty() {
-                        out.push(Output::Ambe {
-                            id: rec.id,
-                            codec: rec.codec,
-                            frames,
-                        });
-                    }
-                }
-                Call::End {
-                    key,
-                    at_sample,
-                    info,
-                } => {
-                    let Some(rec) = c.calls[key as usize & 1].take() else {
-                        continue;
-                    };
-                    if rec.live
-                        && let Some(l) = live.as_mut()
-                    {
-                        l.push(LiveAudio::End { id: rec.id });
-                    }
-                    let end = stream(c, at_sample).max(rec.start);
-                    stats.calls += 1;
-                    stats.recorded += 1;
-                    out.push(Output::Close(TxEnd {
-                        id: rec.id,
-                        end_sample: end,
-                        signal_secs: (end - rec.start) as f64 / p.sample_rate,
-                        peak_snr_db: rec.peak_snr_db,
-                        mean_snr_db: (rec.snr_sum / rec.blocks as f64) as f32,
-                        tone: None,
-                        digital: Some(info),
-                    }));
-                }
-            }
+    /// What emitting a removed channel's outputs needs (see [`Emit`]).
+    fn emitter(&mut self) -> Emit<'_> {
+        Emit {
+            clock: &self.clock,
+            stats: &mut self.stats,
+            params: self.bank.params(),
+            next_id: &mut self.next_id,
+            live: &mut self.live,
         }
     }
 
@@ -987,26 +857,15 @@ impl Scanner {
                 };
                 let mut c = self.chains.swap_remove(pos);
                 let p = *self.bank.params();
-                Self::emit_packets(&self.clock, &mut self.stats, &p, &mut c, out);
+                let snr = self.detector.snr_db(c.slot);
+                self.emitter().packets(&mut c, out);
                 if !c.records_audio() {
                     // End digital calls still open.
                     c.flush();
-                    let snr = self.detector.snr_db(c.slot);
-                    Self::emit_calls(
-                        &self.clock,
-                        &mut self.stats,
-                        &p,
-                        &mut self.next_id,
-                        &mut self.live,
-                        snr,
-                        &mut c,
-                        out,
-                    );
+                    self.emitter().calls(snr, &mut c, out);
                     return;
                 }
-                if let (Some(live), Some(_)) = (&mut self.live, c.live_sent) {
-                    live.push(LiveAudio::End { id: c.id });
-                }
+                end_live(&mut self.live, &mut c);
                 let end_sample = (end_block + 1) * p.hop as u64;
                 let signal_start =
                     (start_block + self.detector.signal_offset_blocks()) * p.hop as u64;
@@ -1034,18 +893,9 @@ impl Scanner {
                 c.flush();
                 // A transmission that went from FM to digital within the
                 // hang time: end its calls too.
-                Self::emit_packets(&self.clock, &mut self.stats, &p, &mut c, out);
-                let snr = self.detector.snr_db(c.slot);
-                Self::emit_calls(
-                    &self.clock,
-                    &mut self.stats,
-                    &p,
-                    &mut self.next_id,
-                    &mut self.live,
-                    snr,
-                    &mut c,
-                    out,
-                );
+                let mut emit = self.emitter();
+                emit.packets(&mut c, out);
+                emit.calls(snr, &mut c, out);
                 let total = c.emitted + c.pending.len();
                 if keep_audio < total {
                     let cut = keep_audio.saturating_sub(c.emitted);
@@ -1064,6 +914,153 @@ impl Scanner {
                 }));
             }
         }
+    }
+}
+
+/// What emitting a channel's outputs needs from the scanner, borrowed apart
+/// from its chains.
+struct Emit<'a> {
+    clock: &'a SampleClock,
+    stats: &'a mut ScannerStats,
+    params: &'a BankParams,
+    next_id: &'a mut u64,
+    live: &'a mut Option<Vec<LiveAudio>>,
+}
+
+impl Emit<'_> {
+    /// A channel's decoded packets.
+    fn packets(&mut self, c: &mut Channel, out: &mut Vec<Output>) {
+        let (clock, stats, p) = (self.clock, &mut *self.stats, self.params);
+        for d in c.demod.take_frames() {
+            let at = c.audio_t0 + (d.at_sample as f64 * p.sample_rate / c.rate) as i64;
+            stats.packets += 1;
+            out.push(Output::Packet(Packet {
+                slot: c.tuned.clone(),
+                time: clock.time_at(at.max(0) as u64),
+                frame: d.frame,
+            }));
+        }
+    }
+
+    /// Turn a channel's digital call events into recordings: each call is
+    /// its own transmission, opened as it starts (sync has already shown
+    /// it is real) and streamed as its voice arrives.
+    fn calls(&mut self, snr_db: f32, c: &mut Channel, out: &mut Vec<Output>) {
+        let (clock, p) = (self.clock, self.params);
+        let (stats, next_id, live) = (&mut *self.stats, &mut *self.next_id, &mut *self.live);
+        use crate::demod::Call;
+        use crate::dmr::vocoder::AUDIO_RATE;
+        for rec in c.calls.iter_mut().flatten() {
+            rec.peak_snr_db = rec.peak_snr_db.max(snr_db);
+            rec.snr_sum += snr_db as f64;
+            rec.blocks += 1;
+        }
+        let stream = |c: &Channel, at: u64| -> u64 {
+            (c.audio_t0 + (at as f64 * p.sample_rate / c.rate) as i64).max(0) as u64
+        };
+        for e in c.demod.take_calls() {
+            match e {
+                Call::Start {
+                    key,
+                    at_sample,
+                    info,
+                } => {
+                    let start = stream(c, at_sample);
+                    let id = *next_id;
+                    *next_id += 1;
+                    // Recorded under the call's mode, whatever the slot's
+                    // (an NBFM slot that found a digital call).
+                    let mut slot = c.tuned.clone();
+                    slot.mode = info.mode();
+                    out.push(Output::Open(TxStart {
+                        id,
+                        slot,
+                        start_sample: start,
+                        start_time: clock.time_at(start),
+                        audio_rate: AUDIO_RATE,
+                    }));
+                    if let Some(l) = live.as_mut() {
+                        l.push(LiveAudio::Start {
+                            id,
+                            freq: c.tuned.freq,
+                            priority: c.tuned.priority,
+                            audio_rate: AUDIO_RATE,
+                        });
+                    }
+                    c.calls[key as usize & 1] = Some(CallRec {
+                        id,
+                        start,
+                        peak_snr_db: snr_db,
+                        snr_sum: snr_db as f64,
+                        blocks: 1,
+                        live: live.is_some(),
+                        codec: info.codec(),
+                    });
+                }
+                Call::Voice { key, frames, audio } => {
+                    let Some(rec) = &c.calls[key as usize & 1] else {
+                        continue;
+                    };
+                    if rec.live
+                        && let Some(l) = live.as_mut()
+                    {
+                        l.push(LiveAudio::Audio {
+                            id: rec.id,
+                            samples: audio.clone(),
+                        });
+                    }
+                    out.push(Output::Audio {
+                        id: rec.id,
+                        samples: audio,
+                    });
+                    if !frames.is_empty() {
+                        out.push(Output::Ambe {
+                            id: rec.id,
+                            codec: rec.codec,
+                            frames,
+                        });
+                    }
+                }
+                Call::End {
+                    key,
+                    at_sample,
+                    info,
+                } => {
+                    let Some(rec) = c.calls[key as usize & 1].take() else {
+                        continue;
+                    };
+                    if rec.live
+                        && let Some(l) = live.as_mut()
+                    {
+                        l.push(LiveAudio::End { id: rec.id });
+                    }
+                    let end = stream(c, at_sample).max(rec.start);
+                    stats.calls += 1;
+                    stats.recorded += 1;
+                    out.push(Output::Close(TxEnd {
+                        id: rec.id,
+                        end_sample: end,
+                        signal_secs: (end - rec.start) as f64 / p.sample_rate,
+                        peak_snr_db: rec.peak_snr_db,
+                        mean_snr_db: (rec.snr_sum / rec.blocks as f64) as f32,
+                        tone: None,
+                        digital: Some(info),
+                    }));
+                }
+            }
+        }
+    }
+
+    fn end_live(&mut self, c: &mut Channel) {
+        end_live(self.live, c);
+    }
+}
+
+/// Tell live listeners a channel's audio has ended, if they were told it
+/// started.
+fn end_live(live: &mut Option<Vec<LiveAudio>>, c: &mut Channel) {
+    if let (Some(live), Some(_)) = (live, c.live_sent.take()) {
+        live.push(LiveAudio::End { id: c.id });
     }
 }
 
