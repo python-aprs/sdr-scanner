@@ -9,6 +9,7 @@ pub mod ogg;
 pub mod recorder;
 pub mod retention;
 pub mod settings;
+pub mod tags;
 pub mod wav;
 
 pub use index::{Index, PacketQuery, Query, Row, Span, merge_spans};
