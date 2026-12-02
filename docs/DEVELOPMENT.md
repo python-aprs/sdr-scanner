@@ -92,16 +92,20 @@ CW (Morse) heard in a recording, such as a repeater's ID or a beacon, is
 stored as well (`cw` table: text, WPM, tone; `cw` in the API as
 `{text, wpm, tone_hz}`), from `cw::CwDecoder`, also on the recorder thread;
 `--no-cw` turns it off. Every 4 ms it takes a 16 ms Hann spectrum and keeps
-each 31 Hz bin's share of the power from 300 Hz to 2 kHz (one byte per bin,
-~14 kB per second of audio, decoded in 120 s blocks). At close it tries
-the three bins that most often hold a tone, thresholds each into a keying
-track at half the tone's usual share, fits the dot length (5 to 40 WPM) to
-the marks (1 or 3 units) and spaces (1, 3 or 7), and reads the Morse. Text
-is kept only with 3+ characters, under 20 % unknown patterns and marks
-within 20 % of a unit count on average, so voice, noise, a steady tone or a
-courtesy beep give nothing. Synthetic IDs decode down to about 0 dB SNR in
-the audio band, with ±30 % hand-sent timing, and at moderate level under
-voice. `scanner cw <wav>...` decodes files and `scanner cw <recordings
+the window's power and each 31 Hz bin's tone power from 300 Hz to 2 kHz (a
+byte each, ~14 kB per second of audio, decoded in 120 s blocks). At close it
+tries the three bins that most often hold a tone and keys each two ways: by
+its share of the power (a clean ID over a quiet carrier) and by its level
+within 6 dB of usual (an ID under someone talking). It fits the dot length
+(5 to 40 WPM) to the marks (1 or 3 units) and spaces (1, 3 or 7) and reads
+the Morse. Text is kept only with 3+ characters, under 20 % unknown
+patterns, marks within 20 % of a unit count on average, and 2.5+ dits and
+dahs per character (blips in voice read as E, T, I, A, N, M); words with
+ragged timing and slivers of tone cut by the recording's ends are left out.
+Synthetic IDs decode down to about 0 dB SNR in the audio band and with
+±30 % hand-sent timing. Five real repeater IDs from scanner3 (KJ7IY,
+K7BPR, AB7F under voice, W7BU, N7LF) all decode, and the ten voice samples
+in the project files give nothing. `scanner cw <wav>...` decodes files and `scanner cw <recordings
 folder>` tags older rows (`--all` rescans tagged ones).
 
 Spur detection (`--spur-secs`, 300 by default): each recording keeps its

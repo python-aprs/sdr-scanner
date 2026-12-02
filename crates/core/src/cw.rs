@@ -6,17 +6,22 @@
 //! otherwise quiet, so the decoder is built around them:
 //!
 //! 1. [`CwDecoder::push`] takes a 16 ms Hann-windowed spectrum every 4 ms
-//!    and keeps, for each 31 Hz bin from [`CwDecoder::LOW_HZ`] to
-//!    [`CwDecoder::HIGH_HZ`], the share of the window's power in that bin
-//!    (1.0 for a clean tone on the bin, near 0 for noise or silence). That
-//!    is 55 bytes per 4 ms at 8 kHz, about 14 kB per second of audio.
-//! 2. [`CwDecoder::decode`] picks the bins that most often hold a tone,
-//!    turns each into an on/off keying track, fits the dot length (one
-//!    unit; dashes and letter gaps are three, word gaps seven) to the
-//!    lengths of the marks and spaces, and reads the Morse.
+//!    and keeps the window's power and the tone power in each 31 Hz bin
+//!    from [`CwDecoder::LOW_HZ`] to [`CwDecoder::HIGH_HZ`], a byte each
+//!    (half-dB steps). That is 56 bytes per 4 ms at 8 kHz, about 14 kB per
+//!    second of audio.
+//! 2. [`CwDecoder::decode`] picks the bins that most often hold a tone and
+//!    turns each into on/off keying two ways: by the bin's share of the
+//!    power (a clean ID over a quiet carrier), and by its level (an ID
+//!    under someone talking, who takes most of the power but doesn't key
+//!    the tone). It fits the dot length (one unit; dashes and letter gaps
+//!    are three, word gaps seven) to the marks and spaces and reads the
+//!    Morse.
 //! 3. The text is kept only if it looks like Morse: enough characters,
-//!    few unknown patterns, and marks close to one or three units. Voice,
-//!    noise, squelch tails and single courtesy beeps don't pass.
+//!    few unknown patterns, and marks close to one or three units. Words
+//!    whose timing is off (blips in voice next to the ID) are left out,
+//!    as are marks cut by the recording's start or end. Voice, noise,
+//!    squelch tails and single courtesy beeps don't pass.
 //!
 //! Recordings longer than [`CwDecoder::BLOCK_SECS`] are decoded a block at
 //! a time, so memory stays bounded; a character straddling two blocks can
@@ -109,11 +114,11 @@ pub struct CwDecoder {
     hop: usize,
     nfft: usize,
     window: Vec<f32>,
-    /// Turns a bin's |X|² over the window's energy into a share of 1.0 for
-    /// a tone centred on the bin.
-    norm: f64,
-    /// Least windowed energy that isn't silence.
-    min_energy: f64,
+    /// Turns a bin's |X|² into the power (mean square) of a tone centred
+    /// on it.
+    tone_scale: f64,
+    /// Turns the windowed energy into the window's mean square.
+    power_scale: f64,
     lo_bin: usize,
     bins: usize,
     fft: Arc<dyn Fft<f32>>,
@@ -121,10 +126,18 @@ pub struct CwDecoder {
     scratch: Vec<Complex32>,
     /// Samples not yet analysed; the front is the next window's start.
     buf: Vec<f32>,
-    /// Per frame, `bins` shares scaled to 0..=255.
+    /// Per frame, the window's power then each bin's tone power, as
+    /// [`level`] codes (0 for silence).
     frames: Vec<u8>,
     /// Results of blocks already decoded and dropped.
     done: Vec<Cw>,
+}
+
+/// A power as a byte: half-dB steps from -100 dB (0 is that or less).
+fn level(power: f64) -> u8 {
+    ((10.0 * power.max(1e-12).log10() + 100.0) * 2.0)
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 /// Frame-level keying, for [`CwDecoder::decode`]'s steps.
@@ -145,8 +158,9 @@ impl CwDecoder {
     /// Least power (mean square) that isn't silence: -60 dBFS. The
     /// recorder's AGC aims for about -20 dBFS.
     pub const MIN_POWER: f64 = 1e-6;
-    /// A frame is a candidate mark when one bin holds this share.
-    pub const TONE_SHARE: f64 = 0.5;
+    /// A frame may hold the keyed tone when one bin has this share of its
+    /// power (a tone under voice can have as little).
+    pub const TONE_SHARE: f64 = 0.3;
     /// Bins (most often a tone first) tried as the keyed pitch.
     pub const CANDIDATES: usize = 3;
     /// Least tone time for a candidate pitch.
@@ -157,6 +171,16 @@ impl CwDecoder {
     /// Largest mean timing error, as a share of each mark's length, of
     /// text that is kept.
     pub const MAX_FIT_ERROR: f64 = 0.2;
+    /// Largest mean timing error of one word's marks; a worse word is
+    /// blips in voice or noise next to the CW, and is left out.
+    pub const MAX_WORD_ERROR: f64 = 0.25;
+    /// A mark at the very start or end of the recording shorter than this
+    /// is a cut-off sliver, not a dit.
+    pub const EDGE_SECS: f64 = 0.025;
+    /// Least mean dits and dahs per character. Blips in voice or noise
+    /// read as the shortest letters (E, T, I, A, N, M); callsigns average
+    /// three or more.
+    pub const MIN_ELEMENTS_PER_CHAR: f64 = 2.5;
     /// Least characters (letters, digits, signs) in text that is kept.
     pub const MIN_CHARS: usize = 3;
     /// Most unknown patterns, as a share of characters.
@@ -189,8 +213,9 @@ impl CwDecoder {
             hop,
             nfft,
             window,
-            norm: 2.0 * sum2 / (sum * sum),
-            min_energy: Self::MIN_POWER * sum2,
+            // A tone of amplitude A has |X| = A Σw / 2 and power A² / 2.
+            tone_scale: 2.0 / (sum * sum),
+            power_scale: 1.0 / sum2,
             lo_bin,
             bins: hi_bin - lo_bin + 1,
             fft,
@@ -230,15 +255,19 @@ impl CwDecoder {
         self.hop as f64 / self.rate
     }
 
+    fn stride(&self) -> usize {
+        self.bins + 1
+    }
+
     fn frame_count(&self) -> usize {
-        self.frames.len() / self.bins
+        self.frames.len() / self.stride()
     }
 
     fn bin_hz(&self, bin: usize) -> f64 {
         (self.lo_bin + bin) as f64 * self.rate / self.nfft as f64
     }
 
-    /// One frame's tone shares, from the window at the front of `buf`.
+    /// One frame's levels, from the window at the front of `buf`.
     fn analyse(&mut self) {
         let mut energy = 0.0f64;
         for (i, s) in self.spectrum.iter_mut().enumerate() {
@@ -250,17 +279,34 @@ impl CwDecoder {
             energy += v as f64 * v as f64;
             *s = Complex32::new(v, 0.0);
         }
-        if energy < self.min_energy {
-            self.frames.extend(std::iter::repeat_n(0, self.bins));
+        let power = energy * self.power_scale;
+        if power < Self::MIN_POWER {
+            self.frames.extend(std::iter::repeat_n(0, self.stride()));
             return;
         }
         self.fft
             .process_with_scratch(&mut self.spectrum, &mut self.scratch);
-        let k = self.norm / energy;
+        self.frames.push(level(power));
         for b in 0..self.bins {
-            let share = self.spectrum[self.lo_bin + b].norm_sqr() as f64 * k;
-            self.frames.push((share.min(1.0) * 255.0).round() as u8);
+            let tone = self.spectrum[self.lo_bin + b].norm_sqr() as f64 * self.tone_scale;
+            self.frames.push(level(tone));
         }
+    }
+
+    /// Each bin's share of the window's power in frame `t`, as
+    /// [`Self::share_of`] reads it.
+    fn frame(&self, t: usize) -> &[u8] {
+        &self.frames[t * self.stride()..(t + 1) * self.stride()]
+    }
+
+    /// Bin `b`'s share of the power of `frame` (1.0 for a clean tone on
+    /// the bin).
+    fn share_of(frame: &[u8], b: usize) -> f64 {
+        if frame[0] == 0 {
+            return 0.0;
+        }
+        let db = (frame[b + 1] as f64 - frame[0] as f64) / 2.0;
+        10f64.powf(db / 10.0).min(1.0)
     }
 
     /// The keyed tone's pitch around `bin`: a parabola through the mean
@@ -269,12 +315,11 @@ impl CwDecoder {
         if bin == 0 || bin + 1 >= self.bins {
             return self.bin_hz(bin);
         }
-        let tone = (Self::TONE_SHARE * 255.0) as u8;
         let mut sum = [0.0f64; 3];
-        for f in self.frames.chunks_exact(self.bins) {
-            if f[bin] >= tone {
+        for f in self.frames.chunks_exact(self.stride()) {
+            if Self::share_of(f, bin) >= Self::TONE_SHARE {
                 for (k, s) in sum.iter_mut().enumerate() {
-                    *s += f[bin + k - 1] as f64;
+                    *s += Self::share_of(f, bin + k - 1);
                 }
             }
         }
@@ -306,16 +351,15 @@ impl CwDecoder {
     /// Decode the frames buffered now.
     fn decode_block(&self) -> Option<Cw> {
         let n = self.frame_count();
-        let share = |t: usize, b: usize| self.frames[t * self.bins + b];
-        let tone = (Self::TONE_SHARE * 255.0) as u8;
         // How often each bin holds a tone, and how much of it.
-        let mut counts = vec![(0usize, 0u64); self.bins];
+        let mut counts = vec![(0usize, 0.0f64); self.bins];
         for t in 0..n {
+            let f = self.frame(t);
             for (b, c) in counts.iter_mut().enumerate() {
-                let v = share(t, b);
-                if v >= tone {
+                let v = Self::share_of(f, b);
+                if v >= Self::TONE_SHARE {
                     c.0 += 1;
-                    c.1 += v as u64;
+                    c.1 += v;
                 }
             }
         }
@@ -324,7 +368,7 @@ impl CwDecoder {
             .filter(|&b| counts[b].0 >= min_frames)
             .collect();
         // A tone fills the bins around it too; the nearest holds most.
-        order.sort_by_key(|&b| std::cmp::Reverse(counts[b].1));
+        order.sort_by(|&a, &b| counts[b].1.total_cmp(&counts[a].1));
         let mut tried: Vec<usize> = Vec::new();
         let mut best: Option<(Cw, f64)> = None;
         for b in order {
@@ -338,10 +382,22 @@ impl CwDecoder {
             tried.push(b);
             let lo = b.saturating_sub(1);
             let hi = (b + 1).min(self.bins - 1);
-            let track: Vec<f64> = (0..n)
-                .map(|t| (lo..=hi).map(|k| share(t, k)).max().unwrap_or(0) as f64 / 255.0)
-                .collect();
-            if let Some((text, dot, err)) = read_track(&track, self.hop_secs()) {
+            let (mut share, mut lvl) = (Vec::with_capacity(n), Vec::with_capacity(n));
+            for t in 0..n {
+                let f = self.frame(t);
+                share.push((lo..=hi).map(|k| Self::share_of(f, k)).fold(0.0, f64::max));
+                lvl.push((lo..=hi).map(|k| f[k + 1]).max().unwrap_or(0) as f64 / 2.0);
+            }
+            // Keyed by its share of the power (clean CW over a quiet
+            // carrier, or noise) and by its level (CW under voice, which
+            // takes most of the power but doesn't key the tone).
+            for keyed in [key_by_share(&share), key_by_level(&share, &lvl)]
+                .into_iter()
+                .flatten()
+            {
+                let Some((text, dot, err)) = read_keyed(keyed, self.hop_secs()) else {
+                    continue;
+                };
                 let cw = Cw {
                     text,
                     wpm: 1.2 / dot,
@@ -349,7 +405,10 @@ impl CwDecoder {
                 };
                 let better = match &best {
                     None => true,
-                    Some((c, e)) => (cw.text.len(), -err) > (c.text.len(), -e),
+                    // Ties go to the first read: the stronger pitch, and
+                    // keying by share before keying by level (which an
+                    // AGC's swings can shorten a mark in).
+                    Some((c, _)) => cw.text.len() > c.text.len(),
                 };
                 if better {
                     best = Some((cw, err));
@@ -360,31 +419,80 @@ impl CwDecoder {
     }
 }
 
-/// Text, dot length (seconds) and mean timing error of one pitch's tone
-/// shares per frame, if it reads as Morse.
-fn read_track(track: &[f64], hop: f64) -> Option<(String, f64, f64)> {
-    // Threshold half-way up the tone's usual level: a window part-way
-    // into a mark holds about that share of it, so edges land in place.
-    let mut loud: Vec<f64> = track.iter().copied().filter(|&s| s >= 0.4).collect();
+/// On/off per frame from a pitch's share of the power. The threshold is
+/// half-way up the tone's usual share: a window part-way into a mark
+/// holds about that share of it, so edges land in place.
+fn key_by_share(share: &[f64]) -> Option<Vec<bool>> {
+    let mut loud: Vec<f64> = share.iter().copied().filter(|&s| s >= 0.4).collect();
     if loud.is_empty() {
         return None;
     }
     loud.sort_by(f64::total_cmp);
-    let level = loud[loud.len() / 2];
-    let on = (0.55 * level).max(0.25);
-    let off = 0.45 * level;
-    let mut keyed = Vec::with_capacity(track.len());
-    let mut state = false;
-    for &s in track {
-        state = if state { s >= off } else { s >= on };
-        keyed.push(state);
+    let usual = loud[loud.len() / 2];
+    let on = (0.55 * usual).max(0.25);
+    let off = 0.45 * usual;
+    Some(hysteresis(share, on, off))
+}
+
+/// On/off per frame from a pitch's level (dB): within 6 dB of its usual
+/// level while it holds a tone, with a little of the power still its own.
+fn key_by_level(share: &[f64], lvl: &[f64]) -> Option<Vec<bool>> {
+    let mut tone: Vec<f64> = lvl
+        .iter()
+        .zip(share)
+        .filter(|&(_, &s)| s >= CwDecoder::TONE_SHARE)
+        .map(|(&l, _)| l)
+        .collect();
+    if tone.is_empty() {
+        return None;
     }
+    tone.sort_by(f64::total_cmp);
+    let usual = tone[tone.len() / 2];
+    let gated: Vec<f64> = lvl
+        .iter()
+        .zip(share)
+        .map(|(&l, &s)| if s >= 0.1 { l } else { f64::NEG_INFINITY })
+        .collect();
+    Some(hysteresis(&gated, usual - 6.0, usual - 8.0))
+}
+
+fn hysteresis(x: &[f64], on: f64, off: f64) -> Vec<bool> {
+    let mut state = false;
+    x.iter()
+        .map(|&v| {
+            state = if state { v >= off } else { v >= on };
+            state
+        })
+        .collect()
+}
+
+/// Text, dot length (seconds) and mean timing error of a keying track (on
+/// or off per frame), if it reads as Morse.
+fn read_keyed(mut keyed: Vec<bool>, hop: f64) -> Option<(String, f64, f64)> {
+    if keyed.is_empty() {
+        return None;
+    }
+    // A sliver of a mark cut by the start or end of the recording (shorter
+    // than any dot) would read as an extra dit.
+    let n = keyed.len();
+    let sliver = (CwDecoder::EDGE_SECS / hop) as usize;
+    let lead = keyed.iter().take_while(|&&k| k).count();
+    if lead < sliver {
+        keyed[..lead].fill(false);
+    }
+    let tail = keyed.iter().rev().take_while(|&&k| k).count();
+    if tail < sliver {
+        keyed[n - tail..].fill(false);
+    }
+    // A longer mark still touching an end was cut short: only a dah can
+    // be told from what's left.
+    let (cut_start, cut_end) = (keyed[0], keyed[n - 1]);
     // A 3-frame median drops single-frame blips and dropouts.
-    let smooth: Vec<bool> = (0..keyed.len())
+    let smooth: Vec<bool> = (0..n)
         .map(|i| {
             let a = keyed[i.saturating_sub(1)] as u8;
             let b = keyed[i] as u8;
-            let c = keyed[(i + 1).min(keyed.len() - 1)] as u8;
+            let c = keyed[(i + 1).min(n - 1)] as u8;
             a + b + c >= 2
         })
         .collect();
@@ -401,27 +509,44 @@ fn read_track(track: &[f64], hop: f64) -> Option<(String, f64, f64)> {
     while runs.last().is_some_and(|r| !r.on) {
         runs.pop();
     }
-    let marks: Vec<f64> = runs.iter().filter(|r| r.on).map(|r| r.len).collect();
-    if marks.len() < 2 {
+    if runs.iter().filter(|r| r.on).count() < 2 {
         return None;
     }
-    let (dot, err) = fit_dot(&runs)?;
-    if err > CwDecoder::MAX_FIT_ERROR {
+    let (dot, _) = fit_dot(&runs)?;
+    // The fastest speed searched is where noise and voice blips land.
+    if dot <= CwDecoder::MIN_DOT_SECS * 1.01 {
         return None;
     }
     // Read it: a mark under two units is a dit; a space of two units or
-    // more ends a character, of five or more a word.
-    let mut words: Vec<Vec<Option<&'static str>>> = vec![Vec::new()];
+    // more ends a character, of five or more a word. Each word keeps its
+    // marks' timing errors.
+    #[derive(Default)]
+    struct Word {
+        chars: Vec<Option<&'static str>>,
+        errs: Vec<f64>,
+    }
+    let mut words: Vec<Word> = vec![Word::default()];
     let mut sym = String::new();
-    let flush = |sym: &mut String, words: &mut Vec<Vec<Option<&'static str>>>| {
+    let flush = |sym: &mut String, words: &mut Vec<Word>| {
         if !sym.is_empty() {
-            words.last_mut().unwrap().push(lookup(sym));
+            words.last_mut().unwrap().chars.push(lookup(sym));
             sym.clear();
         }
     };
-    for r in &runs {
+    let (mut drop_first, mut drop_last) = (false, false);
+    let last = runs.len() - 1;
+    for (i, r) in runs.iter().enumerate() {
         let units = r.len / dot;
-        if r.on {
+        let cut = (i == 0 && cut_start) || (i == last && cut_end);
+        if cut {
+            // At least this long: a dah if past one and a half units,
+            // else it can't be told, and its character is left out.
+            if units < 1.5 {
+                drop_first |= i == 0;
+                drop_last |= i == last;
+            }
+            sym.push(if units < 1.5 { '.' } else { '-' });
+        } else if r.on {
             // Something far longer than a dah (a carrier, a beep) is no
             // character.
             sym.push(if units < 2.0 {
@@ -431,26 +556,37 @@ fn read_track(track: &[f64], hop: f64) -> Option<(String, f64, f64)> {
             } else {
                 '#'
             });
+            words.last_mut().unwrap().errs.push(mark_error(r.len, dot));
         } else if units >= 5.0 {
             flush(&mut sym, &mut words);
-            words.push(Vec::new());
+            words.push(Word::default());
         } else if units >= 2.0 {
             flush(&mut sym, &mut words);
         }
     }
     flush(&mut sym, &mut words);
+    if drop_first {
+        words[0].chars.remove(0);
+    }
+    if drop_last {
+        words.last_mut().unwrap().chars.pop();
+    }
     let (mut chars, mut unknown) = (0usize, 0usize);
+    let mut errs: Vec<f64> = Vec::new();
     let mut out: Vec<String> = Vec::new();
     for w in words {
         // A lone dit or dah is a beep or a blip, not a word.
-        if w.len() == 1 && matches!(w[0], Some("E") | Some("T") | None) {
+        if w.chars.is_empty()
+            || (w.chars.len() == 1 && matches!(w.chars[0], Some("E") | Some("T") | None))
+        {
             continue;
         }
-        if w.is_empty() {
+        let err = w.errs.iter().sum::<f64>() / w.errs.len().max(1) as f64;
+        if err > CwDecoder::MAX_WORD_ERROR {
             continue;
         }
         let mut s = String::new();
-        for c in &w {
+        for c in &w.chars {
             match c {
                 Some(t) => {
                     chars += 1;
@@ -462,13 +598,25 @@ fn read_track(track: &[f64], hop: f64) -> Option<(String, f64, f64)> {
                 }
             }
         }
+        errs.extend(&w.errs);
         out.push(s);
     }
     let total = chars + unknown;
-    if chars < CwDecoder::MIN_CHARS || unknown as f64 > CwDecoder::MAX_UNKNOWN * total as f64 {
+    let err = errs.iter().sum::<f64>() / errs.len().max(1) as f64;
+    let per_char = errs.len() as f64 / total.max(1) as f64;
+    if chars < CwDecoder::MIN_CHARS
+        || unknown as f64 > CwDecoder::MAX_UNKNOWN * total as f64
+        || err > CwDecoder::MAX_FIT_ERROR
+        || per_char < CwDecoder::MIN_ELEMENTS_PER_CHAR
+    {
         return None;
     }
     Some((out.join(" "), dot, err))
+}
+
+/// How far a mark is from one or three units, as a share of its length.
+fn mark_error(len: f64, dot: f64) -> f64 {
+    ((len - dot).abs().min((len - 3.0 * dot).abs()) / len).min(1.0)
 }
 
 /// The dot length that best fits the marks (one or three units) and the
@@ -563,7 +711,13 @@ mod tests {
 
     const RATE: f64 = 8000.0;
 
+    /// Decode `x` with a little silence either side, as the recorder's
+    /// audio has around an ID.
     fn decode(x: &[f32]) -> Option<Cw> {
+        decode_raw(&padded(x.to_vec(), 0.05))
+    }
+
+    fn decode_raw(x: &[f32]) -> Option<Cw> {
         let mut d = CwDecoder::new(RATE);
         for c in x.chunks(333) {
             d.push(c);
@@ -640,7 +794,10 @@ mod tests {
         for rate in [16000.0, 12000.0] {
             let x = synth(rate, "N7XYZ", 22.0, 900.0, 0.2);
             let mut d = CwDecoder::new(rate);
+            let pad = vec![0.0; rate as usize / 10];
+            d.push(&pad);
             d.push(&x);
+            d.push(&pad);
             assert_eq!(d.decode().unwrap().text, "N7XYZ", "{rate}");
         }
     }
@@ -673,11 +830,11 @@ mod tests {
     #[test]
     fn long_recordings_are_decoded_in_blocks() {
         let mut d = CwDecoder::new(RATE);
-        let id = synth(RATE, "W7ABC", 20.0, 1000.0, 0.2);
+        let id = padded(synth(RATE, "W7ABC", 20.0, 1000.0, 0.2), 0.1);
         d.push(&id);
         d.push(&vec![0.0; (CwDecoder::BLOCK_SECS * RATE) as usize]);
         d.push(&id);
-        assert!(d.frames.len() < (60.0 * 250.0 * d.bins as f64) as usize);
+        assert!(d.frames.len() < (60.0 * 250.0 * d.stride() as f64) as usize);
         assert_eq!(d.decode().unwrap().text, "W7ABC W7ABC");
     }
 
@@ -696,6 +853,35 @@ mod tests {
         assert_eq!(decode(&tone), None);
         // Too quiet to be anything.
         assert_eq!(decode(&synth(RATE, "W7ABC", 20.0, 1000.0, 0.0005)), None);
+    }
+
+    #[test]
+    fn only_the_shortest_letters_are_ignored() {
+        // What blips in voice read as; no callsign is only these.
+        let x = padded(synth(RATE, "TIE AET MN", 20.0, 800.0, 0.2), 0.3);
+        assert_eq!(decode(&x), None);
+    }
+
+    #[test]
+    fn a_sliver_at_the_start_is_not_a_dit() {
+        // 12 ms of tone cut off by the recording's start, then the ID.
+        let mut x = synth(RATE, "T", 20.0, 800.0, 0.2)[..96].to_vec();
+        x.extend(vec![0.0; 1400]);
+        x.extend(synth(RATE, "W7BU", 20.0, 800.0, 0.2));
+        x.extend(vec![0.0; 2000]);
+        assert_eq!(decode_raw(&x).unwrap().text, "W7BU");
+    }
+
+    #[test]
+    fn marks_cut_by_the_ends_are_read_as_far_as_they_can_be() {
+        // "DE K7RPT": the D's dah cut to two units is still a dah; the T's
+        // dah cut to one unit can't be told from a dit, so the T goes.
+        let x = synth(RATE, "DE K7RPT", 20.0, 800.0, 0.2);
+        let unit = (0.06 * RATE) as usize;
+        assert_eq!(
+            decode_raw(&x[unit..x.len() - 2 * unit]).unwrap().text,
+            "DE K7RP"
+        );
     }
 
     #[test]
