@@ -220,7 +220,11 @@ curl -H "Authorization: Bearer scn_..." localhost:8080/api/v1/recordings
 `scanner serve` also serves a browser UI at `http://127.0.0.1:8080/`
 (`--http` sets the address). It is plain HTML, CSS and JavaScript in
 `crates/web/ui/`, compiled into the binary, with no build step and nothing
-loaded from other sites. Edit the files and rebuild to change it.
+loaded from other sites. Edit the files and rebuild to change it. The
+script is a file per part of the UI in `crates/web/ui/js/`, served joined
+in file order as one `/assets/app.js` (see `APP_JS` in
+`crates/web/src/ui.rs`): the parts share one scope, so code that runs at
+load can only use what earlier files declare.
 
 - **Live**: status, a spectrum and waterfall of the profile's span with
   active transmissions marked, what is on the air now, and the latest
