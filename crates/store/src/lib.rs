@@ -11,4 +11,4 @@ pub mod settings;
 pub mod wav;
 
 pub use index::{Index, PacketQuery, Query, Row, Span, merge_spans};
-pub use recorder::{Recorder, RecorderStats};
+pub use recorder::{Recorder, RecorderStats, Stored};

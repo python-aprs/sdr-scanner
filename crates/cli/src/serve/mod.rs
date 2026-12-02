@@ -188,16 +188,22 @@ pub fn serve(o: ServeOptions) -> Result<()> {
         bail!("no slots of the profile fall inside the capture");
     }
 
+    // Rows as the recorder stores them, for the web UI's open pages.
+    let stored = scanner_web::stored_feed();
+    let notify = stored.clone();
     let recorder = Recorder::new(o.out)?
         .with_opus(o.opus)
         .with_dtmf(o.dtmf)
-        .with_retention(o.retention)?;
+        .with_retention(o.retention)?
+        .with_notify(move |r| {
+            let _ = notify.send(r);
+        });
     let disk_usage = recorder.disk_usage();
     let (tx, writer) = recorder.spawn(256);
     let kiss = o.kiss.map(Kiss::start).transpose()?;
     // Lockout and priority edits made in the web UI, on top of the config.
     let mut channels = Channels::open(o.out, &mut scanner)?;
-    let web = web::Web::start(&o, &session.info, &channels, disk_usage)?;
+    let web = web::Web::start(&o, &session.info, &channels, disk_usage, stored)?;
     let outputs = Outputs::new(tx, kiss, true).with_packets(web.packets.clone());
 
     let mut tel = telemetry::Telemetry::new();

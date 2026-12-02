@@ -34,6 +34,7 @@ impl Web {
         info: &SourceInfo,
         channels: &Channels,
         storage: Option<Arc<scanner_store::retention::DiskUsage>>,
+        stored: scanner_web::StoredFeed,
     ) -> Result<Web> {
         let (control_tx, control) = std::sync::mpsc::channel();
         // The spectrum shows the profile's span, inside what the radio
@@ -84,6 +85,7 @@ impl Web {
         state.audio = Some(web.audio.clone());
         state.storage = storage;
         state.packets = web.packets.clone();
+        state.stored = stored;
         let eg = Arc::new(scanner_web::egress::Egress::new(
             o.anon_egress_bytes,
             Some(channels.settings.clone()),

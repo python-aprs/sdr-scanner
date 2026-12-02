@@ -1031,6 +1031,16 @@ impl Index {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Start of the earliest transmission still being recorded: its row
+    /// becomes complete (and shows up in searches) only when it ends.
+    pub fn open_since_ns(&self) -> Result<Option<i64>, IndexError> {
+        Ok(self.db.query_row(
+            "SELECT MIN(start_ns) FROM transmissions WHERE status = 'recording'",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Start of the oldest recording still on disk.
     pub fn oldest_complete_ns(&self) -> Result<Option<i64>, IndexError> {
         Ok(self.db.query_row(

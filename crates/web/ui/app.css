@@ -216,6 +216,10 @@ td.grow { white-space: normal; min-width: 140px; }
 tbody tr:hover { background: var(--panel-2); }
 tr.day td { background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 12px; }
 tr.playing td, tr.selected td { background: var(--active); }
+/* A row that just came in fades in from the highlight. */
+tr.fresh td { animation: fresh 3s ease-out; }
+@keyframes fresh { from { background: var(--active); } }
+@media (prefers-reduced-motion: reduce) { tr.fresh td { animation: none; } }
 tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.is-active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.clickable { cursor: pointer; }

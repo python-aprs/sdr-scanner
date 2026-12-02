@@ -868,6 +868,38 @@
   const waterfallLabels = h('canvas', { class: 'wf-times', 'aria-hidden': 'true' });
   const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallLabels);
 
+  // The waterfall as it was drawn, kept in localStorage so a reload (or a
+  // new tab) picks up where it left off: the canvas as a PNG, its rows'
+  // times, and the span it covers. Saved every few seconds while frames
+  // arrive and when the page is left; used only when the span and width
+  // still match. The time since then shows as a pause in the labels.
+  const WF_KEY = 'scanner.waterfall';
+  const WF_KEEP_MS = 12 * 3600e3;
+  const waterfallSaved = (() => {
+    let v = null;
+    try { v = JSON.parse(localStorage.getItem(WF_KEY) || 'null'); } catch (_) { return null; }
+    if (!v || v.v !== 1 || !Array.isArray(v.times) || !v.times.length || Date.now() - v.times[0] > WF_KEEP_MS) return null;
+    v.img = new Image();
+    v.img.src = v.png;
+    return v;
+  })();
+  let waterfallSpan = null;   // {start, stop} of the rows drawn
+  let waterfallRestored = false;   // tried once, on the first frame
+  let waterfallDirty = false;
+  function saveWaterfall() {
+    if (!waterfallDirty || !waterfallSpan || !waterfallTimes.length) return;
+    waterfallDirty = false;
+    try {
+      localStorage.setItem(WF_KEY, JSON.stringify({
+        v: 1, width: waterfallCanvas.width, start: waterfallSpan.start, stop: waterfallSpan.stop,
+        times: waterfallTimes, png: waterfallCanvas.toDataURL('image/png'),
+      }));
+    } catch (_) { /* storage full or blocked: the next reload starts empty */ }
+  }
+  setInterval(saveWaterfall, 10000);
+  window.addEventListener('pagehide', saveWaterfall);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveWaterfall(); });
+
   function viewLive(root) {
     const stats = h('div', { class: 'stats' });
     const statEls = {};
@@ -1092,7 +1124,17 @@
         fall.width = n; fall.height = WF_ROWS; wfWidth = n;
         wfCtx.fillStyle = `rgb(${lut[0]},${lut[1]},${lut[2]})`; wfCtx.fillRect(0, 0, n, WF_ROWS);
         waterfallTimes.length = 0;
+        // The rows from before a reload, when they cover the same span.
+        const sv = waterfallSaved;
+        if (sv && !waterfallRestored && sv.img.complete && sv.img.naturalWidth === n
+          && sv.width === n && sv.start === frame.start && sv.stop === frame.stop) {
+          wfCtx.drawImage(sv.img, 0, 0);
+          waterfallTimes.push(...sv.times.slice(0, WF_ROWS));
+        }
+        waterfallRestored = true;
       }
+      waterfallSpan = { start: frame.start, stop: frame.stop };
+      waterfallDirty = true;
       wfCtx.drawImage(fall, 0, 0, wfWidth, WF_ROWS - 1, 0, 1, wfWidth, WF_ROWS - 1);
       const row = wfCtx.createImageData(n, 1);
       const { lo, hi } = range();
@@ -1433,7 +1475,7 @@
     const relisten = () => renderAir();
     listen.listeners.add(relisten);
     renderAir();
-    return () => { live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); clearInterval(airTimer); cancelPress(); document.removeEventListener('pointerdown', outside); };
+    return () => { saveWaterfall(); live.listeners.delete(listener); listen.listeners.delete(relisten); listenCtl.dispose(); ro.disconnect(); clearInterval(airTimer); cancelPress(); document.removeEventListener('pointerdown', outside); };
   }
 
   /** 256-entry colour map for the waterfall: deep blue, teal, green, yellow, white. */
@@ -1449,6 +1491,45 @@
       for (let j = 0; j < 3; j++) out[i * 3 + j] = Math.round(c0[j] + (c1[j] - c0[j]) * u);
     }
     return out;
+  }
+
+  /**
+   * Run `fn` when the recorder stores new rows of `kind` (`recordings`,
+   * `packets`), as the live socket says: at most every 2 s, and not while
+   * the tab is hidden (once it's shown again instead). Also after the
+   * socket comes back, and every 30 s while it's down, since news may have
+   * been missed. Returns the function that stops it.
+   */
+  function whenStored(kind, fn) {
+    let timer = null, last = 0, pending = false, hellos = 0, stopped = false;
+    const run = async () => {
+      if (stopped) return;
+      if (document.visibilityState !== 'visible') { timer = null; pending = true; return; }
+      pending = false; last = Date.now();
+      try { await fn(); } finally { timer = null; if (pending) poke(); }
+    };
+    function poke() {
+      if (stopped) return;
+      if (timer) { pending = true; return; }
+      timer = setTimeout(run, Math.max(250, 2000 - (Date.now() - last)));
+    }
+    const listener = (type, m) => {
+      if (type === 'stored' && m[kind] !== undefined) poke();
+      else if (type === 'hello' && hellos++ > 0) poke();
+    };
+    // A socket already open has said hello; one connecting will.
+    if (live.ws && live.ws.readyState === WebSocket.OPEN) hellos = 1;
+    const onVis = () => { if (pending && document.visibilityState === 'visible') { pending = false; poke(); } };
+    const fallback = setInterval(() => { if (!live.ws || live.ws.readyState !== WebSocket.OPEN) poke(); }, 30000);
+    live.listeners.add(listener);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      live.listeners.delete(listener);
+      document.removeEventListener('visibilitychange', onVis);
+      clearInterval(fallback);
+      if (timer) clearTimeout(timer);
+      stopped = true;
+    };
   }
 
   // ----- Recordings timeline -----
@@ -1545,6 +1626,116 @@
    * server runs calls on one frequency together when they're closer than a
    * pixel or two apart, so a long window still comes back small. */
   const TIMELINE_LIMIT = 20000;
+
+  /**
+   * Timeline rows kept in the browser (IndexedDB), one entry per page and
+   * set of filters, so opening Recordings or Packets again asks the server
+   * only for what's new. Rows are `[id, freq_hz, start_ms, secs]`, newest
+   * first, unmerged; `from` is the start of the time they cover in full,
+   * `cursor` where the next request starts (the server says: before it,
+   * every row is final). Rows at or after the cursor are replaced by each
+   * fetch, so late tags and calls that were still going show up. Without
+   * IndexedDB (a private window, blocked storage) entries last as long as
+   * the tab.
+   */
+  const tlCache = {
+    VERSION: 1,
+    /** A full fetch at least this often, for rows deleted or expired since. */
+    MAX_AGE: 12 * 3600e3,
+    /** Entries kept, least recently used dropped first. */
+    MAX_ENTRIES: 12,
+    mem: new Map(),
+    db: null,
+    open() {
+      if (this.db) return this.db;
+      this.db = new Promise((resolve) => {
+        try {
+          const req = indexedDB.open('scanner-cache', 1);
+          req.onupgradeneeded = () => req.result.createObjectStore('timelines', { keyPath: 'key' });
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+          req.onblocked = () => resolve(null);
+        } catch (_) { resolve(null); }
+      });
+      return this.db;
+    },
+    async tx(mode, fn) {
+      const db = await this.open();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const t = db.transaction('timelines', mode);
+          const store = t.objectStore('timelines');
+          const req = fn(store);
+          t.oncomplete = () => resolve(req ? req.result : null);
+          t.onerror = t.onabort = () => resolve(null);
+        } catch (_) { resolve(null); }
+      });
+    },
+    async get(key) {
+      let e = this.mem.get(key);
+      if (!e) {
+        e = await this.tx('readonly', (s) => s.get(key));
+        if (e && e.v === this.VERSION) this.mem.set(key, e); else e = null;
+      }
+      return e && Date.now() - e.full < this.MAX_AGE ? e : null;
+    },
+    async put(e) {
+      e.v = this.VERSION;
+      e.used = Date.now();
+      this.mem.set(e.key, e);
+      await this.tx('readwrite', (s) => s.put(e));
+      this.prune();
+    },
+    async prune() {
+      const all = await this.tx('readonly', (s) => s.getAll());
+      if (!all || all.length <= this.MAX_ENTRIES) return;
+      all.sort((a, b) => b.used - a.used);
+      const drop = all.slice(this.MAX_ENTRIES).map((e) => e.key);
+      for (const k of drop) this.mem.delete(k);
+      await this.tx('readwrite', (s) => { for (const k of drop) s.delete(k); return null; });
+    },
+    /** A row deleted by hand: out of every entry for that timeline. */
+    async forget(path, id) {
+      const all = await this.tx('readonly', (s) => s.getAll()) || [...this.mem.values()];
+      for (const e of all) {
+        if (!e.key.startsWith(`${path}?`)) continue;
+        const rows = e.rows.filter((r) => r[0] !== id);
+        if (rows.length === e.rows.length) continue;
+        e.rows = rows;
+        await this.put(e);
+      }
+    },
+  };
+
+  /** Newest first, like the server sends them. */
+  const byNewest = (a, b) => b[2] - a[2] || b[0] - a[0];
+
+  /** Calls on the same frequency (to the Hz) run together when the next
+   * starts within `gapSecs` of the last one's end, as the server's
+   * `merge_spans` does: `[id, freq_hz, start_ms, secs, count]`, newest
+   * first, each id the newest one's. */
+  function mergeSpans(rows, gapSecs) {
+    const gap = gapSecs * 1000;
+    const out = [];
+    const open = new Map();
+    for (let i = rows.length - 1; i >= 0; i--) {   // oldest first
+      const [id, f, s, secs] = rows[i];
+      const end = s + secs * 1000;
+      const key = Math.round(f);
+      const j = open.get(key);
+      if (j !== undefined && s <= out[j][5] + gap) {
+        const m = out[j];
+        m[5] = Math.max(m[5], end); m[0] = id; m[4] += 1;
+        continue;
+      }
+      open.set(key, out.length);
+      out.push([id, f, s, 0, 1, end]);
+    }
+    out.reverse();
+    for (const m of out) { m[3] = (m.pop() - m[2]) / 1000; }
+    return out;
+  }
 
   /**
    * Everything matching a page's filters drawn on time across, frequency
@@ -1834,37 +2025,116 @@
       return ((until - since) / 1000 / plotW) * 1.5;
     }
 
-    async function load() {
-      const q = o.query(params);
-      q.set('limit', String(TIMELINE_LIMIT));
-      if (defaultSince !== null) q.set('since', String(defaultSince / 1000));
+    /** This page's rows, newest first (`[id, freq_hz, start_ms, secs]`),
+     * and whether the limit cut older ones off. From the browser's cache
+     * when it covers the window, asking the server only for what's new
+     * since; `cached` gets what the cache had first, to draw at once. */
+    async function rows(since, until, cached) {
+      const filters = o.query(params);
+      filters.delete('since'); filters.delete('until');
+      filters.sort();
+      const key = `${o.path}?${filters}`;
+      const ask = (from, to) => {
+        const q = new URLSearchParams(filters);
+        q.set('limit', String(TIMELINE_LIMIT));
+        if (Number.isFinite(from)) q.set('since', String(from / 1000));
+        if (!isNaN(to)) q.set('until', String(to / 1000));
+        return api(`${o.path}?${q}`);
+      };
+      const inWindow = (e) => e.rows.filter((r) => r[2] >= since && (isNaN(until) || r[2] < until));
+      const cacheable = !(o.uncached && o.uncached(params));
+      let e = cacheable ? await tlCache.get(key) : null;
+      // Covered when the entry reaches back to Since, or already holds
+      // more than the chart draws.
+      if (e && (e.from <= since || (e.truncated && inWindow(e).length >= TIMELINE_LIMIT))) {
+        if (cached) cached(inWindow(e));
+        const res = await ask(e.cursor, NaN);
+        // More new rows than one answer holds: start over.
+        if (!res.truncated) {
+          const fresh = new Map(res.items.map((r) => [r[0], r.slice(0, 4)]));
+          const kept = e.rows.filter((r) => r[2] < e.cursor && !fresh.has(r[0]));
+          e.rows = [...fresh.values(), ...kept].sort(byNewest);
+          e.cursor = Math.max(e.cursor, res.cursor);
+          // Bounded: past twice what's drawn, the oldest go.
+          if (e.rows.length > 2 * TIMELINE_LIMIT) {
+            e.rows.length = 2 * TIMELINE_LIMIT;
+            e.from = e.rows[e.rows.length - 1][2];
+            e.truncated = true;
+          }
+          tlCache.put(e);
+          return inWindow(e);
+        }
+      }
+      // A window that ends in the past, or filters the cache can't follow
+      // (stars change): just that.
+      if (!isNaN(until) || !cacheable) {
+        const res = await ask(since, until);
+        const list = res.items.map((r) => r.slice(0, 4));
+        list.truncated = res.truncated;
+        return list;
+      }
+      const res = await ask(since, NaN);
+      const list = res.items.map((r) => r.slice(0, 4));
+      e = {
+        key, rows: list, cursor: res.cursor, full: Date.now(), truncated: res.truncated,
+        from: res.truncated && list.length ? list[list.length - 1][2] : since,
+      };
+      tlCache.put(e);
+      return inWindow(e);
+    }
+
+    /** Draw `list` (rows as [`rows`] gives them), merging close calls. */
+    function show(list) {
+      let cut = !!list.truncated;
+      if (list.length > TIMELINE_LIMIT) { list = list.slice(0, TIMELINE_LIMIT); cut = true; }
+      truncated = cut;
       // Packets stay single dots, drawn faint so that busy hours show up
       // brighter; a merged run would just be one solid line.
       const merge = o.dots ? null : mergeSecs();
-      if (merge !== null) q.set('merge', merge.toFixed(1));
-      try {
-        const res = await api(`${o.path}?${q}`);
-        spans = res.items;
-        truncated = res.truncated;
-        el.hidden = spans.length === 0 && defaultSince === null;
-        wrap.hidden = spans.length === 0;
-        if (!spans.length) { summary.textContent = `no ${o.noun[1]} in the past ${DEFAULT_DAYS} days`; return; }
-        const freqs = new Set(spans.map((s) => s[1]));
-        const total = spans.reduce((n, s) => n + (s[4] || 1), 0);
-        const n = fmtCount(total);
-        const when = defaultSince !== null && !truncated ? ` in the past ${DEFAULT_DAYS} days` : '';
-        summary.textContent = truncated
-          ? `latest ${n} ${o.noun[1]} on ${fmtCount(freqs.size)} frequencies · drag to zoom in`
-          : `${n} ${total === 1 ? o.noun[0] : o.noun[1]} on ${fmtCount(freqs.size)} frequenc${freqs.size === 1 ? 'y' : 'ies'}${when} · drag to zoom in`;
-        computeView();
-        draw();
-      } catch (_) {
-        el.hidden = true;
-      }
+      spans = merge !== null ? mergeSpans(list, merge) : list;
+      el.hidden = spans.length === 0 && defaultSince === null;
+      wrap.hidden = spans.length === 0;
+      if (!spans.length) { summary.textContent = `no ${o.noun[1]} in the past ${DEFAULT_DAYS} days`; return; }
+      const freqs = new Set(spans.map((s) => s[1]));
+      const total = spans.reduce((n, s) => n + (s[4] || 1), 0);
+      const n = fmtCount(total);
+      const when = defaultSince !== null && !truncated ? ` in the past ${DEFAULT_DAYS} days` : '';
+      summary.textContent = truncated
+        ? `latest ${n} ${o.noun[1]} on ${fmtCount(freqs.size)} frequencies · drag to zoom in`
+        : `${n} ${total === 1 ? o.noun[0] : o.noun[1]} on ${fmtCount(freqs.size)} frequenc${freqs.size === 1 ? 'y' : 'ies'}${when} · drag to zoom in`;
+      computeView();
+      draw();
+    }
+
+    // One load at a time; a call during one runs again after it.
+    let loading = null, again = false;
+    async function load() {
+      if (loading) { again = true; return loading; }
+      loading = (async () => {
+        do {
+          again = false;
+          const asked = defaultSince !== null ? defaultSince : new Date(params.get('since')).getTime();
+          const since = isNaN(asked) ? -Infinity : asked;
+          const until = params.get('until') ? new Date(params.get('until')).getTime() : NaN;
+          try {
+            show(await rows(since, until, spans.length ? null : show));
+          } catch (_) {
+            el.hidden = true;
+          }
+        } while (again);
+        loading = null;
+      })();
+      return loading;
     }
 
     return {
       el, load, refresh, draw,
+      /** A row deleted here: gone from the chart and the cache. */
+      forget(id) {
+        spans = spans.filter((sp) => sp[0] !== id);
+        draw();
+        return tlCache.forget(o.path, id);
+      },
       dispose() { ro.disconnect(); audio.removeEventListener('play', draw); scheme.removeEventListener('change', draw); },
     };
   }
@@ -1918,6 +2188,8 @@
       hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
       onPick: pick,
       selectedId: () => (player.open && player.list[player.index] ? player.list[player.index].id : atId),
+      // Stars change, so a starred-only chart isn't cached.
+      uncached: (p) => p.get('starred') === '1',
     });
     // From a waterfall click: the call nearest that time is picked out.
     const at = Number(params.get('at'));
@@ -1953,6 +2225,45 @@
       hasMore: () => next !== null,
       more: () => load(),
     };
+    // Where fetching only what's new starts (Unix ms, from the server).
+    let cursor = null;
+    const recDay = (r) => dayLabel(nsDate(r.start_ns));
+    const dayRow = (day) => h('tr', { class: 'day' }, h('td', { colspan: 10 }, day));
+    function rowEl(r) {
+      const when = nsDate(r.start_ns);
+      // Rows can be deleted or added, so look the index up when clicked.
+      const play = () => player.play(items, items.indexOf(r), source);
+      const tr = h('tr', { dataset: { rec: r.id }, class: canAudio() ? 'clickable' : '', onclick: canAudio() ? play : null },
+        h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
+        h('td', { class: 'star-cell' }, starControl(r)),
+        h('td', { class: 'mono' }, timeFmt.format(when)),
+        h('td', { class: 'mono' }, MHZ(r.freq_hz, 4)),
+        h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
+          r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
+          callLabel(r) ? h('div', { class: 'muted call', title: r.mode === 'ysf' ? 'System Fusion' : r.mode === 'dstar' ? 'D-STAR' : r.color_code !== null && r.color_code !== undefined ? `DMR, colour code ${r.color_code}` : 'DMR' }, callLabel(r)) : null),
+        h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
+        h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
+        h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
+        h('td', { class: 'num mono' }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
+        h('td', { class: 'actions' },
+          canAudio() ? h('a', { href: r.wav_url, download: '', onclick: (e) => e.stopPropagation(), title: 'Download WAV' }, 'WAV') : null,
+          canAudio() && r.amb_bytes ? h('a', { href: `/api/v1/recordings/${r.id}/audio?format=amb`, download: '', onclick: (e) => e.stopPropagation(), title: 'Download the raw AMBE voice frames (.amb, as dsd writes them)' }, 'AMB') : null,
+          isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null));
+      return tr;
+    }
+    const trOf = (r) => tbody.querySelector(`[data-rec="${r.id}"]`);
+    function showCount() {
+      $('#rec-count').textContent = `${fmtCount(items.length)}${next !== null ? '+' : ''} shown`;
+      status.hidden = items.length > 0;
+      status.textContent = 'No recordings match.';
+    }
+    function markPlaying() {
+      if (player.list.length && player.open) {
+        const cur = player.list[player.index];
+        if (cur) document.querySelectorAll(`[data-rec="${cur.id}"]`).forEach((el) => el.classList.add('playing'));
+        if (player.list === items) player.renderNav();
+      }
+    }
     async function load() {
       if (more.disabled) return;
       const q = recordingQuery(params);
@@ -1961,47 +2272,67 @@
       more.disabled = true;
       try {
         const res = await api(`/recordings?${q}`);
+        if (cursor === null) cursor = res.cursor;
         const start = items.length;
         items.push(...res.items);
         for (let i = start; i < items.length; i++) {
           const r = items[i];
-          const when = nsDate(r.start_ns);
-          const day = dayLabel(when);
-          if (day !== lastDay) { lastDay = day; tbody.append(h('tr', { class: 'day' }, h('td', { colspan: 10 }, day))); }
-          // Rows can be deleted, so look the index up when clicked.
-          const play = () => player.play(items, items.indexOf(r), source);
-          const tr = h('tr', { dataset: { rec: r.id }, class: canAudio() ? 'clickable' : '', onclick: canAudio() ? play : null },
-            h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
-            h('td', { class: 'star-cell' }, starControl(r)),
-            h('td', { class: 'mono' }, timeFmt.format(when)),
-            h('td', { class: 'mono' }, MHZ(r.freq_hz, 4)),
-            h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
-              r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
-              callLabel(r) ? h('div', { class: 'muted call', title: r.mode === 'ysf' ? 'System Fusion' : r.mode === 'dstar' ? 'D-STAR' : r.color_code !== null && r.color_code !== undefined ? `DMR, colour code ${r.color_code}` : 'DMR' }, callLabel(r)) : null),
-            h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
-            h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
-            h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
-            h('td', { class: 'num mono' }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
-            h('td', { class: 'actions' },
-              canAudio() ? h('a', { href: r.wav_url, download: '', onclick: (e) => e.stopPropagation(), title: 'Download WAV' }, 'WAV') : null,
-              canAudio() && r.amb_bytes ? h('a', { href: `/api/v1/recordings/${r.id}/audio?format=amb`, download: '', onclick: (e) => e.stopPropagation(), title: 'Download the raw AMBE voice frames (.amb, as dsd writes them)' }, 'AMB') : null,
-              isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null));
-          tbody.append(tr);
+          const day = recDay(r);
+          if (day !== lastDay) { lastDay = day; tbody.append(dayRow(day)); }
+          tbody.append(rowEl(r));
         }
         next = res.items.length === 100 ? res.next_before_id : null;
         more.hidden = next === null;
-        $('#rec-count').textContent = `${fmtCount(items.length)}${next !== null ? '+' : ''} shown`;
-        status.hidden = items.length > 0;
-        status.textContent = 'No recordings match.';
-        if (player.list.length && player.open) {
-          const cur = player.list[player.index];
-          if (cur) document.querySelectorAll(`[data-rec="${cur.id}"]`).forEach((el) => el.classList.add('playing'));
-          if (player.list === items) player.renderNav();
-        }
+        showCount();
+        markPlaying();
         if (!atDone) { atDone = true; pickNearest(); }
       } catch (e) {
         status.hidden = false; status.textContent = e.message;
       } finally { more.disabled = false; }
+    }
+
+    /** A recording that just came in: into the table where its start
+     * time puts it, under its day. */
+    function insertRow(r) {
+      let i = items.findIndex((x) => x.start_ns < r.start_ns || (x.start_ns === r.start_ns && x.id < r.id));
+      if (i < 0) {
+        // Older than everything shown: "Load older" brings it if there's more.
+        if (next !== null) return;
+        i = items.length;
+      }
+      const prev = items[i - 1], after = items[i], day = recDay(r);
+      const tr = rowEl(r);
+      if (prev && recDay(prev) === day) trOf(prev).after(tr);
+      else if (after && recDay(after) === day) trOf(after).before(tr);
+      else {
+        // A day of its own: before the next day's heading, or at the end.
+        const head = dayRow(day);
+        if (after) trOf(after).previousElementSibling.before(head, tr);
+        else { tbody.append(head, tr); lastDay = day; }
+      }
+      items.splice(i, 0, r);
+      if (player.list === items && player.open) {
+        if (player.index >= i) player.index += 1;
+        player.renderNav();   // the track total grows
+      }
+      tr.classList.add('fresh');
+    }
+
+    /** What has come in since the table was loaded (or last updated). */
+    async function loadNew() {
+      if (cursor === null) return;
+      const q = recordingQuery(params);
+      const since = q.has('since') ? Number(q.get('since')) * 1000 : -Infinity;
+      q.set('since', String(Math.max(cursor, since) / 1000));
+      q.set('limit', '1000');
+      try {
+        const res = await api(`/recordings?${q}`);
+        cursor = Math.max(cursor, res.cursor);
+        const have = new Set(items.map((r) => r.id));
+        for (const r of res.items.reverse()) if (!have.has(r.id)) insertRow(r);
+        showCount();
+        markPlaying();
+      } catch (_) { /* try again with the next one */ }
     }
     /** Star toggle for admins; a plain mark for everyone else. */
     function starControl(r) {
@@ -2042,10 +2373,12 @@
       // Drop the day heading too when this was its last row.
       const prev = tr.previousElementSibling, nextRow = tr.nextElementSibling;
       tr.remove();
-      if (prev && prev.classList.contains('day') && (!nextRow || nextRow.classList.contains('day'))) prev.remove();
-      $('#rec-count').textContent = `${fmtCount(items.length)}${next !== null ? '+' : ''} shown`;
-      status.hidden = items.length > 0;
-      timeline.load();
+      if (prev && prev.classList.contains('day') && (!nextRow || nextRow.classList.contains('day'))) {
+        prev.remove();
+        if (!nextRow) lastDay = items.length ? recDay(items[items.length - 1]) : null;
+      }
+      showCount();
+      timeline.forget(r.id);
     }
 
     /** Select the call closest in time to `at` (0 when it was on the air then). */
@@ -2067,6 +2400,9 @@
     more.onclick = load;
     load();
     timeline.load();
+    // New recordings show up as they're stored, unless the page ends at an
+    // Until.
+    const stopLive = params.get('until') ? null : whenStored('recordings', () => { loadNew(); timeline.load(); });
 
     // A call picked on the timeline: play it from the table when it's
     // there (so next and previous follow the table), else on its own.
@@ -2078,7 +2414,7 @@
       if (i >= 0) { player.play(items, i, source); return; }
       try { player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the table, so there is no previous or next' }); } catch (_) { /* gone since */ }
     }
-    return () => timeline.dispose();
+    return () => { if (stopLive) stopLive(); timeline.dispose(); };
   }
 
   // ----- Packets -----
@@ -2195,13 +2531,14 @@
         const res = await api(`/packets?${q}`);
         let fresh = 0;
         if (older || newest === 0) {
+          if (!older) fresh = res.items.length;
           tbody.append(...res.items.map(row));
           if (res.items.length) oldest = res.items[res.items.length - 1].id;
           more.hidden = res.next_before_id === null;
         } else {
           const items = res.items.filter((p) => p.id > newest);
           fresh = items.length;
-          tbody.prepend(...items.map(row));
+          tbody.prepend(...items.map((p) => { const tr = row(p); tr.classList.add('fresh'); return tr; }));
         }
         if (res.items.length) newest = Math.max(newest, res.items[0].id);
         const n = tbody.children.length;
@@ -2236,14 +2573,12 @@
     more.onclick = () => load(true);
     load(false);
     timeline.load();
-    // New packets show up on top unless the page ends at an Until; the
-    // chart catches up at most once a minute.
-    let chartAt = Date.now();
-    const timer = params.get('until') ? null : setInterval(async () => {
-      const fresh = await load(false);
-      if (fresh && Date.now() - chartAt > 60e3) { chartAt = Date.now(); timeline.load(); }
-    }, 5000);
-    return () => { if (timer) clearInterval(timer); timeline.dispose(); };
+    // New packets show up on top, and on the chart, as they're stored,
+    // unless the page ends at an Until.
+    const stopLive = params.get('until') ? null : whenStored('packets', async () => {
+      if (await load(false)) timeline.load();
+    });
+    return () => { if (stopLive) stopLive(); timeline.dispose(); };
   }
 
   // ----- FT8 -----
