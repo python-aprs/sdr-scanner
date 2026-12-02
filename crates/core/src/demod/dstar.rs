@@ -1,12 +1,11 @@
 //! D-STAR channels: discriminator output into the GMSK receiver, one call
 //! at a time out (see [`crate::dstar`]).
 
-use super::{Call, CallInfo, Demod};
+use super::{Call, CallInfo, Demod, Input};
 use crate::config::Mode;
 use crate::dmr::vocoder::{self, Codec, FRAME_SAMPLES, Leveled, Vocoder};
 use crate::dstar::calls::{CallEvent, Calls};
 use crate::dstar::rx::{self, Receiver, RxEvent};
-use num_complex::Complex32;
 
 /// Makes calls, never channel audio: a recording is a call, header to end
 /// pattern, named by who made it.
@@ -80,8 +79,8 @@ impl DstarVoice {
 }
 
 impl Demod for DstarVoice {
-    fn process(&mut self, iq: &[Complex32], _open: bool, _audio: &mut Vec<f32>) {
-        self.rx.push(iq, &mut self.rx_events);
+    fn process(&mut self, input: &mut Input, _open: bool, _audio: &mut Vec<f32>) {
+        self.rx.push_phase(input.phase(), &mut self.rx_events);
         for e in self.rx_events.drain(..) {
             match &e {
                 RxEvent::Header { .. } => self.headers += 1,

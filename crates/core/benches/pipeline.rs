@@ -3,14 +3,17 @@
 //!     cargo bench -p scanner-core --bench pipeline
 //!
 //! Reports nanoseconds per input sample and the share of one core needed at
-//! 10 MS/s for: the forward FFT (analyzer), the detector, and one NBFM
-//! channel chain.
+//! 10 MS/s for: the forward FFT (analyzer), the detector, and one channel
+//! of each demodulator (extraction included).
 
 use num_complex::Complex32;
 use scanner_core::channelizer::{Analyzer, BankParams, Block, FilterBank};
 use scanner_core::config::{Mode, Slot, SlotOrigin};
+use scanner_core::demod::{
+    AfskPacket, AutoDetect, Demod, DmrVoice, DstarVoice, Input, NbfmVoice, YsfVoice,
+};
 use scanner_core::detector::{Detector, DetectorParams};
-use scanner_core::dsp::{Deemphasis, FmDiscriminator, HighPass, Resampler};
+use scanner_core::scanner::ScannerConfig;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -60,34 +63,43 @@ fn main() {
     }
     let det_s = t.elapsed().as_secs_f64();
 
-    // One channel chain.
+    // One channel per demodulator, extraction included: what a channel
+    // costs while it is open (on noise, so the digital receivers are
+    // searching for sync, their most expensive state).
     let mut bank = FilterBank::new(p, 25_000.0);
-    let mut ex = bank.extractor(312_500.0, 16e3);
-    let rate = ex.output_rate();
-    let mut disc = FmDiscriminator::new(rate, 5e3);
-    let mut de = Deemphasis::new(rate, 530e-6);
-    let mut rs = Resampler::new(rate, 8000.0, 3400.0, 1000.0);
-    let mut hp = HighPass::new(8000.0, 300.0);
-    let (mut iq, mut dm, mut au) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut t_ex, mut t_dm, mut t_rs) = (0.0, 0.0, 0.0);
-    for b in &blocks {
-        iq.clear();
-        dm.clear();
-        au.clear();
+    let slot = &plan[50];
+    let cfg = ScannerConfig::default();
+    type Make<'a> = Box<dyn Fn(f64) -> Box<dyn Demod> + 'a>;
+    let demods: Vec<(&str, Make)> = vec![
+        (
+            "NBFM",
+            Box::new(|r| Box::new(NbfmVoice::new(slot, r, &cfg))),
+        ),
+        (
+            "auto-detect",
+            Box::new(|r| Box::new(AutoDetect::new(slot, r, &cfg))),
+        ),
+        ("DMR", Box::new(|r| Box::new(DmrVoice::new(r)))),
+        ("System Fusion", Box::new(|r| Box::new(YsfVoice::new(r)))),
+        ("D-STAR", Box::new(|r| Box::new(DstarVoice::new(r)))),
+        ("AFSK1200", Box::new(|r| Box::new(AfskPacket::new(slot, r)))),
+    ];
+    let mut chains = Vec::new();
+    for (name, make) in &demods {
+        let mut ex = bank.extractor(312_500.0, 16e3);
+        let mut input = Input::new(ex.output_rate());
+        let mut d = make(ex.output_rate());
+        let mut audio = Vec::new();
         let t = Instant::now();
-        ex.process(b, &mut iq);
-        t_ex += t.elapsed().as_secs_f64();
-        let t = Instant::now();
-        disc.process(&iq, &mut dm);
-        de.process(&mut dm);
-        t_dm += t.elapsed().as_secs_f64();
-        let t = Instant::now();
-        rs.process(&dm, &mut au);
-        hp.process(&mut au);
-        t_rs += t.elapsed().as_secs_f64();
-        black_box(&au);
+        for b in &blocks {
+            ex.process(b, input.next_block());
+            d.process(&mut input, true, &mut audio);
+            black_box(d.take_frames());
+            black_box(d.take_calls());
+            audio.clear();
+        }
+        chains.push((*name, t.elapsed().as_secs_f64()));
     }
-    let ch_s = t_ex + t_dm + t_rs;
 
     let real = blocks.len() as f64 * p.block_secs();
     let show = |name: &str, s: f64| {
@@ -106,12 +118,12 @@ fn main() {
     );
     show("forward FFT", fft_s);
     show("detector (161 slots)", det_s);
-    show("one channel: extract", t_ex);
-    show("one channel: discriminator", t_dm);
-    show("one channel: resample+HPF", t_rs);
-    show("one channel: total", ch_s);
+    for (name, s) in &chains {
+        show(&format!("one channel: {name}"), *s);
+    }
+    let auto = chains[1].1;
     println!(
-        "estimated cores at 10 MS/s with 8 channels: {:.2}",
-        (fft_s + det_s + 8.0 * ch_s) / real
+        "estimated cores at 10 MS/s with 8 auto-detect channels: {:.2}",
+        (fft_s + det_s + 8.0 * auto) / real
     );
 }

@@ -1,12 +1,11 @@
 //! System Fusion channels: discriminator output into the C4FM receiver,
 //! one call at a time out (see [`crate::ysf`]).
 
-use super::{Call, CallInfo, Demod};
+use super::{Call, CallInfo, Demod, Input};
 use crate::config::Mode;
 use crate::dmr::vocoder::{self, FRAME_SAMPLES, Leveled, Vocoder};
 use crate::ysf::calls::{CallEvent, Calls};
 use crate::ysf::rx::{self, Receiver, RxFrame};
-use num_complex::Complex32;
 
 /// Makes calls, never channel audio: like DMR, a recording is a call
 /// (header to terminator), named by who made it.
@@ -79,8 +78,8 @@ impl YsfVoice {
 }
 
 impl Demod for YsfVoice {
-    fn process(&mut self, iq: &[Complex32], _open: bool, _audio: &mut Vec<f32>) {
-        self.rx.push(iq, &mut self.frames);
+    fn process(&mut self, input: &mut Input, _open: bool, _audio: &mut Vec<f32>) {
+        self.rx.push_filtered(input.c4fm(), &mut self.frames);
         self.received += self.frames.len() as u32;
         for f in self.frames.drain(..) {
             self.calls.push(&f, &mut self.events);

@@ -25,6 +25,8 @@ const SYNC_SCORE: f32 = 3.5;
 const LOST_AFTER: u32 = 20;
 const ROLL_OFF: f64 = 0.2;
 const RRC_SPAN: usize = 8;
+/// The 48 kHz resampler's transition width (Hz).
+const TRANSITION_HZ: f64 = 2000.0;
 
 /// One burst as received.
 #[derive(Debug, Clone)]
@@ -81,7 +83,11 @@ enum State {
     },
 }
 
-pub struct Receiver {
+/// The 4FSK front end DMR and System Fusion share: discriminator output
+/// in Hz, resampled to 48 kHz and matched-filtered with a root raised
+/// cosine (roll-off 0.2, 10 samples a symbol). One auto-detect channel
+/// runs it once for both receivers (see [`crate::demod::Input`]).
+pub struct Front {
     disc: FmDiscriminator,
     resamp: Resampler,
     rrc: Vec<f32>,
@@ -89,6 +95,60 @@ pub struct Receiver {
     hist: Vec<f32>,
     tmp: Vec<f32>,
     tmp2: Vec<f32>,
+}
+
+impl Front {
+    /// Fed channel IQ at `rate`.
+    pub fn new(rate: f64) -> Self {
+        let rrc = rrc(SPS, RRC_SPAN, ROLL_OFF);
+        Front {
+            disc: FmDiscriminator::new(rate, 1.0),
+            resamp: Resampler::new(rate, RATE, 4000.0, TRANSITION_HZ),
+            hist: vec![0.0; rrc.len() - 1],
+            rrc,
+            tmp: Vec::new(),
+            tmp2: Vec::new(),
+        }
+    }
+
+    /// Delay from channel IQ at `rate` to the filtered signal, 48 kHz
+    /// samples.
+    pub fn delay(rate: f64) -> f64 {
+        Resampler::delay_for(rate, RATE, TRANSITION_HZ) + (SPS * RRC_SPAN / 2) as f64
+    }
+
+    /// Channel IQ in, filtered 48 kHz signal appended to `out`.
+    pub fn process(&mut self, iq: &[Complex32], out: &mut Vec<f32>) {
+        self.tmp.clear();
+        self.disc.process(iq, &mut self.tmp);
+        self.filter(out);
+    }
+
+    /// Like [`Front::process`], from the channel's [`PhaseStep`] output.
+    pub fn process_phase(&mut self, phase: &[f32], out: &mut Vec<f32>) {
+        self.tmp.clear();
+        self.disc.scale(phase, &mut self.tmp);
+        self.filter(out);
+    }
+
+    fn filter(&mut self, out: &mut Vec<f32>) {
+        self.tmp2.clear();
+        self.resamp.process(&self.tmp, &mut self.tmp2);
+        let n = self.rrc.len();
+        self.hist.extend_from_slice(&self.tmp2);
+        out.reserve(self.tmp2.len());
+        for i in 0..self.tmp2.len() {
+            out.push(crate::dsp::dot(&self.hist[i..i + n], &self.rrc));
+        }
+        let drop = self.hist.len() - (n - 1);
+        self.hist.drain(..drop);
+    }
+}
+
+pub struct Receiver {
+    /// Its own front end, for [`Receiver::push`] (made on first use).
+    front: Option<Box<Front>>,
+    rate: f64,
     /// Filtered 48 kHz signal; `buf[0]` is sample `base`.
     buf: Vec<f32>,
     base: u64,
@@ -109,18 +169,13 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    /// Fed channel IQ at `rate`.
+    /// Fed channel IQ at `rate` ([`Receiver::push`]), or a [`Front`]'s
+    /// output for that rate ([`Receiver::push_filtered`]).
     pub fn new(rate: f64) -> Self {
-        let resamp = Resampler::new(rate, RATE, 4000.0, 2000.0);
-        let rrc = rrc(SPS, RRC_SPAN, ROLL_OFF);
-        let delay = resamp.delay_out() + (rrc.len() / 2) as f64;
+        let delay = Front::delay(rate);
         Receiver {
-            disc: FmDiscriminator::new(rate, 1.0),
-            resamp,
-            hist: vec![0.0; rrc.len() - 1],
-            rrc,
-            tmp: Vec::new(),
-            tmp2: Vec::new(),
+            front: None,
+            rate,
             buf: Vec::new(),
             base: 0,
             state: State::Search,
@@ -151,20 +206,19 @@ impl Receiver {
     }
 
     pub fn push(&mut self, iq: &[Complex32], out: &mut Vec<RxBurst>) {
-        self.tmp.clear();
-        self.disc.process(iq, &mut self.tmp);
-        self.tmp2.clear();
-        self.resamp.process(&self.tmp, &mut self.tmp2);
-        // Matched filter.
-        let n = self.rrc.len();
-        self.hist.extend_from_slice(&self.tmp2);
-        for i in 0..self.tmp2.len() {
-            let w = &self.hist[i..i + n];
-            let acc = crate::dsp::dot(w, &self.rrc);
-            self.buf.push(acc);
-        }
-        let drop = self.hist.len() - (n - 1);
-        self.hist.drain(..drop);
+        let mut buf = std::mem::take(&mut self.buf);
+        let rate = self.rate;
+        self.front
+            .get_or_insert_with(|| Box::new(Front::new(rate)))
+            .process(iq, &mut buf);
+        self.buf = buf;
+        self.run(out);
+    }
+
+    /// Take a block of [`Front`] output (the receiver's own front end must
+    /// not have been used).
+    pub fn push_filtered(&mut self, x: &[f32], out: &mut Vec<RxBurst>) {
+        self.buf.extend_from_slice(x);
         self.run(out);
     }
 

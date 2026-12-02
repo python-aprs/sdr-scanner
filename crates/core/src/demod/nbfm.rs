@@ -1,12 +1,11 @@
 //! NBFM voice: discriminator, noise squelch, squelch gate, de-emphasis,
 //! resampling to the audio rate, CTCSS/DCS tagging, high-pass, levelling.
 
-use super::{Demod, Levels, SquelchGate, Tags};
+use super::{Demod, Input, Levels, SquelchGate, Tags};
 use crate::config::Slot;
 use crate::dsp::{Agc, Deemphasis, FmDiscriminator, HighPass, NoiseSquelch, Resampler, soft_limit};
 use crate::scanner::ScannerConfig;
 use crate::tone::ToneDetector;
-use num_complex::Complex32;
 
 pub struct NbfmVoice {
     disc: FmDiscriminator,
@@ -103,10 +102,10 @@ impl Demod for NbfmVoice {
     /// neighbours are known (see [`SquelchGate`]), which keeps the
     /// discriminator's settling at key-up and its breakup at key-down out
     /// of the recording.
-    fn process(&mut self, iq: &[Complex32], open: bool, audio: &mut Vec<f32>) {
+    fn process(&mut self, input: &mut Input, open: bool, audio: &mut Vec<f32>) {
         let mut d = std::mem::take(&mut self.demod);
         d.clear();
-        self.disc.process(iq, &mut d);
+        self.disc.scale(input.phase(), &mut d);
         // The noise squelch measures every block, so its hysteresis follows
         // the signal even while the power squelch has it muted.
         let quiet = self.nsq.as_mut().is_none_or(|n| n.update(&d));

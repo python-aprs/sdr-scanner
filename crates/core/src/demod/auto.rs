@@ -19,11 +19,10 @@
 //! the carrier drops. Live listeners hear only the first few tens of ms,
 //! and a burst that never decodes is not recorded as FM.
 
-use super::{AfskPacket, Call, Demod, DmrVoice, DstarVoice, NbfmVoice, Tags, YsfVoice};
+use super::{AfskPacket, Call, Demod, DmrVoice, DstarVoice, Input, NbfmVoice, Tags, YsfVoice};
 use crate::afsk::Decoded;
 use crate::config::{Mode, Slot};
 use crate::scanner::ScannerConfig;
-use num_complex::Complex32;
 
 /// Unmuted FM audio before a detection that makes the FM recording worth
 /// keeping. A digital signal opens the FM squelch for its first few
@@ -101,13 +100,14 @@ impl AutoDetect {
 }
 
 impl Demod for AutoDetect {
-    fn process(&mut self, iq: &[Complex32], open: bool, audio: &mut Vec<f32>) {
+    fn process(&mut self, input: &mut Input, open: bool, audio: &mut Vec<f32>) {
+        let n = input.iq().len();
         let was_found = self.found.is_some();
         match self.found {
-            Some(i) => self.digital[i].process(iq, open, &mut Vec::new()),
+            Some(i) => self.digital[i].process(input, open, &mut Vec::new()),
             None => {
                 for (i, d) in self.digital.iter_mut().enumerate() {
-                    d.process(iq, open, &mut Vec::new());
+                    d.process(input, open, &mut Vec::new());
                     // Packet frames are only counted as they are taken.
                     self.frames.extend(d.take_frames());
                     if self.found.is_none() && d.detected().is_some() {
@@ -137,14 +137,14 @@ impl Demod for AutoDetect {
                 self.burst_len = 0;
             }
         }
-        self.burst_len += iq.len();
+        self.burst_len += n;
         if self.burst_len >= self.burst_max {
             self.burst = false;
         }
         if open {
             self.closed = 0;
         } else {
-            self.closed += iq.len();
+            self.closed += n;
             if self.closed >= self.burst_end {
                 self.burst = false;
             }
@@ -152,7 +152,7 @@ impl Demod for AutoDetect {
         // FM keeps running muted so its audio stays sample-aligned. Muting
         // this block also mutes the squelch gate's look-ahead behind it.
         self.fm
-            .process(iq, open && self.found.is_none() && !self.burst, audio);
+            .process(input, open && self.found.is_none() && !self.burst, audio);
         if !was_burst && self.burst && self.found.is_none() {
             let n = (PREAMBLE_LEAD_IN_SECS * self.audio_rate) as usize;
             let from = audio.len().saturating_sub(n);

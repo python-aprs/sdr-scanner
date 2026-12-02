@@ -13,12 +13,13 @@
 
 use super::frame::{self, FRAME_BITS, FRAME_SYMBOLS, SYNC, SYNC_SYMBOLS};
 use crate::dmr::burst::dibit_symbol;
-use crate::dmr::rx::rrc;
-use crate::dsp::{FmDiscriminator, Resampler};
+use crate::dmr::rx::Front;
 use num_complex::Complex32;
 
-pub const RATE: f64 = 48_000.0;
-pub const SPS: usize = 10;
+/// The DMR receiver's front end, rate and samples a symbol: C4FM is the
+/// same 4FSK at the same 4800 baud.
+pub const RATE: f64 = crate::dmr::rx::RATE;
+pub const SPS: usize = crate::dmr::rx::SPS;
 pub const FRAME_SAMPLES: u64 = (FRAME_SYMBOLS * SPS) as u64;
 /// Correlation of the received sync with the pattern needed to try a
 /// frame while searching, and to re-align on while locked.
@@ -54,12 +55,9 @@ fn sync_symbols() -> [f32; SYNC_SYMBOLS] {
 }
 
 pub struct Receiver {
-    disc: FmDiscriminator,
-    resamp: Resampler,
-    rrc: Vec<f32>,
-    hist: Vec<f32>,
-    tmp: Vec<f32>,
-    tmp2: Vec<f32>,
+    /// Its own front end, for [`Receiver::push`] (made on first use).
+    front: Option<Box<Front>>,
+    rate: f64,
     /// Filtered 48 kHz signal; `buf[0]` is sample `base`.
     buf: Vec<f32>,
     base: u64,
@@ -74,18 +72,12 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    /// Fed channel IQ at `rate`.
+    /// Fed channel IQ at `rate` ([`Receiver::push`]), or a DMR [`Front`]'s
+    /// output for that rate ([`Receiver::push_filtered`]).
     pub fn new(rate: f64) -> Self {
-        let resamp = Resampler::new(rate, RATE, 4000.0, 2000.0);
-        let rrc = rrc(SPS, 8, 0.2);
-        let delay = resamp.delay_out() + (rrc.len() / 2) as f64;
         Receiver {
-            disc: FmDiscriminator::new(rate, 1.0),
-            resamp,
-            hist: vec![0.0; rrc.len() - 1],
-            rrc,
-            tmp: Vec::new(),
-            tmp2: Vec::new(),
+            front: None,
+            rate,
             buf: Vec::new(),
             base: 0,
             state: State::Search,
@@ -93,7 +85,7 @@ impl Receiver {
             levels: (1.0, 0.0),
             lock: 0,
             sync: sync_symbols(),
-            delay,
+            delay: Front::delay(rate),
             syncs: 0,
         }
     }
@@ -108,18 +100,19 @@ impl Receiver {
     }
 
     pub fn push(&mut self, iq: &[Complex32], out: &mut Vec<RxFrame>) {
-        self.tmp.clear();
-        self.disc.process(iq, &mut self.tmp);
-        self.tmp2.clear();
-        self.resamp.process(&self.tmp, &mut self.tmp2);
-        let n = self.rrc.len();
-        self.hist.extend_from_slice(&self.tmp2);
-        for i in 0..self.tmp2.len() {
-            let w = &self.hist[i..i + n];
-            self.buf.push(crate::dsp::dot(w, &self.rrc));
-        }
-        let drop = self.hist.len() - (n - 1);
-        self.hist.drain(..drop);
+        let mut buf = std::mem::take(&mut self.buf);
+        let rate = self.rate;
+        self.front
+            .get_or_insert_with(|| Box::new(Front::new(rate)))
+            .process(iq, &mut buf);
+        self.buf = buf;
+        self.run(out);
+    }
+
+    /// Take a block of [`Front`] output (the receiver's own front end must
+    /// not have been used).
+    pub fn push_filtered(&mut self, x: &[f32], out: &mut Vec<RxFrame>) {
+        self.buf.extend_from_slice(x);
         self.run(out);
     }
 

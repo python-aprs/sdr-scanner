@@ -4,6 +4,7 @@
 
 use num_complex::Complex32;
 use std::f64::consts::PI;
+use std::sync::{Arc, Mutex};
 
 /// Zeroth-order modified Bessel function of the first kind (series form).
 fn bessel_i0(x: f64) -> f64 {
@@ -88,8 +89,10 @@ pub fn rational_ratio(in_rate: f64, out_rate: f64) -> (usize, usize) {
 pub struct Resampler {
     up: usize,
     down: usize,
-    /// `phases[p][k]` = prototype tap `k*up + p`, times `up`.
-    phases: Vec<Vec<f32>>,
+    /// Polyphase branches, `taps_per_phase` each: branch `p` holds
+    /// prototype taps `k*up + p`, times `up`, reversed. Shared by every
+    /// resampler of the same design (see [`Resampler::new`]).
+    phases: Arc<[f32]>,
     taps_per_phase: usize,
     /// Input history, newest last; length `taps_per_phase - 1` between calls.
     hist: Vec<f32>,
@@ -126,24 +129,26 @@ impl Resampler {
     /// `cutoff_hz` is the low-pass -6 dB point and `transition_hz` the full
     /// transition width (stopband edge = cutoff + transition / 2). Keep the
     /// stopband edge below the output Nyquist.
+    ///
+    /// The filter is designed once per set of arguments and then shared:
+    /// channels open with a resampler or several each, and designing one
+    /// (thousands of Kaiser taps) takes about a block's time on a Pi.
     pub fn new(in_rate: f64, out_rate: f64, cutoff_hz: f64, transition_hz: f64) -> Self {
+        type Key = [u64; 4];
+        static DESIGNS: Mutex<Vec<(Key, Arc<[f32]>)>> = Mutex::new(Vec::new());
         let (up, down) = rational_ratio(in_rate, out_rate);
-        let proto_rate = in_rate * up as f64;
-        let atten = 70.0;
-        let taps_per_phase = kaiser_taps(transition_hz / proto_rate, atten)
-            .div_ceil(up)
-            .max(2);
-        let ntaps = up * taps_per_phase;
-        let h = lowpass(cutoff_hz / proto_rate, ntaps, atten);
-        let mut phases = vec![vec![0.0f32; taps_per_phase]; up];
-        for (i, &v) in h.iter().enumerate() {
-            phases[i % up][i / up] = v * up as f32;
-        }
-        // Store each phase reversed so the inner loop is a forward dot product
-        // over the oldest-to-newest history window.
-        for p in &mut phases {
-            p.reverse();
-        }
+        let taps_per_phase = Self::taps_per_phase(in_rate, out_rate, transition_hz);
+        let key = [in_rate, out_rate, cutoff_hz, transition_hz].map(f64::to_bits);
+        let mut designs = DESIGNS.lock().unwrap_or_else(|e| e.into_inner());
+        let phases = match designs.iter().find(|(k, _)| *k == key) {
+            Some((_, p)) => p.clone(),
+            None => {
+                let p = Self::design(up, taps_per_phase, cutoff_hz / (in_rate * up as f64));
+                designs.push((key, p.clone()));
+                p
+            }
+        };
+        drop(designs);
         Resampler {
             up,
             down,
@@ -152,6 +157,36 @@ impl Resampler {
             hist: vec![0.0; taps_per_phase - 1],
             phase: 0,
         }
+    }
+
+    const ATTEN_DB: f64 = 70.0;
+
+    /// The polyphase branches of a low-pass at `cutoff` (cycles per
+    /// up-sampled sample), each reversed so the inner loop is a forward dot
+    /// product over the oldest-to-newest history window.
+    fn design(up: usize, taps_per_phase: usize, cutoff: f64) -> Arc<[f32]> {
+        let h = lowpass(cutoff, up * taps_per_phase, Self::ATTEN_DB);
+        let mut phases = vec![0.0f32; up * taps_per_phase];
+        for (i, &v) in h.iter().enumerate() {
+            let (p, k) = (i % up, i / up);
+            phases[p * taps_per_phase + (taps_per_phase - 1 - k)] = v * up as f32;
+        }
+        phases.into()
+    }
+
+    fn taps_per_phase(in_rate: f64, out_rate: f64, transition_hz: f64) -> usize {
+        let (up, _) = rational_ratio(in_rate, out_rate);
+        kaiser_taps(transition_hz / (in_rate * up as f64), Self::ATTEN_DB)
+            .div_ceil(up)
+            .max(2)
+    }
+
+    /// [`Resampler::delay_out`] of the resampler [`Resampler::new`] would
+    /// make, without designing its filter.
+    pub fn delay_for(in_rate: f64, out_rate: f64, transition_hz: f64) -> f64 {
+        let (up, down) = rational_ratio(in_rate, out_rate);
+        let t = Self::taps_per_phase(in_rate, out_rate, transition_hz);
+        (up * t - 1) as f64 / 2.0 / down as f64
     }
 
     pub fn ratio(&self) -> (usize, usize) {
@@ -177,7 +212,7 @@ impl Resampler {
         while m / self.up < n_in {
             let i = m / self.up;
             let p = m % self.up;
-            out.push(dot(&buf[i..i + t], &self.phases[p]));
+            out.push(dot(&buf[i..i + t], &self.phases[p * t..(p + 1) * t]));
             m += self.down;
         }
         self.phase = m - n_in * self.up;
@@ -577,31 +612,64 @@ pub fn soft_limit(x: f32) -> f32 {
     }
 }
 
+/// The phase step between successive samples (radians): an FM
+/// discriminator before scaling. One channel's demodulators share it (see
+/// [`crate::demod::Input`]) and each scales it with its own
+/// [`FmDiscriminator::scale`].
+#[derive(Debug, Clone)]
+pub struct PhaseStep {
+    prev: Complex32,
+}
+
+impl Default for PhaseStep {
+    fn default() -> Self {
+        PhaseStep {
+            prev: Complex32::new(1.0, 0.0),
+        }
+    }
+}
+
+impl PhaseStep {
+    pub fn process(&mut self, input: &[Complex32], out: &mut Vec<f32>) {
+        let mut prev = self.prev;
+        out.reserve(input.len());
+        for &x in input {
+            let d = x * prev.conj();
+            out.push(d.im.atan2(d.re));
+            prev = x;
+        }
+        self.prev = prev;
+    }
+}
+
 /// Polar FM discriminator: the phase step between successive samples,
 /// scaled so a deviation of `deviation_hz` gives an output of 1.0.
 #[derive(Debug, Clone)]
 pub struct FmDiscriminator {
-    prev: Complex32,
+    step: PhaseStep,
     gain: f32,
 }
 
 impl FmDiscriminator {
     pub fn new(rate: f64, deviation_hz: f64) -> Self {
         FmDiscriminator {
-            prev: Complex32::new(1.0, 0.0),
+            step: PhaseStep::default(),
             gain: (rate / (2.0 * PI * deviation_hz)) as f32,
         }
     }
 
     pub fn process(&mut self, input: &[Complex32], out: &mut Vec<f32>) {
-        let mut prev = self.prev;
-        out.reserve(input.len());
-        for &x in input {
-            let d = x * prev.conj();
-            out.push(d.im.atan2(d.re) * self.gain);
-            prev = x;
+        let start = out.len();
+        self.step.process(input, out);
+        for v in &mut out[start..] {
+            *v *= self.gain;
         }
-        self.prev = prev;
+    }
+
+    /// Scale a [`PhaseStep`] output as [`FmDiscriminator::process`] would
+    /// (the same result, bit for bit), appending to `out`.
+    pub fn scale(&self, phase: &[f32], out: &mut Vec<f32>) {
+        out.extend(phase.iter().map(|&p| p * self.gain));
     }
 }
 

@@ -34,6 +34,7 @@ pub use ysf::YsfVoice;
 use crate::afsk::Decoded;
 use crate::config::{Mode, Slot};
 use crate::dmr::AmbeFrame;
+use crate::dsp::PhaseStep;
 use crate::scanner::ScannerConfig;
 use crate::tone::Tone;
 use num_complex::Complex32;
@@ -95,6 +96,91 @@ pub enum Call {
     },
 }
 
+/// One block of a channel's IQ, and the signals its demodulators derive
+/// from it, each made once however many demodulators read it: an
+/// auto-detect channel's FM voice, packet and three digital receivers all
+/// start from the same discriminator, and DMR and System Fusion from the
+/// same 48 kHz matched filter.
+///
+/// A derived signal is made only for blocks someone asks for it, so a
+/// demodulator must ask every block from its first, and once it stops
+/// (a decoder auto-detect has given up on), never ask again.
+pub struct Input {
+    iq: Vec<Complex32>,
+    rate: f64,
+    step: PhaseStep,
+    phase: Vec<f32>,
+    has_phase: bool,
+    c4fm_front: Option<Box<crate::dmr::rx::Front>>,
+    c4fm: Vec<f32>,
+    has_c4fm: bool,
+}
+
+impl Input {
+    /// For channel IQ at `rate`.
+    pub fn new(rate: f64) -> Self {
+        Input {
+            iq: Vec::new(),
+            rate,
+            step: PhaseStep::default(),
+            phase: Vec::new(),
+            has_phase: false,
+            c4fm_front: None,
+            c4fm: Vec::new(),
+            has_c4fm: false,
+        }
+    }
+
+    /// Start the next block: returns the (cleared) IQ buffer to fill.
+    pub fn next_block(&mut self) -> &mut Vec<Complex32> {
+        self.has_phase = false;
+        self.has_c4fm = false;
+        self.iq.clear();
+        &mut self.iq
+    }
+
+    /// A block holding `iq` (for tests and tools that feed IQ directly).
+    pub fn load(&mut self, iq: &[Complex32]) -> &mut Self {
+        self.next_block().extend_from_slice(iq);
+        self
+    }
+
+    pub fn iq(&self) -> &[Complex32] {
+        &self.iq
+    }
+
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    /// The phase step per sample (radians, see [`PhaseStep`]); scale it
+    /// with [`crate::dsp::FmDiscriminator::scale`].
+    pub fn phase(&mut self) -> &[f32] {
+        if !self.has_phase {
+            self.phase.clear();
+            self.step.process(&self.iq, &mut self.phase);
+            self.has_phase = true;
+        }
+        &self.phase
+    }
+
+    /// The DMR / System Fusion 4FSK front end's output for this block (see
+    /// [`crate::dmr::rx::Front`]).
+    pub fn c4fm(&mut self) -> &[f32] {
+        if !self.has_c4fm {
+            self.phase();
+            let rate = self.rate;
+            let front = self
+                .c4fm_front
+                .get_or_insert_with(|| Box::new(crate::dmr::rx::Front::new(rate)));
+            self.c4fm.clear();
+            front.process_phase(&self.phase, &mut self.c4fm);
+            self.has_c4fm = true;
+        }
+        &self.c4fm
+    }
+}
+
 /// One mode's signal chain for one transmission, fed channel IQ at the
 /// extractor's output rate.
 pub trait Demod: Send {
@@ -102,7 +188,7 @@ pub trait Demod: Send {
     /// over its close threshold). Audio is appended to `audio`, at the
     /// scanner's audio rate, sample-aligned with the channel: muted spans
     /// are kept as silence so timing never slips.
-    fn process(&mut self, iq: &[Complex32], open: bool, audio: &mut Vec<f32>);
+    fn process(&mut self, input: &mut Input, open: bool, audio: &mut Vec<f32>);
 
     /// End of transmission: release anything held back, muted.
     fn flush(&mut self, audio: &mut Vec<f32>);
