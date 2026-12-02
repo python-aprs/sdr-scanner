@@ -593,7 +593,7 @@
       const playing = !audio.paused && !audio.ended;
       if (toggle.dataset.icon !== (playing ? 'pause' : 'play')) {
         toggle.dataset.icon = playing ? 'pause' : 'play';
-        toggle.replaceChildren(icon(toggle.dataset.icon));
+        toggle.replaceChildren(icon(toggle.dataset.icon, 22));
       }
       toggle.title = playing ? 'Pause' : 'Play';
       toggle.setAttribute('aria-label', toggle.title);
@@ -615,11 +615,12 @@
     next: 'M15.5 5H18v14h-2.5zM5 5.5v13l9.5-6.5z',
     volume: 'M4 9h4l5-4.5v15L8 15H4zM15.5 8.5a5 5 0 0 1 0 7l-1.2-1.2a3.3 3.3 0 0 0 0-4.6zM17.8 6.2a8.2 8.2 0 0 1 0 11.6l-1.2-1.2a6.5 6.5 0 0 0 0-9.2z',
   };
-  function icon(name) {
+  // One icon size for the whole transport row; play/pause a little larger.
+  function icon(name, size = 18) {
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '18'); svg.setAttribute('height', '18');
+    svg.setAttribute('width', String(size)); svg.setAttribute('height', String(size));
     svg.setAttribute('aria-hidden', 'true');
     const path = document.createElementNS(NS, 'path');
     path.setAttribute('d', ICONS[name]);
@@ -630,6 +631,10 @@
   $('#player-prev').replaceChildren(icon('prev'));
   $('#player-next').replaceChildren(icon('next'));
   $('#player-vol-icon').replaceChildren(icon('volume'));
+  // The Autoplay knob carries the same icons: pause when off, play when on.
+  function autoKnob() {
+    $('#player-auto-knob').replaceChildren(icon($('#player-auto').checked ? 'play' : 'pause'));
+  }
 
   /** m:ss for the player's clock. */
   function clock(secs) {
@@ -801,6 +806,8 @@
     // Autoplay: when a call ends, play the next (newer) one. Remembered.
     const auto = $('#player-auto');
     try { auto.checked = localStorage.getItem(AUTOPLAY_KEY) === '1'; } catch (_) { /* storage blocked */ }
+    autoKnob();
+    auto.addEventListener('change', autoKnob);
     auto.addEventListener('change', () => { try { localStorage.setItem(AUTOPLAY_KEY, auto.checked ? '1' : '0'); } catch (_) { /* storage blocked */ } });
     // Recording volume, separate from live audio's. Remembered.
     const vol = $('#player-vol');

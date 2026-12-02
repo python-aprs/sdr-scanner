@@ -303,7 +303,7 @@ dl.kv dd { margin: 0; }
 .player audio { display: none; }
 .player-freq { font-weight: 650; font-size: 15px; }
 .player-meta { color: var(--muted); font-size: 12.5px; }
-.player-source { margin-top: 3px; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.player-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .player-source[hidden] { display: none; }
 #player-close { width: 28px; height: 26px; padding: 0; font-size: 12px; flex: none; }
 .player-controls { position: relative; display: flex; flex-direction: column; gap: 4px; }
@@ -315,7 +315,8 @@ dl.kv dd { margin: 0; }
 .player-transport .icon-btn:focus:not(:focus-visible) { border-color: transparent; }
 #player-toggle { width: 36px; height: 36px; border-radius: 50%; font-size: 15px; background: var(--accent); color: var(--accent-ink); }
 #player-toggle:hover { filter: brightness(1.08); }
-.player-track { font-size: 12px; color: var(--text); margin: 0 6px; white-space: nowrap; }
+.player-list { display: flex; align-items: center; gap: 8px; margin-top: 3px; max-width: 100%; min-width: 0; }
+.player-track { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .player-seekrow { display: flex; align-items: center; gap: 12px; }
 .player-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
 /* Range inputs drawn as thin tracks filled to --pct in the accent colour.
@@ -334,12 +335,10 @@ dl.kv dd { margin: 0; }
    the right when on. */
 .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: var(--muted); white-space: nowrap; user-select: none; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.switch .track { position: relative; width: 36px; height: 16px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); transition: background 0.15s; }
-.switch .knob { position: absolute; top: 50%; left: -2px; width: 20px; height: 20px; border-radius: 50%; transform: translateY(-50%); background: var(--muted); color: var(--panel); display: grid; place-items: center; font-size: 9px; transition: left 0.15s, background 0.15s; }
-.switch .knob::before { content: ''; width: 9px; height: 10px; background: linear-gradient(to right, currentColor 0 3px, transparent 3px 6px, currentColor 6px 9px); }
+.switch .track { position: relative; width: 46px; height: 20px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); transition: background 0.15s; }
+.switch .knob { position: absolute; top: 50%; left: -3px; width: 26px; height: 26px; border-radius: 50%; transform: translateY(-50%); background: var(--muted); color: var(--panel); display: grid; place-items: center; transition: left 0.15s, background 0.15s; }
 .switch input:checked + .track { background: color-mix(in srgb, var(--bad) 30%, var(--panel-2)); border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
-.switch input:checked + .track .knob { left: 18px; background: var(--bad); color: #fff; }
-.switch input:checked + .track .knob::before { width: 9px; height: 10px; margin-left: 2px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.switch input:checked + .track .knob { left: 23px; background: var(--bad); color: #fff; }
 .switch input:checked ~ .switch-label { color: var(--text); }
 .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .switch .track, .switch .knob { transition: none; } }
@@ -391,8 +390,7 @@ body.has-live main { padding-bottom: 240px; }
   .player-info .player-meta { white-space: normal; }
   .player .switch-label { display: none; }
   #player-vol { width: 72px; }
-  .player-track, .player-time { font-size: 11.5px; }
-  .player-track { margin: 0 2px; }
+  .player-time { font-size: 11.5px; }
   body.has-player main { padding-bottom: 170px; }
   body.has-live main { padding-bottom: 320px; }
   th, td { padding: 7px 9px; }

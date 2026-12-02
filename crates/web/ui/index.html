@@ -39,7 +39,10 @@
     <div class="player-info">
       <span class="player-freq mono" id="player-freq"></span>
       <span class="player-meta" id="player-meta"></span>
-      <span class="player-source" id="player-source" hidden></span>
+      <div class="player-list">
+        <span class="player-source" id="player-source" hidden></span>
+        <span class="player-track mono" id="player-track" title=""></span>
+      </div>
     </div>
     <span id="player-unmute" hidden></span>
     <button type="button" class="icon-btn" id="player-close" title="Close player" aria-label="Close player">&#x2715;</button>
@@ -58,10 +61,9 @@
         <span class="vol-icon" id="player-vol-icon" aria-hidden="true"></span>
         <input type="range" id="player-vol" min="0" max="1" step="0.05" value="1" aria-label="Recording volume">
       </label>
-      <span class="player-track mono" id="player-track" title=""></span>
       <label class="switch" title="Autoplay: when a call ends, play the next (newer) one">
         <input type="checkbox" role="switch" id="player-auto">
-        <span class="track" aria-hidden="true"><span class="knob"></span></span>
+        <span class="track" aria-hidden="true"><span class="knob" id="player-auto-knob"></span></span>
         <span class="switch-label">Autoplay</span>
       </label>
     </div>
