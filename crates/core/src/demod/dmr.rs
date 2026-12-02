@@ -1,12 +1,11 @@
 //! DMR channels: discriminator output into the DMR receiver, calls out per
 //! timeslot (see [`crate::dmr`]).
 
-use super::{Call, CallInfo, Demod};
+use super::{Call, CallInfo, Demod, Input};
 use crate::config::Mode;
 use crate::dmr::calls::{CallEvent, Calls};
 use crate::dmr::rx::{self, Receiver, RxBurst};
 use crate::dmr::vocoder::{self, FRAME_SAMPLES, Leveled, Vocoder};
-use num_complex::Complex32;
 
 /// Makes calls, never channel audio: one channel can carry two calls at
 /// once (a repeater's two timeslots), so each is its own recording.
@@ -84,8 +83,8 @@ impl DmrVoice {
 }
 
 impl Demod for DmrVoice {
-    fn process(&mut self, iq: &[Complex32], _open: bool, _audio: &mut Vec<f32>) {
-        self.rx.push(iq, &mut self.bursts);
+    fn process(&mut self, input: &mut Input, _open: bool, _audio: &mut Vec<f32>) {
+        self.rx.push_filtered(input.c4fm(), &mut self.bursts);
         for b in self.bursts.drain(..) {
             self.grid_syncs += (b.sync.is_some() && b.frame > 0) as u32;
             self.calls.push(&b, &mut self.events);
@@ -123,11 +122,13 @@ mod tests {
     use super::*;
     use crate::dmr::burst::Source;
     use crate::dmr::tx::{self, TxCall};
+    use num_complex::Complex32;
 
     fn run(iq: &[Complex32], rate: f64) -> DmrVoice {
         let mut d = DmrVoice::new(rate);
+        let mut input = Input::new(rate);
         for c in iq.chunks(2000) {
-            d.process(c, true, &mut Vec::new());
+            d.process(input.load(c), true, &mut Vec::new());
         }
         d
     }
@@ -163,8 +164,9 @@ mod tests {
         }
         // Not even for a moment, as auto-detect checks after every block.
         let mut d = DmrVoice::new(rate);
+        let mut input = Input::new(rate);
         for c in iq.chunks(500) {
-            d.process(c, true, &mut Vec::new());
+            d.process(input.load(c), true, &mut Vec::new());
             assert_eq!(d.detected(), None);
         }
         d.flush(&mut Vec::new());

@@ -11,7 +11,7 @@
 //! sideband lands on positive frequencies for USB and negative ones for
 //! LSB, and the real part is the speech either way.
 
-use super::{Demod, Levels, SquelchGate};
+use super::{Demod, Input, Levels, SquelchGate};
 use crate::config::Slot;
 use crate::dsp::{Resampler, soft_limit};
 use crate::scanner::ScannerConfig;
@@ -93,7 +93,8 @@ impl SsbVoice {
 }
 
 impl Demod for SsbVoice {
-    fn process(&mut self, iq: &[Complex32], open: bool, audio: &mut Vec<f32>) {
+    fn process(&mut self, input: &mut Input, open: bool, audio: &mut Vec<f32>) {
+        let iq = input.iq();
         // Hold the squelch over the gaps between words.
         if open {
             self.hold = self.hold_len;
@@ -319,8 +320,9 @@ mod tests {
         let cfg = ScannerConfig::default();
         let mut d = SsbVoice::new(&slot(mode), rate, &cfg);
         let mut out = Vec::new();
+        let mut input = Input::new(rate);
         for chunk in x.chunks(375) {
-            d.process(chunk, true, &mut out);
+            d.process(input.load(chunk), true, &mut out);
         }
         d.flush(&mut out);
         out

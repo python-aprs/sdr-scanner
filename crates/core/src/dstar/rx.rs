@@ -11,7 +11,7 @@
 
 use super::frame::{self, DATA_SYNC, END, FRAME_BITS, FRAME_SYNC, SUPERFRAME, pattern_bits};
 use super::header::{self, HEADER_BITS, HEADER_BYTES};
-use crate::dsp::{FmDiscriminator, Resampler};
+use crate::dsp::{FmDiscriminator, PhaseStep, Resampler};
 use num_complex::Complex32;
 
 pub const RATE: f64 = 48_000.0;
@@ -57,6 +57,10 @@ enum State {
 }
 
 pub struct Receiver {
+    /// Phase steps for [`Receiver::push`]; [`Receiver::push_phase`] takes
+    /// the channel's shared ones instead.
+    step: PhaseStep,
+    phase: Vec<f32>,
     disc: FmDiscriminator,
     resamp: Resampler,
     avg: Vec<f32>,
@@ -74,6 +78,9 @@ pub struct Receiver {
     held_from: u64,
     fs: [f32; 24],
     ds: [f32; 24],
+    /// Sum and sum of squares of `fs` and `ds`.
+    fs_sums: (f32, f32),
+    ds_sums: (f32, f32),
     delay: f64,
     pub syncs: u64,
 }
@@ -84,11 +91,18 @@ fn signs(p: u64) -> [f32; 24] {
     std::array::from_fn(|i| if b[i] == 1 { -1.0 } else { 1.0 })
 }
 
+/// Sum and sum of squares, in [`Receiver::fit`]'s order.
+fn sums(s: &[f32; 24]) -> (f32, f32) {
+    s.iter().fold((0.0, 0.0), |(a, b), &v| (a + v, b + v * v))
+}
+
 impl Receiver {
     pub fn new(rate: f64) -> Self {
         let resamp = Resampler::new(rate, RATE, 3000.0, 2000.0);
         let delay = resamp.delay_out() + (SPS as f64 - 1.0) / 2.0;
         Receiver {
+            step: PhaseStep::default(),
+            phase: Vec::new(),
             disc: FmDiscriminator::new(rate, 1.0),
             resamp,
             avg: vec![0.0; SPS - 1],
@@ -105,6 +119,8 @@ impl Receiver {
             held_from: 0,
             fs: signs(FRAME_SYNC),
             ds: signs(DATA_SYNC),
+            fs_sums: sums(&signs(FRAME_SYNC)),
+            ds_sums: sums(&signs(DATA_SYNC)),
             delay,
             syncs: 0,
         }
@@ -115,8 +131,18 @@ impl Receiver {
     }
 
     pub fn push(&mut self, iq: &[Complex32], out: &mut Vec<RxEvent>) {
+        let mut phase = std::mem::take(&mut self.phase);
+        phase.clear();
+        self.step.process(iq, &mut phase);
+        self.push_phase(&phase, out);
+        self.phase = phase;
+    }
+
+    /// Take a block of the channel's [`PhaseStep`] output (instead of
+    /// [`Receiver::push`], never both).
+    pub fn push_phase(&mut self, phase: &[f32], out: &mut Vec<RxEvent>) {
         self.tmp.clear();
-        self.disc.process(iq, &mut self.tmp);
+        self.disc.scale(phase, &mut self.tmp);
         self.tmp2.clear();
         self.resamp.process(&self.tmp, &mut self.tmp2);
         self.avg.extend_from_slice(&self.tmp2);
@@ -158,6 +184,33 @@ impl Receiver {
         let r = cxs / (cxx * css).sqrt();
         let a = cxs / css;
         (r, (sx - a * ss) / n)
+    }
+
+    /// [`Receiver::fit`]'s correlation with both sync patterns at once, as
+    /// the search needs at every sample: the received bits' sums are
+    /// shared (and summed in the same order, so the results are the same).
+    fn search_r(&self, pos: u64) -> (f32, f32) {
+        let n = 24.0;
+        let at = (pos - self.base) as usize;
+        let x = &self.buf[at..at + 23 * SPS + 1];
+        let (mut sx, mut sxx, mut sxf, mut sxd) = (0f32, 0f32, 0f32, 0f32);
+        for i in 0..24 {
+            let v = x[i * SPS];
+            sx += v;
+            sxx += v * v;
+            sxf += v * self.fs[i];
+            sxd += v * self.ds[i];
+        }
+        let cxx = sxx - sx * sx / n;
+        if cxx <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let r = |sxs: f32, (ss, sss): (f32, f32)| {
+            let cxs = sxs - sx * ss / n;
+            let css = sss - ss * ss / n;
+            cxs / (cxx * css).sqrt()
+        };
+        (r(sxf, self.fs_sums), r(sxd, self.ds_sums))
     }
 
     fn bits<const N: usize>(&self, pos: u64) -> [u8; N] {
@@ -216,8 +269,7 @@ impl Receiver {
                     let need = Self::SYNC + (HEADER_BITS * SPS) as u64 + 16;
                     let mut found = None;
                     while self.scan + need <= self.end() {
-                        let (rf, _) = self.fit(self.scan, &self.fs);
-                        let (rd, _) = self.fit(self.scan, &self.ds);
+                        let (rf, rd) = self.search_r(self.scan);
                         if rf.abs() >= SEARCH_R || rd.abs() >= SEARCH_R {
                             let header = rf.abs() >= rd.abs();
                             let s = if header { self.fs } else { self.ds };

@@ -4,8 +4,7 @@
 use super::Output;
 use crate::channelizer::{Block, Extractor};
 use crate::config::Slot;
-use crate::demod::Demod;
-use num_complex::Complex32;
+use crate::demod::{Demod, Input};
 
 pub(super) struct Channel {
     pub id: u64,
@@ -34,7 +33,8 @@ pub(super) struct Channel {
     pub audio: bool,
     /// Digital calls being recorded, by the demodulator's call key.
     pub calls: [Option<CallRec>; 2],
-    iq: Vec<Complex32>,
+    /// The block being demodulated.
+    input: Input,
 }
 
 /// A digital call's recording.
@@ -60,11 +60,12 @@ impl Channel {
         audio_t0: i64,
     ) -> Self {
         let audio = demod.records_audio();
+        let rate = extractor.output_rate();
         Channel {
             id,
             slot,
             tuned,
-            rate: extractor.output_rate(),
+            rate,
             extractor,
             demod,
             audio_t0,
@@ -74,15 +75,14 @@ impl Channel {
             live_sent: None,
             audio,
             calls: [None, None],
-            iq: Vec::new(),
+            input: Input::new(rate),
         }
     }
 
     /// Demodulate one block; `open` is the power squelch for it.
     pub fn process(&mut self, block: &Block, open: bool) {
-        self.iq.clear();
-        self.extractor.process(block, &mut self.iq);
-        self.demod.process(&self.iq, open, &mut self.pending);
+        self.extractor.process(block, self.input.next_block());
+        self.demod.process(&mut self.input, open, &mut self.pending);
     }
 
     pub fn records_audio(&self) -> bool {

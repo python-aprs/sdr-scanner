@@ -1,10 +1,9 @@
 //! AFSK1200 packet channels: discriminator output into the AX.25 decoder.
 
-use super::Demod;
+use super::{Demod, Input};
 use crate::afsk::{AfskDecoder, Decoded};
 use crate::config::{Mode, Slot};
 use crate::dsp::FmDiscriminator;
-use num_complex::Complex32;
 
 /// Makes frames, never audio. The FCS decides what is a packet, so it
 /// needs no squelch.
@@ -28,9 +27,9 @@ impl AfskPacket {
 }
 
 impl Demod for AfskPacket {
-    fn process(&mut self, iq: &[Complex32], _open: bool, _audio: &mut Vec<f32>) {
+    fn process(&mut self, input: &mut Input, _open: bool, _audio: &mut Vec<f32>) {
         self.demod.clear();
-        self.disc.process(iq, &mut self.demod);
+        self.disc.scale(input.phase(), &mut self.demod);
         self.decoder.push(&self.demod);
     }
 
