@@ -754,7 +754,13 @@ mod tests {
             (2, vec![0.05; 8000]),
             (
                 3,
-                scanner_core::cw::synth(8000.0, "W7ABC/R", 20.0, 1000.0, 0.2),
+                // A recording carries a little silence around an ID.
+                [
+                    vec![0.0; 800],
+                    scanner_core::cw::synth(8000.0, "W7ABC/R", 20.0, 1000.0, 0.2),
+                    vec![0.0; 800],
+                ]
+                .concat(),
             ),
         ] {
             r.handle(Output::Open(TxStart {
