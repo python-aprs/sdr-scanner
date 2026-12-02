@@ -31,16 +31,44 @@
 </header>
 <main id="view" tabindex="-1"></main>
 <footer class="player" id="player" hidden>
-  <div class="player-info">
-    <span class="player-freq mono" id="player-freq"></span>
-    <span class="player-meta" id="player-meta"></span>
+  <div class="player-live" id="player-live" hidden>
+    <div class="player-live-head" id="player-live-head"></div>
+    <ul class="active-list live-calls" id="player-calls" aria-live="polite"></ul>
+  </div>
+  <div class="player-head">
+    <div class="player-info">
+      <span class="player-freq mono" id="player-freq"></span>
+      <span class="player-meta" id="player-meta"></span>
+      <div class="player-list">
+        <span class="player-source" id="player-source" hidden></span>
+        <span class="player-track mono" id="player-track" title=""></span>
+      </div>
+    </div>
+    <span id="player-unmute" hidden></span>
+    <button type="button" class="icon-btn" id="player-close" title="Close player" aria-label="Close player">&#x2715;</button>
   </div>
   <div class="player-controls">
-    <button type="button" class="icon-btn" id="player-prev" title="Previous (older)" aria-label="Previous">&#x23EE;</button>
-    <audio id="audio" controls preload="none"></audio>
-    <button type="button" class="icon-btn" id="player-next" title="Next (newer)" aria-label="Next">&#x23ED;</button>
-    <label class="check"><input type="checkbox" id="player-auto"> Play next</label>
-    <button type="button" class="icon-btn" id="player-close" title="Close player" aria-label="Close player">&#x2715;</button>
+    <div class="player-seekrow">
+      <input type="range" id="player-seek" min="0" max="0" step="0.01" value="0" aria-label="Seek">
+      <span class="player-time mono" id="player-time">0:00 / 0:00</span>
+    </div>
+    <div class="player-transport">
+      <button type="button" class="icon-btn" id="player-prev" aria-label="Previous (older)">&#x23EE;&#xFE0E;</button>
+      <button type="button" class="icon-btn" id="player-toggle" aria-label="Play">&#x25B6;&#xFE0E;</button>
+      <button type="button" class="icon-btn" id="player-next" aria-label="Next (newer)">&#x23ED;&#xFE0E;</button>
+      <span class="spacer"></span>
+      <label class="player-vol" title="Recording volume">
+        <span class="vol-icon" id="player-vol-icon" aria-hidden="true"></span>
+        <input type="range" id="player-vol" min="0" max="1" step="0.05" value="1" aria-label="Recording volume">
+      </label>
+      <label class="switch" title="Autoplay: when a call ends, play the next (newer) one">
+        <input type="checkbox" role="switch" id="player-auto">
+        <span class="track" aria-hidden="true"><span class="knob" id="player-auto-knob"></span></span>
+        <span class="switch-label">Autoplay</span>
+      </label>
+    </div>
+    <div class="player-note" id="player-note" hidden>Playback disabled while streaming</div>
+    <audio id="audio" preload="none"></audio>
   </div>
 </footer>
 <noscript><p class="notice">The scanner's web interface needs JavaScript. The API is at <code>/api/v1</code>.</p></noscript>

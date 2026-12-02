@@ -275,7 +275,8 @@
     ctx: null,
     master: null,
     volume: 0.8,
-    streams: new Map(),     // id -> {freq, decoder, next}
+    streams: new Map(),     // id -> {freq, decoder, next, started}
+    tail: 0,                // audio clock time the last scheduled sound ends
     retry: 1000,
     listeners: new Set(),   // fn() on any change
 
@@ -375,19 +376,21 @@
       };
     },
     start(m) {
-      const st = { freq: m.freq_hz, next: 0, decoder: null };
+      const st = { freq: m.freq_hz, next: 0, decoder: null, started: Date.now() };
       st.decoder = new AudioDecoder({
         output: (data) => this.play(st, data),
         error: () => {},
       });
       st.decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
       this.streams.set(m.id, st);
+      duck.start();
       this.changed();
     },
     end(id) {
       const st = this.streams.get(id);
       if (!st) return;
       this.streams.delete(id);
+      if (!this.streams.size) duck.end();
       st.decoder.flush().catch(() => {}).finally(() => { try { st.decoder.close(); } catch (_) { /* closed */ } });
       this.changed();
     },
@@ -405,7 +408,12 @@
       src.connect(this.master);
       src.start(st.next);
       st.next += buf.duration;
+      this.tail = Math.max(this.tail, st.next);
     },
+    /** Seconds of live audio still queued to play. */
+    queued() { return this.ctx ? Math.max(0, this.tail - this.ctx.currentTime) : 0; },
+    /** Whether live audio is actually reaching the speakers. */
+    audible() { return !!this.ctx && this.ctx.state === 'running' && !this.muted; },
     playing() { return [...this.streams.values()].map((s) => s.freq); },
     isPlaying(hz) { return this.playing().some((f) => Math.abs(f - hz) <= MATCH_HZ); },
     changed() { for (const fn of this.listeners) fn(); },
@@ -414,6 +422,19 @@
   // After a reload the audio clock waits for a click (autoplay rules).
   for (const ev of ['pointerdown', 'keydown']) {
     document.addEventListener(ev, () => { if (listen.ctx && listen.wants()) listen.unlock(); }, { capture: true });
+  }
+
+  const hpTitle = {
+    default: 'Default: plays in Best and All. Click to pin',
+    pin: 'Pinned: always plays. Click to mute',
+    mute: 'Muted: never plays. Click for default',
+  };
+  function speakerButton() {
+    return h('button', {
+      type: 'button', class: `icon-btn speaker${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
+      title: listen.muted ? 'All audio muted. Click to unmute' : 'Mute all audio',
+      'aria-label': 'Mute all', onclick: () => listen.toggleMute(),
+    }, listen.muted ? '\u{1F507}' : '\u{1F50A}');
   }
 
   function listenControls() {
@@ -433,11 +454,7 @@
             onclick: () => listen.setMode(m) }, t)));
       const vol = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(listen.volume), 'aria-label': 'Volume', class: 'vol' });
       vol.oninput = () => listen.setVolume(Number(vol.value));
-      const speaker = h('button', {
-        type: 'button', class: `icon-btn speaker${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
-        title: listen.muted ? 'All audio muted. Click to unmute' : 'Mute all audio',
-        'aria-label': 'Mute all', onclick: () => listen.toggleMute(),
-      }, listen.muted ? '\u{1F507}' : '\u{1F50A}');
+      const speaker = speakerButton();
       fill(wrap, seg,
         listen.suspended() ? h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio') : null,
         h('span', { class: 'spacer' }), speaker, vol);
@@ -499,43 +516,313 @@
     try { return document.createElement('audio').canPlayType('audio/ogg; codecs=opus') !== ''; } catch (_) { return false; }
   })();
   const playUrl = (r) => (r.opus_path && playsOpus ? r.audio_url : r.wav_url);
+  // The playlist is the list a recording was started from (newest first),
+  // with a source saying which filters made it and how to fetch more of
+  // it: "next" is newer (index - 1), "previous" older (index + 1).
+  const AUTOPLAY_KEY = 'scanner.autoplay';
   const player = {
     list: [], index: -1,
-    play(list, index) {
+    source: null,  // { label, title, more?: () => Promise<boolean>, hasMore?: () => bool }
+    open: false,   // a recording is loaded (the bar can also be up for live audio alone)
+    play(list, index, source) {
       this.list = list; this.index = index;
+      if (source !== undefined) this.source = source || null;
       const r = list[index];
       if (!r) return;
       const audio = $('#audio');
+      duck.release();
       audio.src = playUrl(r);
       audio.play().catch(() => {});
-      $('#player').hidden = false;
-      document.body.classList.add('has-player');
+      this.open = true;
+      liveBar.render();
       $('#player-freq').textContent = `${MHZ(r.freq_hz)} MHz`;
       const when = nsDate(r.start_ns);
-      $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, fmtSecs(r.audio_secs), callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`]
+      $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`]
         .filter(Boolean).join(' · ');
+      this.dur = r.audio_secs || 0;
+      this.renderNav();
+      this.renderTime();
       document.querySelectorAll('tr.playing, li.playing').forEach((el) => el.classList.remove('playing'));
       document.querySelectorAll(`[data-rec="${r.id}"]`).forEach((el) => el.classList.add('playing'));
     },
-    step(d) {
-      // The list is newest first, so "next" (newer) is index - 1.
-      const i = this.index - d;
+    /** d = +1 for newer, -1 for older; fetches more of the list at the old end. */
+    async step(d) {
+      let i = this.index - d;
+      if (i >= this.list.length && this.source && this.source.hasMore && this.source.hasMore()) {
+        const btn = $('#player-prev');
+        btn.disabled = true;
+        try { await this.source.more(); } catch (_) { /* stays put */ }
+        i = this.index - d;
+      }
       if (i >= 0 && i < this.list.length) this.play(this.list, i);
+      else this.renderNav();
+    },
+    newer() { return Math.max(0, this.index); },
+    older() { return Math.max(0, this.list.length - 1 - this.index); },
+    /** Track n of total, counted from the oldest call in the list: going
+     * back past 1 fetches older calls, which renumbers the same call. */
+    renderNav() {
+      const more = !!(this.source && this.source.hasMore && this.source.hasMore());
+      const older = this.older(), newer = this.newer();
+      const prev = $('#player-prev'), next = $('#player-next');
+      prev.disabled = older === 0 && !more;
+      next.disabled = newer === 0;
+      prev.title = older ? 'Previous (older)' : more ? 'Previous: loads older calls' : 'No older calls';
+      next.title = newer ? 'Next (newer)' : 'No newer calls';
+      const track = $('#player-track');
+      const n = this.list.length;
+      track.textContent = n ? `${fmtCount(n - this.index)}/${fmtCount(n)}` : '';
+      track.title = `${older} older and ${newer} newer in this list${more ? ', and more older ones to load' : ''}`;
+      const src = $('#player-source');
+      src.hidden = !this.source;
+      if (this.source) {
+        src.textContent = this.source.filtered ? `Filtered: ${this.source.label}` : this.source.label;
+        src.title = this.source.title || `Previous and next follow: ${this.source.label}`;
+      }
+    },
+    renderTime() {
+      const audio = $('#audio');
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : this.dur;
+      const t = Math.min(audio.currentTime || 0, dur || Infinity);
+      const seek = $('#player-seek');
+      seek.max = String(dur || 0);
+      if (!this.seeking) seek.value = String(t);
+      seek.style.setProperty('--pct', `${dur ? (t / dur) * 100 : 0}%`);
+      $('#player-time').textContent = `${clock(t)} / ${clock(dur)}`;
+      const toggle = $('#player-toggle');
+      const playing = !audio.paused && !audio.ended;
+      if (toggle.dataset.icon !== (playing ? 'pause' : 'play')) {
+        toggle.dataset.icon = playing ? 'pause' : 'play';
+        toggle.replaceChildren(icon(toggle.dataset.icon, 22));
+      }
+      toggle.title = playing ? 'Pause' : 'Play';
+      toggle.setAttribute('aria-label', toggle.title);
     },
     close() {
       const audio = $('#audio');
+      duck.release();
       audio.pause(); audio.removeAttribute('src'); audio.load();
-      $('#player').hidden = true;
-      document.body.classList.remove('has-player');
+      this.open = false;
+      liveBar.render();
     },
   };
+  // Transport icons as inline SVG, so they share one size and weight
+  // (the Unicode glyphs differ from font to font).
+  const ICONS = {
+    play: 'M8 5.5v13l11-6.5z',
+    pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
+    prev: 'M6 5h2.5v14H6zM19 5.5v13L9.5 12z',
+    next: 'M15.5 5H18v14h-2.5zM5 5.5v13l9.5-6.5z',
+    volume: 'M4 9h4l5-4.5v15L8 15H4zM15.5 8.5a5 5 0 0 1 0 7l-1.2-1.2a3.3 3.3 0 0 0 0-4.6zM17.8 6.2a8.2 8.2 0 0 1 0 11.6l-1.2-1.2a6.5 6.5 0 0 0 0-9.2z',
+  };
+  // One icon size for the whole transport row; play/pause a little larger.
+  function icon(name, size = 18) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(size)); svg.setAttribute('height', String(size));
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', ICONS[name]);
+    path.setAttribute('fill', 'currentColor');
+    svg.append(path);
+    return svg;
+  }
+  $('#player-prev').replaceChildren(icon('prev'));
+  $('#player-next').replaceChildren(icon('next'));
+  $('#player-vol-icon').replaceChildren(icon('volume'));
+  // The Autoplay knob carries the same icons: pause when off, play when on.
+  function autoKnob() {
+    $('#player-auto-knob').replaceChildren(icon($('#player-auto').checked ? 'play' : 'pause'));
+  }
+
+  /** m:ss for the player's clock. */
+  function clock(secs) {
+    const s = Math.max(0, Math.floor(secs || 0));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  // A live transmission interrupts a recording: pause it while live audio
+  // plays, and pick it up again RESUME_MS after the last of it is heard.
+  // Pressing play (or picking another recording) meanwhile hands control
+  // back to the person until the next transmission starts.
+  const RESUME_MS = 2000;
+  const duck = {
+    held: false,      // we paused the recording and owe it a resume
+    timer: null,
+    start() {
+      clearTimeout(this.timer); this.timer = null;
+      const audio = $('#audio');
+      if (player.open && !audio.paused && listen.audible()) {
+        this.held = true;
+        audio.pause();
+      }
+      liveBar.render();
+    },
+    end() {
+      if (!this.held) return;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        if (!this.held || listen.streams.size) return;
+        this.held = false;
+        $('#audio').play().catch(() => {});
+        liveBar.render();
+      }, listen.muted ? 0 : listen.queued() * 1000 + RESUME_MS);   // muting all hands straight back
+      liveBar.render();
+    },
+    release() { this.held = false; clearTimeout(this.timer); this.timer = null; },
+  };
+  // A play we didn't start (the person pressed play) cancels the resume.
+  $('#audio').addEventListener('play', () => { if (duck.held) { duck.release(); liveBar.render(); } });
+
+  // The bar shows what is live while live audio plays, above the recording
+  // if one is loaded, and stays up on its own for live audio alone. Each
+  // call is a row like those in "On the air now" (headphone pin/mute,
+  // mode badge, signal meter), kept and updated in place so a button
+  // doesn't move under the pointer. The speaker mutes all live audio from
+  // any tab; while muted it stays in the recording's controls to undo.
+  const liveBar = {
+    tick: null,
+    rows: new Map(),   // stream id -> elements
+    /** What the bar lists: the streams playing, or while live audio is
+     * muted, what would be playing by this tab's mode, pins and mutes
+     * (from the status, since the server sends no audio then). */
+    calls() {
+      if (!listen.muted) {
+        return [...listen.streams.values()].sort((a, b) => a.started - b.started)
+          .map((st) => ({ freq: st.freq, started: st.started, row: onAir.find(st.freq) }));
+      }
+      let rows = onAir.list().filter((r) => r.active && listen.pref(r.key) !== 'mute');
+      if (listen.mode === 'selected') rows = rows.filter((r) => listen.pref(r.key) === 'pin');
+      else if (listen.mode === 'best') rows = rows.sort((a, b) => (b.snr || 0) - (a.snr || 0)).slice(0, 1);
+      return rows.map((r) => ({ freq: r.freq, started: null, row: r }));
+    },
+    row() {
+      const e = {};
+      e.hp = h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.cycle(e.key) }, '\u{1F3A7}');
+      e.dot = h('i', { class: 'air-dot on', 'aria-hidden': 'true' });
+      e.freq = h('span', {});
+      e.name = h('span', { class: 'n' });
+      e.t = h('span', { class: 't' });
+      e.mode = h('span', { class: 'badge mode' });
+      e.bar = h('i', {});
+      e.snr = h('div', { class: 'snr' }, e.bar);
+      e.li = h('li', { class: 'on' },
+        h('span', { class: 'f' }, e.hp, e.freq, e.dot), e.t,
+        h('div', { class: 'info' }, e.name, e.mode), e.snr);
+      return e;
+    },
+    update(e, st, now) {
+      const r = st.row;
+      const c = channelAt(st.freq);
+      // Pin and mute the channel slot, as the Live page's rows do.
+      e.key = r ? r.key : c && c.kind !== 'grid' ? c.freq_hz : st.freq;
+      const pref = listen.pref(e.key);
+      e.hp.className = `icon-btn hp ${pref}${listen.muted ? '' : ' live'}`;
+      e.hp.textContent = pref === 'mute' ? '\u{1F507}' : '\u{1F3A7}';
+      e.hp.title = hpTitle[pref];
+      e.hp.setAttribute('aria-label', `Listen to ${MHZ(e.key, 4)}: ${pref === 'default' ? 'default' : pref === 'pin' ? 'pinned' : 'muted'}`);
+      e.freq.textContent = MHZ(st.freq, 4);
+      e.name.textContent = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
+      const snr = r && r.active && r.snr !== null ? r.snr : null;
+      const secs = st.started !== null ? (now - st.started) / 1000 : r && r.secs;
+      e.t.textContent = [snr !== null && snr > 0 ? fmtDb(snr) : null, secs != null ? fmtSecs(secs) : null].filter(Boolean).join(' · ');
+      const m = (r && r.mode) || (c && c.mode);
+      e.mode.textContent = m ? (modeLabel[m] || m.toUpperCase()) : '';
+      e.mode.hidden = !m;
+      e.bar.style.width = `${(Math.max(0, Math.min(40, snr || 0)) / 40) * 100}%`;
+      e.snr.title = snr === null ? '' : `${snr.toFixed(1)} dB SNR`;
+    },
+    render() {
+      const bar = $('#player'), box = $('#player-live'), list = $('#player-calls');
+      const calls = this.calls();
+      const live = calls.length > 0;
+      bar.hidden = !(player.open || live);
+      bar.classList.toggle('no-rec', !player.open);
+      bar.classList.toggle('ducked', duck.held);
+      const note = $('#player-note');
+      note.hidden = !duck.held;
+      note.textContent = duck.timer ? 'Resuming playback' : 'Playback disabled while streaming';
+      document.body.classList.toggle('has-player', !bar.hidden);
+      document.body.classList.toggle('has-live', live && player.open);
+      // With nothing on the air, unmute sits with the recording instead.
+      const unmute = $('#player-unmute');
+      unmute.hidden = !(listen.muted && player.open && !live);
+      if (!unmute.hidden) unmute.replaceChildren(this.muteButton());
+      if (live && !this.tick) this.tick = setInterval(() => this.render(), 1000);
+      if (!live && this.tick) { clearInterval(this.tick); this.tick = null; }
+      box.hidden = !live;
+      if (!live) { this.rows.clear(); list.replaceChildren(); return; }
+      const now = Date.now();
+      // Rows are keyed by channel so they survive muting and unmuting.
+      const keyed = new Map();
+      for (const c of calls) {
+        const ch = channelAt(c.freq);
+        keyed.set(c.row ? c.row.key : ch && ch.kind !== 'grid' ? ch.freq_hz : c.freq, c);
+      }
+      for (const k of [...this.rows.keys()]) if (!keyed.has(k)) { this.rows.get(k).li.remove(); this.rows.delete(k); }
+      let prev = null;
+      for (const [k, c] of keyed) {
+        let e = this.rows.get(k);
+        if (!e) { e = this.row(); this.rows.set(k, e); }
+        this.update(e, c, now);
+        if (prev ? prev.li.nextSibling !== e.li : list.firstChild !== e.li) {
+          if (prev) prev.li.after(e.li); else list.prepend(e.li);
+        }
+        prev = e;
+      }
+      fill($('#player-live-head'),
+        h('span', { class: 'live-tag', title: 'Live audio playing' }, 'Live'),
+        h('span', { class: 'spacer' }),
+        listen.audible() || listen.muted ? null : h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio'),
+        this.muteButton());
+    },
+    muteButton() {
+      return h('button', {
+        type: 'button', class: `mini live-mute${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),
+        title: listen.muted ? 'Live audio is muted in this tab' : 'Silence live audio in this tab; the recording resumes',
+        onclick: () => listen.toggleMute(),
+      }, listen.muted ? '\u{1F507} Unmute live' : '\u{1F50A} Mute live');
+    },
+  };
+  listen.listeners.add(() => liveBar.render());
+  live.listeners.add((kind) => { if (kind === 'status' && (listen.streams.size || listen.muted || liveBar.rows.size)) liveBar.render(); });
   $('#player-prev').onclick = () => player.step(-1);
   $('#player-next').onclick = () => player.step(1);
   $('#player-close').onclick = () => player.close();
+  $('#player-toggle').onclick = () => {
+    const audio = $('#audio');
+    if (audio.paused || audio.ended) audio.play().catch(() => {}); else audio.pause();
+  };
+  {
+    const seek = $('#player-seek');
+    seek.addEventListener('input', () => { player.seeking = true; $('#audio').currentTime = Number(seek.value); player.renderTime(); });
+    seek.addEventListener('change', () => { player.seeking = false; });
+    seek.addEventListener('pointerup', () => { player.seeking = false; });
+    for (const ev of ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'loadedmetadata']) {
+      $('#audio').addEventListener(ev, () => player.renderTime());
+    }
+    // Autoplay: when a call ends, play the next (newer) one. Remembered.
+    const auto = $('#player-auto');
+    try { auto.checked = localStorage.getItem(AUTOPLAY_KEY) === '1'; } catch (_) { /* storage blocked */ }
+    autoKnob();
+    auto.addEventListener('change', autoKnob);
+    auto.addEventListener('change', () => { try { localStorage.setItem(AUTOPLAY_KEY, auto.checked ? '1' : '0'); } catch (_) { /* storage blocked */ } });
+    // Recording volume, separate from live audio's. Remembered.
+    const vol = $('#player-vol');
+    try { const v = parseFloat(localStorage.getItem('scanner.playerVolume')); if (Number.isFinite(v)) vol.value = String(v); } catch (_) { /* storage blocked */ }
+    const setVol = () => {
+      $('#audio').volume = Number(vol.value);
+      vol.style.setProperty('--pct', `${Number(vol.value) * 100}%`);
+    };
+    setVol();
+    vol.addEventListener('input', () => { setVol(); try { localStorage.setItem('scanner.playerVolume', vol.value); } catch (_) { /* storage blocked */ } });
+  }
   $('#audio').addEventListener('ended', () => { if ($('#player-auto').checked) player.step(1); });
 
-  function playButton(list, index) {
-    return h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); player.play(list, index); } }, '▶');
+  function playButton(list, index, source) {
+    return h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); player.play(list, index, source); } }, '▶');
   }
 
   // ---------- views ----------
@@ -1058,11 +1345,6 @@
     // a button doesn't vanish under the pointer between status updates ---
     const rowEls = new Map();   // onAir row -> elements
     const quiet = h('li', { class: 'empty' }, 'Quiet. Nothing on the air right now.');
-    const hpTitle = {
-      default: 'Default: plays in Best and All. Click to pin',
-      pin: 'Pinned: always plays. Click to mute',
-      mute: 'Muted: never plays. Click for default',
-    };
     function makeRow(r) {
       const e = {};
       e.hp = canAudio() && listen.supported
@@ -1149,7 +1431,7 @@
         recentBody.replaceChildren(items.length ? h('ul', { class: 'rec-list' }, items.map((r, i) => {
           const when = nsDate(r.start_ns);
           return h('li', { dataset: { rec: r.id } },
-            canAudio() ? playButton(items, i) : null,
+            canAudio() ? playButton(items, i, { label: 'Latest recordings', title: 'Previous and next follow the latest recordings on the Live page' }) : null,
             h('span', { class: 'f' }, MHZ(r.freq_hz, 4)),
             h('span', { class: 'meta' }, [timeFmt.format(when), r.channel || channelName(r.freq_hz), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')));
         })) : h('div', { class: 'empty' }, 'No recordings yet.'));
@@ -1274,6 +1556,27 @@
     if (params.get('call')) q.set('callsign', params.get('call'));
     if (params.get('starred') === '1') q.set('starred', 'true');
     return q;
+  }
+
+  /** The Recordings filters in a few words, for the player's playlist
+   * chip ("All recordings" with none). `full` spells out every filter. */
+  function recordingFilterLabel(params, full) {
+    const parts = [];
+    const f = parseFloat(params.get('freq'));
+    if (!isNaN(f)) {
+      const name = channelName(f * 1e6);
+      parts.push(name && !full ? name : `${MHZ(f * 1e6, 4)} ±${Math.round(parseFloat(params.get('tol') || '0.005') * 1000)} kHz`);
+    }
+    if (params.get('since') || params.get('until')) parts.push('time range');
+    if (params.get('min')) parts.push(`≥ ${params.get('min')} s`);
+    if (params.get('tone')) parts.push(`tone ${params.get('tone')}`);
+    if (params.get('dtmf')) parts.push(`DTMF ${params.get('dtmf')}`);
+    if (params.get('tg')) parts.push(`TG ${params.get('tg')}`);
+    if (params.get('radio')) parts.push(`radio ${params.get('radio')}`);
+    if (params.get('call')) parts.push(params.get('call'));
+    if (params.get('starred') === '1') parts.push('starred');
+    if (!parts.length) return 'All recordings';
+    return full || parts.length <= 2 ? parts.join(' · ') : `${parts.slice(0, 2).join(' · ')} +${parts.length - 2}`;
   }
 
   /** What a digital call said about itself, as one line. DMR: timeslot,
@@ -1884,7 +2187,7 @@
       noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
       hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
       onPick: pick,
-      selectedId: () => (!$('#player').hidden && player.list[player.index] ? player.list[player.index].id : atId),
+      selectedId: () => (player.open && player.list[player.index] ? player.list[player.index].id : atId),
       // Stars change, so a starred-only chart isn't cached.
       uncached: (p) => p.get('starred') === '1',
     });
@@ -1914,6 +2217,14 @@
 
     const items = [];
     let next = null, lastDay = null;
+    // What previous/next in the player follow when a call is played here.
+    const source = {
+      label: recordingFilterLabel(params),
+      filtered: recordingFilterLabel(params) !== 'All recordings',
+      title: `Previous and next follow the Recordings list: ${recordingFilterLabel(params, true)}`,
+      hasMore: () => next !== null,
+      more: () => load(),
+    };
     // Where fetching only what's new starts (Unix ms, from the server).
     let cursor = null;
     const recDay = (r) => dayLabel(nsDate(r.start_ns));
@@ -1921,7 +2232,7 @@
     function rowEl(r) {
       const when = nsDate(r.start_ns);
       // Rows can be deleted or added, so look the index up when clicked.
-      const play = () => player.play(items, items.indexOf(r));
+      const play = () => player.play(items, items.indexOf(r), source);
       const tr = h('tr', { dataset: { rec: r.id }, class: canAudio() ? 'clickable' : '', onclick: canAudio() ? play : null },
         h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
         h('td', { class: 'star-cell' }, starControl(r)),
@@ -1947,12 +2258,14 @@
       status.textContent = 'No recordings match.';
     }
     function markPlaying() {
-      if (player.list.length && !$('#player').hidden) {
+      if (player.list.length && player.open) {
         const cur = player.list[player.index];
         if (cur) document.querySelectorAll(`[data-rec="${cur.id}"]`).forEach((el) => el.classList.add('playing'));
+        if (player.list === items) player.renderNav();
       }
     }
     async function load() {
+      if (more.disabled) return;
       const q = recordingQuery(params);
       q.set('limit', '100');
       if (next !== null) q.set('before_id', String(next));
@@ -1998,7 +2311,10 @@
         else { tbody.append(head, tr); lastDay = day; }
       }
       items.splice(i, 0, r);
-      if (player.list === items && !$('#player').hidden && player.index >= i) player.index += 1;
+      if (player.list === items && player.open) {
+        if (player.index >= i) player.index += 1;
+        player.renderNav();   // the track total grows
+      }
       tr.classList.add('fresh');
     }
 
@@ -2048,9 +2364,10 @@
       await api(`/recordings/${r.id}`, { method: 'DELETE' });
       const i = items.indexOf(r);
       if (i < 0) return;
-      if (player.list === items && !$('#player').hidden) {
+      if (player.list === items && player.open) {
         if (player.index === i) player.close();
         else if (player.index > i) player.index -= 1;
+        player.renderNav();
       }
       items.splice(i, 1);
       // Drop the day heading too when this was its last row.
@@ -2094,8 +2411,8 @@
       const row = tbody.querySelector(`[data-rec="${id}"]`);
       if (row) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       if (!canAudio()) return;
-      if (i >= 0) { player.play(items, i); return; }
-      try { player.play([await api(`/recordings/${id}`)], 0); } catch (_) { /* gone since */ }
+      if (i >= 0) { player.play(items, i, source); return; }
+      try { player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the table, so there is no previous or next' }); } catch (_) { /* gone since */ }
     }
     return () => { if (stopLive) stopLive(); timeline.dispose(); };
   }
