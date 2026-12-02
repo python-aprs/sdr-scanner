@@ -137,6 +137,17 @@ pub struct Recorder {
     opus: bool,
     dtmf: bool,
     retention: Option<Retention>,
+    notify: Option<Box<dyn FnMut(Stored) + Send>>,
+}
+
+/// A row the recorder has just finished writing to the index, with its id:
+/// a recording once it is complete and tagged, a packet or FT8 message once
+/// inserted. Readers of the index can fetch it by then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stored {
+    Recording(i64),
+    Packet(i64),
+    Ft8(i64),
 }
 
 /// `146.5200_20261122T065403.123Z.wav` under `YYYY/MM/DD/`.
@@ -182,7 +193,21 @@ impl Recorder {
             opus: true,
             dtmf: true,
             retention: None,
+            notify: None,
         })
+    }
+
+    /// Call `f` on the recorder thread after each row is stored (see
+    /// [`Stored`]), so the web UI can tell its pages something is new.
+    pub fn with_notify(mut self, f: impl FnMut(Stored) + Send + 'static) -> Self {
+        self.notify = Some(Box::new(f));
+        self
+    }
+
+    fn stored(&mut self, what: Stored) {
+        if let Some(f) = &mut self.notify {
+            f(what);
+        }
     }
 
     /// Keep the recordings within `policy`, deleting the oldest. Runs a
@@ -305,14 +330,18 @@ impl Recorder {
                 }
             }
             Output::Packet(p) => {
-                self.index
+                let id = self
+                    .index
                     .insert_packet(&crate::index::PacketRow::from_decoded(&p))?;
                 self.stats.packets += 1;
+                self.stored(Stored::Packet(id));
             }
             Output::Ft8(spot) => {
-                self.index
+                let id = self
+                    .index
                     .insert_ft8(&crate::index::Ft8Row::from_spot(&spot))?;
                 self.stats.ft8 += 1;
+                self.stored(Stored::Ft8(id));
             }
             Output::Discard { id } => {
                 if let Some(o) = self.open.remove(&id) {
@@ -395,6 +424,7 @@ impl Recorder {
                     self.stats.bytes += bytes;
                     self.stats.audio_secs += audio_secs;
                     self.stats.rows.push(o.row);
+                    self.stored(Stored::Recording(o.row));
                 }
             }
         }
@@ -499,7 +529,11 @@ mod tests {
     #[test]
     fn writes_file_and_row() {
         let dir = tempfile::tempdir().unwrap();
-        let mut r = Recorder::new(dir.path()).unwrap();
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let t = told.clone();
+        let mut r = Recorder::new(dir.path())
+            .unwrap()
+            .with_notify(move |s| t.lock().unwrap().push(s));
         let start = TxStart {
             id: 7,
             slot: Slot {
@@ -528,6 +562,12 @@ mod tests {
             samples: vec![0.1; 8000],
         })
         .unwrap();
+        // Open until it closes; nobody told yet.
+        assert_eq!(
+            r.index().open_since_ns().unwrap(),
+            Some(1_795_330_443_123_000_000)
+        );
+        assert!(told.lock().unwrap().is_empty());
         r.handle(Output::Close(TxEnd {
             id: 7,
             end_sample: 0,
@@ -540,6 +580,8 @@ mod tests {
         .unwrap();
         let rows = r.index().recent(5).unwrap();
         assert_eq!(rows.len(), 1);
+        assert_eq!(r.index().open_since_ns().unwrap(), None);
+        assert_eq!(*told.lock().unwrap(), vec![Stored::Recording(rows[0].id)]);
         assert_eq!(rows[0].tone.as_deref(), Some("100.0"));
         assert_eq!(rows[0].origin, "listed");
         assert_eq!(rows[0].audio_secs, Some(1.0));
@@ -567,6 +609,7 @@ mod tests {
         r.handle(Output::Discard { id: 8 }).unwrap();
         assert_eq!(r.index().recent(5).unwrap().len(), 1);
         assert_eq!(r.stats().discarded, 1);
+        assert_eq!(told.lock().unwrap().len(), 1, "a discard is not news");
         let day = dir.path().join("2026/11/22");
         let names: Vec<_> = std::fs::read_dir(&day)
             .unwrap()

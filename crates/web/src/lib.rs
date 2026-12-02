@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `GET /api/v1/status` | anonymous if `public.live` (default on), else admin |
 //! | `GET /api/v1/recordings` | anonymous if `public.recordings` (default off), else admin |
-//! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together) |
+//! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together), and a `cursor` (Unix ms): rows from there on are all a browser that cached these must fetch again (`since`) |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
 //! | `PATCH /api/v1/recordings/{id}` | admin (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | admin (+ CSRF): delete the recording's files and its row |
@@ -160,6 +160,17 @@ pub struct AppState {
     pub egress: Option<Arc<egress::Egress>>,
     /// Packets as they are decoded, for the Live page (see [`live`]).
     pub packets: PacketFeed,
+    /// Rows as the recorder stores them, so open Recordings and Packets
+    /// pages can fetch what's new (see [`live`]).
+    pub stored: StoredFeed,
+}
+
+/// What the recorder has just stored. Sending with no one subscribed is fine.
+pub type StoredFeed = tokio::sync::broadcast::Sender<scanner_store::Stored>;
+
+/// A stored-row feed; a client that falls behind just gets a later id.
+pub fn stored_feed() -> StoredFeed {
+    tokio::sync::broadcast::channel(256).0
 }
 
 /// Decoded packets, published by the scanner as they arrive. Sending with no
@@ -205,6 +216,7 @@ impl AppState {
             storage: None,
             egress: None,
             packets: packet_feed(),
+            stored: stored_feed(),
         }
     }
 }
@@ -755,11 +767,17 @@ async fn list_recordings(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     s.caller(&headers).await?.require(s.public.recordings)?;
     let q = list_query(p, 100);
-    let rows = blocking(move || s.index()?.search(&q).map_err(db_err)).await?;
+    let (rows, open) = blocking(move || {
+        let ix = s.index()?;
+        let open = ix.open_since_ns().map_err(db_err)?;
+        Ok((ix.search(&q).map_err(db_err)?, open))
+    })
+    .await?;
     let next = rows.last().map(|r| r.id);
     let items: Vec<Recording> = rows.into_iter().map(recording).collect();
+    // `cursor`: as the timeline's, for fetching only what's new.
     Ok(Json(
-        serde_json::json!({ "items": items, "next_before_id": next }),
+        serde_json::json!({ "items": items, "next_before_id": next, "cursor": cursor_ms(open) }),
     ))
 }
 
@@ -772,10 +790,32 @@ struct TimelineParams {
     merge: Option<f64>,
 }
 
+/// How far back a browser that has cached a timeline must ask again
+/// (`since`) to be sure it has every row: rows that start before this are
+/// final. A transmission only becomes a row when it ends, and its tags
+/// follow its completion by a moment, so this is a little before the
+/// earliest one still open, or before now.
+const SETTLE_MS: i64 = 120_000;
+
+fn cursor_ms(open_since_ns: Option<i64>) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    open_since_ns.map_or(now, |ns| now.min(ns / 1_000_000)) - SETTLE_MS
+}
+
 /// Timeline rows as the browser takes them: `[id, freq_hz, start_ms, secs,
 /// count]`, `count` being how many calls (or packets) a merged row holds,
 /// its id the newest one's. `truncated` says the limit cut off older ones.
-fn timeline_json(spans: Vec<Span>, limit: usize, merge: Option<f64>) -> serde_json::Value {
+/// `cursor` (Unix ms) is where a later request for only what's new should
+/// start (`since`); rows from there on replace the ones the browser has.
+fn timeline_json(
+    spans: Vec<Span>,
+    limit: usize,
+    merge: Option<f64>,
+    cursor: i64,
+) -> serde_json::Value {
     let truncated = spans.len() == limit;
     let rows: Vec<(Span, u32)> = match merge {
         Some(gap) if gap.is_finite() && gap >= 0.0 => merge_spans(&spans, gap),
@@ -793,7 +833,7 @@ fn timeline_json(spans: Vec<Span>, limit: usize, merge: Option<f64>) -> serde_js
             ])
         })
         .collect();
-    serde_json::json!({ "items": items, "truncated": truncated })
+    serde_json::json!({ "items": items, "truncated": truncated, "cursor": cursor })
 }
 
 /// When and where the recordings matching the list's filters were, for the
@@ -809,8 +849,15 @@ async fn recordings_timeline(
     s.caller(&headers).await?.require(s.public.recordings)?;
     let q = list_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
-    let spans = blocking(move || s.index()?.timeline(&q).map_err(db_err)).await?;
-    Ok(Json(timeline_json(spans, limit, t.merge)))
+    let (spans, open) = blocking(move || {
+        let ix = s.index()?;
+        // The open rows first: one that completes in between is then
+        // either in the rows or still after the cursor.
+        let open = ix.open_since_ns().map_err(db_err)?;
+        Ok((ix.timeline(&q).map_err(db_err)?, open))
+    })
+    .await?;
+    Ok(Json(timeline_json(spans, limit, t.merge, cursor_ms(open))))
 }
 
 /// Query string for the packet list and timeline. Frequencies in Hz, times
@@ -868,7 +915,7 @@ async fn packets_timeline(
     let q = packet_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
     let spans = blocking(move || s.index()?.packet_timeline(&q).map_err(db_err)).await?;
-    Ok(Json(timeline_json(spans, limit, t.merge)))
+    Ok(Json(timeline_json(spans, limit, t.merge, cursor_ms(None))))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2082,6 +2129,34 @@ mod tests {
         assert_eq!(v["items"][0][0], id);
         assert_eq!(v["items"][0][1], 146_520_000);
         assert_eq!(v["truncated"], false);
+        // Nothing open: ask again from a little before now.
+        let now_ms = (now_ns() / 1_000_000) as i64;
+        let cursor = v["cursor"].as_i64().unwrap();
+        assert!(
+            (now_ms - SETTLE_MS - cursor).abs() < 5_000,
+            "{cursor} vs {now_ms}"
+        );
+        // A call still going: from a little before it began, since it
+        // becomes a row only when it ends.
+        let started = 1_795_330_500_000_000_000_i64;
+        Index::open(&state.recordings.join("index.sqlite"))
+            .unwrap()
+            .insert(&NewRow {
+                freq_hz: 146.52e6,
+                channel: None,
+                origin: "listed",
+                mode: "nbfm",
+                start_ns: started,
+                audio_rate: 8000,
+                wav_path: "2026/11/22/b.wav",
+            })
+            .unwrap();
+        for path in ["/api/v1/recordings/timeline", "/api/v1/recordings"] {
+            let (_, body) = get(&state, path, Some(&token), None).await;
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["items"].as_array().unwrap().len(), 1, "{path}");
+            assert_eq!(v["cursor"], started / 1_000_000 - SETTLE_MS, "{path}");
+        }
         let (_, body) = get(
             &state,
             "/api/v1/recordings/timeline?freq_min=147e6",
