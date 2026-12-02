@@ -1,0 +1,1258 @@
+//! API tests, through the router.
+
+use super::*;
+use axum::body::Body;
+use axum::http::Request;
+use scanner_store::index::NewRow;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse battery";
+
+/// State with one recording, an admin "masen" and an API token.
+fn setup(public: Public) -> (tempfile::TempDir, AppState, i64, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    let id = ix
+        .insert(&NewRow {
+            freq_hz: 146.52e6,
+            channel: Some("Calling"),
+            origin: "listed",
+            mode: "nbfm",
+            start_ns: 1_795_330_443_000_000_000,
+            audio_rate: 8000,
+            wav_path: "2026/11/22/a.wav",
+        })
+        .unwrap();
+    std::fs::create_dir_all(dir.path().join("2026/11/22")).unwrap();
+    std::fs::write(dir.path().join("2026/11/22/a.wav"), b"RIFF0123456789").unwrap();
+    ix.complete(id, 0, 1.0, 1.0, 20.0, 15.0, "2026/11/22/a.wav", 14)
+        .unwrap();
+    let auth = AuthStore::in_memory().unwrap();
+    auth.create_admin("masen", PASSWORD, now_ns()).unwrap();
+    let (_, token) = auth.create_token("tests", None, now_ns()).unwrap();
+    let state = AppState::new(
+        Arc::new(RwLock::new(LiveStatus {
+            source: "test".into(),
+            ..Default::default()
+        })),
+        dir.path().to_owned(),
+        public,
+        Some(Arc::new(auth)),
+    );
+    let mut state = state;
+    state.audio = Some(audio::AudioHub::new());
+    (dir, state, id, token)
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+    fn cookie(&self) -> Option<String> {
+        self.headers
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .and_then(|kv| kv.split_once('='))
+            .map(|(_, v)| v.to_string())
+    }
+}
+
+async fn send(state: &AppState, req: Request<Body>) -> Reply {
+    let resp = router(state.clone()).oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap()
+        .to_vec();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn json_req(
+    method: &str,
+    uri: &str,
+    body: serde_json::Value,
+    cookie: Option<&str>,
+    csrf: Option<&str>,
+) -> Request<Body> {
+    let mut r = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(c) = cookie {
+        r = r.header(header::COOKIE, format!("{SESSION_COOKIE}={c}"));
+    }
+    if let Some(t) = csrf {
+        r = r.header(CSRF_HEADER, t);
+    }
+    r.body(Body::from(body.to_string())).unwrap()
+}
+
+async fn login(state: &AppState, user: &str, pw: &str) -> Reply {
+    send(
+        state,
+        json_req(
+            "POST",
+            "/api/v1/auth/login",
+            serde_json::json!({"username": user, "password": pw}),
+            None,
+            None,
+        ),
+    )
+    .await
+}
+
+async fn get(
+    state: &AppState,
+    uri: &str,
+    token: Option<&str>,
+    range: Option<&str>,
+) -> (StatusCode, Vec<u8>) {
+    let mut req = Request::get(uri);
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    if let Some(r) = range {
+        req = req.header(header::RANGE, r);
+    }
+    let r = send(state, req.body(Body::empty()).unwrap()).await;
+    (r.status, r.body)
+}
+
+async fn get_with_cookie(state: &AppState, uri: &str, cookie: &str) -> StatusCode {
+    let req = Request::get(uri)
+        .header(header::COOKIE, format!("{SESSION_COOKIE}={cookie}"))
+        .body(Body::empty())
+        .unwrap();
+    send(state, req).await.status
+}
+
+/// Every read route × caller × public setting. A new route must be
+/// added here (write routes are covered by `write_routes_need_admin_and_csrf`).
+#[tokio::test]
+async fn route_role_matrix() {
+    use StatusCode as S;
+    let defaults = Public::default();
+    let open = Public {
+        live: true,
+        recordings: true,
+        audio: true,
+    };
+    let closed = Public {
+        live: false,
+        recordings: false,
+        audio: false,
+    };
+    // (route, which column of `expect` applies). Routes guarded like
+    // status share its column.
+    let routes = [
+        ("/api/v1/status", 0),
+        ("/api/v1/channels", 0),
+        ("/api/v1/live", 0),
+        ("/api/v1/recordings", 1),
+        ("/api/v1/packets", 1),
+        ("/api/v1/ft8", 1),
+        ("/api/v1/recordings/{id}", 2),
+        ("/api/v1/recordings/{id}/audio", 3),
+        ("/api/v1/audio", 3),
+        ("/api/v1/auth/tokens", 4),
+        ("/api/v1/storage", 4),
+        ("/api/v1/egress", 4),
+    ];
+    #[derive(Clone, Copy, Debug)]
+    enum Who {
+        Nobody,
+        WrongToken,
+        Token,
+        Session,
+        ExpiredCookie,
+    }
+    // (public, caller, expected per route)
+    let cases: [(Public, Who, [S; 5]); 11] = [
+        (
+            defaults,
+            Who::Nobody,
+            [
+                S::OK,
+                S::UNAUTHORIZED,
+                S::UNAUTHORIZED,
+                S::UNAUTHORIZED,
+                S::UNAUTHORIZED,
+            ],
+        ),
+        (
+            defaults,
+            Who::WrongToken,
+            [
+                S::OK,
+                S::FORBIDDEN,
+                S::FORBIDDEN,
+                S::FORBIDDEN,
+                S::FORBIDDEN,
+            ],
+        ),
+        (
+            defaults,
+            Who::ExpiredCookie,
+            [
+                S::OK,
+                S::UNAUTHORIZED,
+                S::UNAUTHORIZED,
+                S::UNAUTHORIZED,
+                S::UNAUTHORIZED,
+            ],
+        ),
+        (defaults, Who::Token, [S::OK; 5]),
+        (defaults, Who::Session, [S::OK; 5]),
+        (
+            open,
+            Who::Nobody,
+            [S::OK, S::OK, S::OK, S::OK, S::UNAUTHORIZED],
+        ),
+        (closed, Who::Nobody, [S::UNAUTHORIZED; 5]),
+        (closed, Who::WrongToken, [S::FORBIDDEN; 5]),
+        (closed, Who::ExpiredCookie, [S::UNAUTHORIZED; 5]),
+        (closed, Who::Token, [S::OK; 5]),
+        (closed, Who::Session, [S::OK; 5]),
+    ];
+    for (public, who, expect) in cases {
+        let (_dir, state, id, token) = setup(public);
+        let cookie = login(&state, "masen", PASSWORD).await.cookie().unwrap();
+        for (route, col) in routes {
+            let want = expect[col];
+            let uri = route.replace("{id}", &id.to_string());
+            let mut got = match who {
+                Who::Nobody => get(&state, &uri, None, None).await.0,
+                Who::WrongToken => get(&state, &uri, Some("scn_wrong"), None).await.0,
+                Who::Token => get(&state, &uri, Some(&token), None).await.0,
+                Who::Session => get_with_cookie(&state, &uri, &cookie).await,
+                Who::ExpiredCookie => get_with_cookie(&state, &uri, "stale").await,
+            };
+            // A plain GET that passes the guard is then refused as a
+            // bad WebSocket handshake; that is the "allowed" answer.
+            if route.starts_with("/api/v1/live") && got == S::BAD_REQUEST
+                || route == "/api/v1/audio" && got == S::BAD_REQUEST
+            {
+                got = S::OK;
+            }
+            assert_eq!(got, want, "{uri} public={public:?} who={who:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn login_sets_a_hardened_cookie_and_logout_ends_it() {
+    let (_dir, state, _, _) = setup(Public::default());
+    let r = login(&state, "masen", "wrong password!").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.cookie().is_none());
+    let r = login(&state, "masen", PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let set = r.headers[header::SET_COOKIE].to_str().unwrap().to_string();
+    for attr in ["HttpOnly", "SameSite=Strict", "Secure", "Path=/"] {
+        assert!(set.contains(attr), "{set}");
+    }
+    let cookie = r.cookie().unwrap();
+    let csrf = r.json()["csrf_token"].as_str().unwrap().to_string();
+    // Who am I.
+    let req = Request::get("/api/v1/auth/session")
+        .header(header::COOKIE, format!("{SESSION_COOKIE}={cookie}"))
+        .body(Body::empty())
+        .unwrap();
+    let me = send(&state, req).await.json();
+    assert_eq!(me["role"], "admin");
+    assert_eq!(me["username"], "masen");
+    assert_eq!(me["csrf_token"], csrf);
+    // Logout needs the CSRF token.
+    let r = send(
+        &state,
+        json_req(
+            "POST",
+            "/api/v1/auth/logout",
+            serde_json::json!({}),
+            Some(&cookie),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(
+        &state,
+        json_req(
+            "POST",
+            "/api/v1/auth/logout",
+            serde_json::json!({}),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(
+        r.headers[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    assert_eq!(
+        get_with_cookie(&state, "/api/v1/recordings", &cookie).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn write_routes_need_admin_and_csrf() {
+    let (_dir, state, _, token) = setup(Public::default());
+    let r = login(&state, "masen", PASSWORD).await;
+    let cookie = r.cookie().unwrap();
+    let csrf = r.json()["csrf_token"].as_str().unwrap().to_string();
+    let body = serde_json::json!({"name": "cron", "expires_days": 30});
+    // Anonymous, cookie without CSRF, cookie with the wrong CSRF: refused.
+    let r = send(
+        &state,
+        json_req("POST", "/api/v1/auth/tokens", body.clone(), None, None),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = send(
+        &state,
+        json_req(
+            "POST",
+            "/api/v1/auth/tokens",
+            body.clone(),
+            Some(&cookie),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(
+        &state,
+        json_req(
+            "POST",
+            "/api/v1/auth/tokens",
+            body.clone(),
+            Some(&cookie),
+            Some("nope"),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // Cookie + CSRF works and returns the secret once.
+    let r = send(
+        &state,
+        json_req(
+            "POST",
+            "/api/v1/auth/tokens",
+            body.clone(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let new = r.json();
+    let secret = new["token"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("scn_"));
+    assert_eq!(
+        get(&state, "/api/v1/recordings", Some(&secret), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    // A bearer token needs no CSRF header, and can revoke.
+    let mut req = Request::delete(format!("/api/v1/auth/tokens/{}", new["id"]))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    req = req.header(header::CONTENT_TYPE, "application/json");
+    let r = send(&state, req.body(Body::empty()).unwrap()).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        get(&state, "/api/v1/recordings", Some(&secret), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    // The listing never includes secrets.
+    let (_, body) = get(&state, "/api/v1/auth/tokens", Some(&token), None).await;
+    let text = String::from_utf8(body).unwrap();
+    assert!(
+        !text.contains(&secret[4..]) && text.contains("cron"),
+        "{text}"
+    );
+    // Audit trail.
+    let log = state.auth.as_ref().unwrap().recent_audit(10).unwrap();
+    let actions: Vec<&str> = log.iter().map(|e| e.action.as_str()).collect();
+    assert!(actions.contains(&"token_created") && actions.contains(&"token_revoked"));
+}
+
+#[tokio::test]
+async fn star_and_delete_recordings() {
+    let (dir, state, id, token) = setup(Public {
+        recordings: true,
+        ..Public::default()
+    });
+    let uri = format!("/api/v1/recordings/{id}");
+    let body = serde_json::json!({"starred": true});
+    let bearer = |method: &str, uri: &str, body: Option<serde_json::Value>| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let b = match body {
+            Some(v) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        req.body(b).unwrap()
+    };
+    // Visitors may list recordings here but not change them.
+    let r = send(&state, json_req("PATCH", &uri, body.clone(), None, None)).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = send(&state, Request::delete(&uri).body(Body::empty()).unwrap()).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // A session needs its CSRF token.
+    let l = login(&state, "masen", PASSWORD).await;
+    let cookie = l.cookie().unwrap();
+    let csrf = l.json()["csrf_token"].as_str().unwrap().to_string();
+    let r = send(
+        &state,
+        json_req("PATCH", &uri, body.clone(), Some(&cookie), None),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(
+        &state,
+        json_req("PATCH", &uri, body.clone(), Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["starred"], true);
+    let count = |q: &'static str| {
+        let state = state.clone();
+        async move {
+            let (_, body) = get(&state, q, None, None).await;
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len()
+        }
+    };
+    assert_eq!(count("/api/v1/recordings?starred=true").await, 1);
+    assert_eq!(count("/api/v1/recordings?starred=false").await, 0);
+    let r = send(
+        &state,
+        bearer("PATCH", "/api/v1/recordings/999", Some(body.clone())),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Delete takes the file and the row.
+    let r = send(&state, bearer("DELETE", &uri, None)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(!dir.path().join("2026/11/22/a.wav").exists());
+    assert_eq!(count("/api/v1/recordings").await, 0);
+    let r = send(&state, bearer("DELETE", &uri, None)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let log = state.auth.as_ref().unwrap().recent_audit(10).unwrap();
+    let actions: Vec<&str> = log.iter().map(|e| e.action.as_str()).collect();
+    assert!(actions.contains(&"recording_starred") && actions.contains(&"recording_deleted"));
+}
+
+#[tokio::test]
+async fn password_change_ends_other_sessions() {
+    let (_dir, state, _, _) = setup(Public::default());
+    let a = login(&state, "masen", PASSWORD).await;
+    let b = login(&state, "masen", PASSWORD).await;
+    let (ca, csrf) = (
+        a.cookie().unwrap(),
+        a.json()["csrf_token"].as_str().unwrap().to_string(),
+    );
+    let cb = b.cookie().unwrap();
+    let change =
+        |current: &str| serde_json::json!({"current": current, "new": "an even better passphrase"});
+    let r = send(
+        &state,
+        json_req(
+            "POST",
+            "/api/v1/auth/password",
+            change("wrong one!!"),
+            Some(&ca),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = send(
+        &state,
+        json_req(
+            "POST",
+            "/api/v1/auth/password",
+            change(PASSWORD),
+            Some(&ca),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let fresh = r.cookie().unwrap();
+    assert_eq!(
+        get_with_cookie(&state, "/api/v1/recordings", &fresh).await,
+        StatusCode::OK
+    );
+    for old in [&ca, &cb] {
+        assert_eq!(
+            get_with_cookie(&state, "/api/v1/recordings", old).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        login(&state, "masen", PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login(&state, "masen", "an even better passphrase")
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn repeated_failed_logins_are_throttled() {
+    let (_dir, state, _, _) = setup(Public::default());
+    for _ in 0..LoginLimiter::FREE_FAILURES {
+        assert_eq!(
+            login(&state, "masen", "guess guess guess").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // The next failure arms the lockout; after that even the right
+    // password waits.
+    assert_eq!(
+        login(&state, "masen", "guess guess guess").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let r = login(&state, "masen", PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers.contains_key(header::RETRY_AFTER));
+    // Unknown usernames count as failures too (and leak nothing).
+    let r = login(&state, "nobody", "guess guess guess").await;
+    assert_eq!(
+        r.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "same client address"
+    );
+}
+
+#[tokio::test]
+async fn without_accounts_nobody_is_admin() {
+    let (_dir, mut state, _, token) = setup(Public::default());
+    state.auth = None;
+    assert_eq!(
+        get(&state, "/api/v1/recordings", Some(&token), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        login(&state, "masen", PASSWORD).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn timeline_takes_the_list_filters() {
+    let (_dir, state, id, token) = setup(Public::default());
+    let (st, body) = get(
+        &state,
+        "/api/v1/recordings/timeline?freq_min=146e6&freq_max=147e6",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"][0][0], id);
+    assert_eq!(v["items"][0][1], 146_520_000);
+    assert_eq!(v["truncated"], false);
+    // Nothing open: ask again from a little before now.
+    let now_ms = (now_ns() / 1_000_000) as i64;
+    let cursor = v["cursor"].as_i64().unwrap();
+    assert!(
+        (now_ms - SETTLE_MS - cursor).abs() < 5_000,
+        "{cursor} vs {now_ms}"
+    );
+    // A call still going: from a little before it began, since it
+    // becomes a row only when it ends.
+    let started = 1_795_330_500_000_000_000_i64;
+    Index::open(&state.recordings.join("index.sqlite"))
+        .unwrap()
+        .insert(&NewRow {
+            freq_hz: 146.52e6,
+            channel: None,
+            origin: "listed",
+            mode: "nbfm",
+            start_ns: started,
+            audio_rate: 8000,
+            wav_path: "2026/11/22/b.wav",
+        })
+        .unwrap();
+    for path in ["/api/v1/recordings/timeline", "/api/v1/recordings"] {
+        let (_, body) = get(&state, path, Some(&token), None).await;
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["items"].as_array().unwrap().len(), 1, "{path}");
+        assert_eq!(v["cursor"], started / 1_000_000 - SETTLE_MS, "{path}");
+    }
+    let (_, body) = get(
+        &state,
+        "/api/v1/recordings/timeline?freq_min=147e6",
+        Some(&token),
+        None,
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+    // Private like the list.
+    let (st, _) = get(&state, "/api/v1/recordings/timeline", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn packets_filter_and_chart() {
+    let (dir, state, _, token) = setup(Public::default());
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    let mut ids = Vec::new();
+    for (t, f, text) in [
+        (1_000.0, 144.39e6, "KF7HVM-9>APRS:>one"),
+        (1_030.0, 144.39e6, "N7XYZ>APRS:>two"),
+        (2_000.0, 144.92e6, "KF7HVM-1>APRS:>three"),
+    ] {
+        let p = scanner_store::index::PacketRow {
+            id: 0,
+            time_ns: (t * 1e9) as i64,
+            freq_hz: f,
+            channel: None,
+            source: text.split('>').next().unwrap().into(),
+            dest: "APRS".into(),
+            path: String::new(),
+            text: text.into(),
+            raw: vec![0],
+        };
+        ids.push(ix.insert_packet(&p).unwrap());
+    }
+    let fetch = |path: &'static str| {
+        let state = state.clone();
+        let token = token.clone();
+        async move {
+            let (st, body) = get(&state, path, Some(&token), None).await;
+            assert_eq!(st, StatusCode::OK, "{path}");
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        }
+    };
+    let v = fetch("/api/v1/packets?q=kf7hvm").await;
+    let got: Vec<i64> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(got, vec![ids[2], ids[0]]);
+    let v = fetch("/api/v1/packets?freq_max=144.5e6&since=1010").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["id"], ids[1]);
+    let v = fetch("/api/v1/packets/timeline?freq_max=144.5e6").await;
+    assert_eq!(
+        v["items"],
+        serde_json::json!([
+            [ids[1], 144_390_000, 1_030_000, 0.0, 1],
+            [ids[0], 144_390_000, 1_000_000, 0.0, 1]
+        ])
+    );
+    // Merged: the two 144.39 packets 30 s apart become one row.
+    let v = fetch("/api/v1/packets/timeline?merge=60").await;
+    assert_eq!(
+        v["items"],
+        serde_json::json!([
+            [ids[2], 144_920_000, 2_000_000, 0.0, 1],
+            [ids[1], 144_390_000, 1_000_000, 30.0, 2]
+        ])
+    );
+    assert_eq!(v["truncated"], false);
+    let (st, _) = get(&state, "/api/v1/packets/timeline", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn filters_recordings_by_dtmf() {
+    let (dir, state, id, token) = setup(Public::default());
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    let count = |q: &'static str| {
+        let state = state.clone();
+        let token = token.clone();
+        async move {
+            let (st, body) = get(&state, q, Some(&token), None).await;
+            assert_eq!(st, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            v["items"].as_array().unwrap().len()
+        }
+    };
+    assert_eq!(count("/api/v1/recordings?dtmf=any").await, 0);
+    ix.set_dtmf(id, Some("*73 1234#")).unwrap();
+    assert_eq!(count("/api/v1/recordings?dtmf=any").await, 1);
+    assert_eq!(count("/api/v1/recordings?dtmf=1234").await, 1);
+    assert_eq!(count("/api/v1/recordings?dtmf=%2A73").await, 1);
+    assert_eq!(count("/api/v1/recordings?dtmf=999").await, 0);
+    assert_eq!(count("/api/v1/recordings?dtmf=").await, 1);
+    let (_, body) = get(&state, "/api/v1/recordings", Some(&token), None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"][0]["dtmf"], "*73 1234#");
+}
+
+#[tokio::test]
+async fn names_dmr_ids_and_finds_calls_by_callsign() {
+    use scanner_store::dmr_ids::Source;
+    use scanner_store::index::{Digital, DmrCall};
+    let (dir, state, _, token) = setup(Public::default());
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    let add = |call_type, src, dst| {
+        let id = ix
+            .insert(&NewRow {
+                freq_hz: 440.7125e6,
+                channel: None,
+                origin: "listed",
+                mode: "dmr",
+                start_ns: 1_795_330_500_000_000_000,
+                audio_rate: 8000,
+                wav_path: "d.wav",
+            })
+            .unwrap();
+        ix.complete(id, 1, 1.0, 1.0, 20.0, 15.0, "d.wav", 14)
+            .unwrap();
+        let call = DmrCall {
+            call_type: Some(call_type),
+            src_id: Some(src),
+            dst_id: Some(dst),
+            ..Default::default()
+        };
+        ix.set_digital(id, &Digital::Dmr(call), 10).unwrap();
+        id
+    };
+    let group = add("group", 3171501, 3187);
+    let private = add("private", 3100001, 3171501);
+    let fetch = |q: String| {
+        let (state, token) = (state.clone(), token.clone());
+        async move {
+            let (st, body) = get(&state, &q, Some(&token), None).await;
+            assert_eq!(st, StatusCode::OK);
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        }
+    };
+    // No id lists yet: just the numbers.
+    let v = fetch(format!("/api/v1/recordings/{group}")).await;
+    assert_eq!(v["src_id"], 3171501);
+    assert!(v.get("src_user").is_none() && v.get("talkgroup").is_none());
+    let v = fetch("/api/v1/recordings?callsign=kf7hvm".into()).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+
+    let mut ids = DmrIds::open(&dir.path().join(scanner_store::dmr_ids::FILE)).unwrap();
+    let users = "RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n\
+        3171501,KF7HVM,Masen,,Longview,Washington,United States\n";
+    ids.import(Source::RadioId, users.as_bytes(), 1).unwrap();
+    ids.import(Source::Pnw, "PNW 1,3187\n".as_bytes(), 1)
+        .unwrap();
+    ids.import(
+        Source::BrandMeister,
+        r#"{"3187":"Pacific NW"}"#.as_bytes(),
+        1,
+    )
+    .unwrap();
+    drop(ids);
+
+    let v = fetch(format!("/api/v1/recordings/{group}")).await;
+    assert_eq!(v["src_user"]["callsign"], "KF7HVM");
+    assert_eq!(v["src_user"]["city"], "Longview");
+    assert_eq!(v["talkgroup"]["name"], "PNW 1");
+    assert_eq!(v["talkgroup"]["source"], "pnw");
+    assert!(v.get("dst_user").is_none());
+    // A private call names the called radio, and an unknown caller is
+    // left out.
+    let v = fetch(format!("/api/v1/recordings/{private}")).await;
+    assert_eq!(v["dst_user"]["callsign"], "KF7HVM");
+    assert!(v.get("src_user").is_none() && v.get("talkgroup").is_none());
+    let v = fetch("/api/v1/recordings?callsign=kf7hvm".into()).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["id"], group);
+    assert_eq!(v["items"][0]["talkgroup"]["name"], "PNW 1");
+    let v = fetch("/api/v1/recordings/timeline?callsign=KF7HVM".into()).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn filters_recordings_by_cw() {
+    let (dir, state, id, token) = setup(Public::default());
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    let count = |q: &'static str| {
+        let state = state.clone();
+        let token = token.clone();
+        async move {
+            let (st, body) = get(&state, q, Some(&token), None).await;
+            assert_eq!(st, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            v["items"].as_array().unwrap().len()
+        }
+    };
+    assert_eq!(count("/api/v1/recordings?cw=any").await, 0);
+    let tag = scanner_store::index::CwTag {
+        text: "DE W7ABC/R".into(),
+        wpm: Some(20.0),
+        tone_hz: Some(1000.0),
+    };
+    ix.set_cw(id, Some(&tag)).unwrap();
+    assert_eq!(count("/api/v1/recordings?cw=any").await, 1);
+    assert_eq!(count("/api/v1/recordings?cw=w7abc").await, 1);
+    assert_eq!(count("/api/v1/recordings?cw=K7").await, 0);
+    let (_, body) = get(&state, "/api/v1/recordings", Some(&token), None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"][0]["cw"]["text"], "DE W7ABC/R");
+    assert_eq!(v["items"][0]["cw"]["wpm"], 20.0);
+}
+
+#[tokio::test]
+async fn lists_and_serves_audio_with_ranges() {
+    let (_dir, state, id, token) = setup(Public::default());
+    let token = token.as_str();
+    let (st, body) = get(
+        &state,
+        "/api/v1/recordings?freq_min=146e6&freq_max=147e6",
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"][0]["freq_hz"], 146.52e6);
+    assert_eq!(
+        v["items"][0]["audio_url"],
+        format!("/api/v1/recordings/{id}/audio")
+    );
+    let (st, body) = get(
+        &state,
+        "/api/v1/recordings?freq_min=147e6",
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+
+    let audio = format!("/api/v1/recordings/{id}/audio");
+    let (st, body) = get(&state, &audio, Some(token), None).await;
+    assert_eq!(
+        (st, body.as_slice()),
+        (StatusCode::OK, b"RIFF0123456789".as_slice())
+    );
+    let (st, body) = get(&state, &audio, Some(token), Some("bytes=4-7")).await;
+    assert_eq!(
+        (st, body.as_slice()),
+        (StatusCode::PARTIAL_CONTENT, b"0123".as_slice())
+    );
+    let (st, body) = get(&state, &audio, Some(token), Some("bytes=-2")).await;
+    assert_eq!(
+        (st, body.as_slice()),
+        (StatusCode::PARTIAL_CONTENT, b"89".as_slice())
+    );
+    let (st, _) = get(&state, "/api/v1/recordings/999", Some(token), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn serves_the_opus_copy_by_default_and_wav_on_request() {
+    let (dir, state, id, tok) = setup(Public::default());
+    let token = Some(tok.as_str());
+    let audio = format!("/api/v1/recordings/{id}/audio");
+    // No copy yet: the default is the WAV, and asking for Opus is a 404.
+    let (st, body) = get(&state, &audio, token, None).await;
+    assert_eq!((st, &body[..4]), (StatusCode::OK, b"RIFF".as_slice()));
+    let (st, _) = get(&state, &format!("{audio}?format=opus"), token, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    std::fs::write(dir.path().join("2026/11/22/a.opus"), b"OggS-opus").unwrap();
+    Index::open(&dir.path().join("index.sqlite"))
+        .unwrap()
+        .set_opus(id, "2026/11/22/a.opus", 9)
+        .unwrap();
+    let r = send(
+        &state,
+        Request::get(&audio)
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.body.as_slice()),
+        (StatusCode::OK, b"OggS-opus".as_slice())
+    );
+    assert_eq!(r.headers[header::CONTENT_TYPE], "audio/ogg; codecs=opus");
+    assert_eq!(r.headers[header::CACHE_CONTROL], "private, max-age=3600");
+    let (st, body) = get(&state, &format!("{audio}?format=wav"), token, None).await;
+    assert_eq!((st, &body[..4]), (StatusCode::OK, b"RIFF".as_slice()));
+    let (st, _) = get(&state, &format!("{audio}?format=mp3"), token, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (_, body) = get(&state, &format!("/api/v1/recordings/{id}"), token, None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["opus_path"], "2026/11/22/a.opus");
+    assert_eq!(v["wav_url"], format!("{audio}?format=wav"));
+}
+
+#[test]
+fn range_parsing() {
+    assert_eq!(parse_range("bytes=0-0", 10), Some((0, 0)));
+    assert_eq!(parse_range("bytes=5-", 10), Some((5, 9)));
+    assert_eq!(parse_range("bytes=5-100", 10), Some((5, 9)));
+    assert_eq!(parse_range("bytes=-3", 10), Some((7, 9)));
+    assert_eq!(parse_range("bytes=10-", 10), None);
+    assert_eq!(parse_range("bytes=1-2,4-5", 10), None);
+    assert_eq!(parse_range("items=1-2", 10), None);
+}
+
+#[tokio::test]
+async fn ui_is_served_with_security_headers_and_etags() {
+    let (_dir, state, _, _) = setup(Public::default());
+    for path in ui::paths() {
+        let r = send(&state, Request::get(path).body(Body::empty()).unwrap()).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+        assert!(!r.body.is_empty());
+        assert_eq!(r.headers[header::CONTENT_SECURITY_POLICY], ui::CSP);
+        assert_eq!(r.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(r.headers[header::X_FRAME_OPTIONS], "DENY");
+        let tag = r.headers[header::ETAG].clone();
+        let again = send(
+            &state,
+            Request::get(path)
+                .header(header::IF_NONE_MATCH, tag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(again.status, StatusCode::NOT_MODIFIED, "{path}");
+        assert!(again.body.is_empty());
+    }
+    let html = send(&state, Request::get("/").body(Body::empty()).unwrap()).await;
+    assert_eq!(html.headers[header::CACHE_CONTROL], "no-cache");
+    let text = String::from_utf8(html.body).unwrap();
+    // Every asset link carries a content version, so a deploy changes
+    // the URL and no cache (browser or Cloudflare) serves the old file.
+    for asset in ["/assets/app.js", "/assets/app.css", "/assets/icon.svg"] {
+        let start = text
+            .find(&format!("\"{asset}?v="))
+            .unwrap_or_else(|| panic!("{asset} is linked with ?v="))
+            + 1;
+        let url = &text[start..start + text[start..].find('"').unwrap()];
+        let r = send(&state, Request::get(url).body(Body::empty()).unwrap()).await;
+        assert_eq!(r.status, StatusCode::OK, "{url}");
+        assert_eq!(
+            r.headers[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable",
+            "{url}"
+        );
+        // Cloudflare weakens the ETag when it compresses; still a 304.
+        let weak = format!("W/{}", r.headers[header::ETAG].to_str().unwrap());
+        let again = send(
+            &state,
+            Request::get(url)
+                .header(header::IF_NONE_MATCH, weak)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(again.status, StatusCode::NOT_MODIFIED, "{url}");
+        // A stale or unknown version is revalidated, never cached long.
+        let stale = format!("{asset}?v=0000000000000000");
+        let r = send(
+            &state,
+            Request::get(stale.as_str()).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(r.headers[header::CACHE_CONTROL], "no-cache", "{stale}");
+    }
+    assert!(
+        !text.contains("<script>"),
+        "no inline script (CSP forbids it)"
+    );
+    // API errors carry the headers too.
+    let r = send(
+        &state,
+        Request::get("/api/v1/recordings")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+}
+
+#[tokio::test]
+async fn egress_is_counted_by_role_and_the_budget_stops_visitors() {
+    let open = Public {
+        live: true,
+        recordings: true,
+        audio: true,
+    };
+    let (_dir, mut state, id, token) = setup(open);
+    let eg = Arc::new(egress::Egress::new(2000, None));
+    state.egress = Some(eg.clone());
+    let audio = format!("/api/v1/recordings/{id}/audio");
+    let (st, body) = get(&state, &audio, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let anon = eg.status().anonymous_bytes;
+    assert!(
+        anon > body.len() as u64 && anon < body.len() as u64 + 1000,
+        "{anon}"
+    );
+    // A made-up token is still anonymous.
+    get(&state, &audio, Some("scn_made_up"), None).await;
+    assert!(eg.status().anonymous_bytes > anon);
+    assert_eq!(eg.status().admin_bytes, 0);
+    get(&state, &audio, Some(&token), None).await;
+    assert!(eg.status().admin_bytes > 0);
+
+    // Spend the budget: visitors lose audio, the admin keeps it.
+    eg.add(Role::Anonymous, 2000);
+    let (st, _) = get(&state, &audio, None, None).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    let (st, _) = get(&state, &audio, Some(&token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, body) = get(&state, "/api/v1/auth/session", None, None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["budget"], "spent");
+    assert!(v["budget_resets_ns"].as_i64().unwrap() > now_ns());
+    let (_, body) = get(&state, "/api/v1/egress", Some(&token), None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["current"]["level"], "spent");
+    assert_eq!(v["current"]["budget_bytes"], 2000);
+}
+
+#[tokio::test]
+async fn storage_reports_usage_and_the_budget() {
+    let (_dir, mut state, _, token) = setup(Public::default());
+    let (st, body) = get(&state, "/api/v1/storage", Some(&token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["used_bytes"], 14);
+    assert_eq!(v["oldest_ns"], 1_795_330_443_000_000_000i64);
+    assert!(v["retention"].is_null());
+
+    let ix = Index::open(&state.recordings.join("index.sqlite")).unwrap();
+    let r = scanner_store::retention::Retention::new(Default::default(), &ix).unwrap();
+    state.storage = Some(r.usage());
+    let (_, body) = get(&state, "/api/v1/storage", Some(&token), None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["retention"]["budget_bytes"], 8_000_000_000u64);
+    assert_eq!(v["retention"]["used_bytes"], 14);
+    assert_eq!(v["retention"]["expired"], 0);
+}
+
+#[tokio::test]
+async fn channels_and_session_report_what_the_ui_needs() {
+    let (_dir, state, _, _) = setup(Public::default());
+    state.channels.write().unwrap().push(ChannelInfo {
+        freq_hz: 146.52e6,
+        name: Some("Calling".into()),
+        kind: "channel",
+        mode: "nbfm".into(),
+        bandwidth_hz: 16e3,
+        priority: true,
+        locked_out: false,
+        pair_hz: None,
+        overridden: false,
+        spur: false,
+        sites: Vec::new(),
+    });
+    let (status, body) = get(&state, "/api/v1/channels", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v[0]["name"], "Calling");
+    assert_eq!(v[0]["kind"], "channel");
+    assert!(v[0].get("sites").is_none(), "empty sites are left out");
+    assert_eq!(v[0]["priority"], true);
+    let (_, body) = get(&state, "/api/v1/auth/session", None, None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["role"], "anonymous");
+    assert_eq!(v["public"]["live"], true);
+    assert_eq!(v["public"]["recordings"], false);
+}
+
+#[tokio::test]
+async fn live_socket_refuses_other_sites() {
+    let (_dir, state, _, token) = setup(Public::default());
+    let req = Request::get("/api/v1/live")
+        .header(header::HOST, "scanner.example")
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&state, req).await.status, StatusCode::FORBIDDEN);
+    let req = Request::get("/api/v1/live")
+        .header(header::HOST, "scanner.example")
+        .header(header::ORIGIN, "https://scanner.example")
+        .body(Body::empty())
+        .unwrap();
+    // Past the origin check, refused only as a handshake without upgrade
+    // headers.
+    assert_eq!(send(&state, req).await.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn channel_edits_need_admin_persist_and_reach_the_scanner() {
+    let (_dir, mut state, _, token) = setup(Public::default());
+    state.settings = Some(Arc::new(Settings::in_memory().unwrap()));
+    state.channels.write().unwrap().push(ChannelInfo {
+        freq_hz: 146.52e6,
+        name: Some("Calling".into()),
+        kind: "channel",
+        mode: "nbfm".into(),
+        bandwidth_hz: 16e3,
+        priority: false,
+        locked_out: false,
+        pair_hz: None,
+        overridden: false,
+        spur: false,
+        sites: Vec::new(),
+    });
+    {
+        let mut g = state.status.write().unwrap();
+        g.sample_rate = 8e6;
+        g.center_freq_hz = 146.0125e6;
+    }
+    // A stand-in DSP thread that applies the list to the channel list.
+    let (tx, rx) = std::sync::mpsc::channel::<Control>();
+    state.control = Some(tx);
+    let channels = state.channels.clone();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let seen = applied.clone();
+    std::thread::spawn(move || {
+        while let Ok(Control::Overrides { list, done }) = rx.recv() {
+            let mut g = channels.write().unwrap();
+            for c in g.iter_mut() {
+                let o = list.iter().find(|o| o.freq_hz as f64 == c.freq_hz);
+                c.locked_out = o.and_then(|o| o.locked_out).unwrap_or(false);
+                c.priority = o.and_then(|o| o.priority).unwrap_or(false);
+                c.overridden = o.is_some();
+            }
+            seen.lock().unwrap().push(list.len());
+            let _ = done.send(());
+        }
+    });
+    let cookie = login(&state, "masen", PASSWORD).await.cookie().unwrap();
+    let lock = serde_json::json!({"locked_out": true});
+    let uri = "/api/v1/channels/146520000";
+    let r = send(&state, json_req("PATCH", uri, lock.clone(), None, None)).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = send(
+        &state,
+        json_req("PATCH", uri, lock.clone(), Some(&cookie), None),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "cookie without CSRF");
+    let bearer = |method: &str, uri: &str, body: serde_json::Value| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let r = send(&state, bearer("PATCH", uri, lock.clone())).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let v = r.json();
+    assert_eq!(v["channel"]["locked_out"], true);
+    assert_eq!(v["channel"]["overridden"], true);
+    assert_eq!(v["override"]["updated_by"], "token:tests");
+    // Priority is merged in, the lockout stays.
+    let r = send(
+        &state,
+        bearer("PATCH", uri, serde_json::json!({"priority": true})),
+    )
+    .await;
+    assert_eq!(r.json()["channel"]["priority"], true);
+    assert_eq!(r.json()["channel"]["locked_out"], true);
+    // Priority off a watched channel, lockouts outside the capture,
+    // empty and unknown bodies: refused.
+    for (u, body) in [
+        (
+            "/api/v1/channels/145212500",
+            serde_json::json!({"priority": true}),
+        ),
+        (
+            "/api/v1/channels/440000000",
+            serde_json::json!({"locked_out": true}),
+        ),
+        (uri, serde_json::json!({})),
+    ] {
+        let r = send(&state, bearer("PATCH", u, body)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{u}");
+    }
+    let r = send(
+        &state,
+        bearer("PATCH", uri, serde_json::json!({"record": true})),
+    )
+    .await;
+    assert!(r.status.is_client_error());
+    // An off-grid lockout inside the capture is fine.
+    let r = send(
+        &state,
+        bearer("PATCH", "/api/v1/channels/145212500", lock.clone()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        state.settings.as_ref().unwrap().overrides().unwrap().len(),
+        2
+    );
+    // Reset.
+    let del = "/api/v1/channels/146520000/override";
+    let r = send(&state, bearer("DELETE", del, serde_json::json!(null))).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = send(&state, bearer("DELETE", del, serde_json::json!(null))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let c = state.channel_at(146_520_000).unwrap();
+    assert!(!c.locked_out && !c.priority && !c.overridden);
+    assert_eq!(*applied.lock().unwrap(), vec![1, 1, 2, 1]);
+    let log = state.auth.as_ref().unwrap().recent_audit(20).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.action == "channel_changed" && e.detail.contains("146.5200 MHz locked out"))
+    );
+    assert!(log.iter().any(|e| e.action == "channel_reset"));
+}
+
+#[tokio::test]
+async fn channel_edits_are_refused_without_a_settings_database() {
+    let (_dir, state, _, token) = setup(Public::default());
+    let req = Request::builder()
+        .method("PATCH")
+        .uri("/api/v1/channels/146520000")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"locked_out":true}"#))
+        .unwrap();
+    assert_eq!(
+        send(&state, req).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
