@@ -88,6 +88,26 @@ tone and ends after ~20 ms of gap. `scanner dtmf <wav>...` decodes files,
 and `scanner dtmf <recordings folder>` tags the rows of recordings made
 before this (rows with digits are skipped unless `--all`).
 
+CW (Morse) heard in a recording, such as a repeater's ID or a beacon, is
+stored as well (`cw` table: text, WPM, tone; `cw` in the API as
+`{text, wpm, tone_hz}`), from `cw::CwDecoder`, also on the recorder thread;
+`--no-cw` turns it off. Every 4 ms it takes a 16 ms Hann spectrum and keeps
+the window's power and each 31 Hz bin's tone power from 300 Hz to 2 kHz (a
+byte each, ~14 kB per second of audio, decoded in 120 s blocks). At close it
+tries the three bins that most often hold a tone and keys each two ways: by
+its share of the power (a clean ID over a quiet carrier) and by its level
+within 6 dB of usual (an ID under someone talking). It fits the dot length
+(5 to 40 WPM) to the marks (1 or 3 units) and spaces (1, 3 or 7) and reads
+the Morse. Text is kept only with 3+ characters, under 20 % unknown
+patterns, marks within 20 % of a unit count on average, and 2.5+ dits and
+dahs per character (blips in voice read as E, T, I, A, N, M); words with
+ragged timing and slivers of tone cut by the recording's ends are left out.
+Synthetic IDs decode down to about 0 dB SNR in the audio band and with
+±30 % hand-sent timing. Five real repeater IDs from scanner3 (KJ7IY,
+K7BPR, AB7F under voice, W7BU, N7LF) all decode, and the ten voice samples
+in the project files give nothing. `scanner cw <wav>...` decodes files and `scanner cw <recordings
+folder>` tags older rows (`--all` rescans tagged ones).
+
 Spur detection (`--spur-secs`, 300 by default): each recording keeps its
 audio level in 100 ms frames. Once it has been on for `--spur-secs` with no
 muted frame and a level spread (standard deviation) under 2 dB, it is a
@@ -150,7 +170,7 @@ radio (`--source sdrplay` or `--source airspy`, below) or a recording replayed a
 to disable), routes under `/api/v1` (see `crates/web/src/lib.rs`):
 `status` (live snapshot: active channels, noise floor, DSP load, drops),
 `recordings` (search by `freq_min`/`freq_max` Hz, `since`/`until` Unix s,
-`min_secs`, `tone`, `dtmf` (digits contained, or `any`); page with `before_id`), `recordings/{id}` and
+`min_secs`, `tone`, `dtmf` (digits contained, or `any`), `cw` (text contained, any case, or `any`); page with `before_id`), `recordings/{id}` and
 `recordings/{id}/audio` (the Opus copy if there is one, else the WAV;
 `?format=wav` or `?format=opus` to choose; HTTP range requests). Anonymous visitors see
 live status only unless `--public-recordings` / `--public-audio`.

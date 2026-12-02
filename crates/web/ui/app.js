@@ -540,7 +540,7 @@
       liveBar.render();
       $('#player-freq').textContent = `${MHZ(r.freq_hz)} MHz`;
       const when = nsDate(r.start_ns);
-      $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`]
+      $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`, r.cw && `CW ${r.cw.text}`]
         .filter(Boolean).join(' · ');
       this.dur = r.audio_secs || 0;
       this.renderNav();
@@ -1584,6 +1584,7 @@
     if (params.get('min')) q.set('min_secs', params.get('min'));
     if (params.get('tone')) q.set('tone', params.get('tone'));
     if (params.get('dtmf')) q.set('dtmf', params.get('dtmf'));
+    if (params.get('cw')) q.set('cw', params.get('cw'));
     if (params.get('tg')) q.set('dst_id', params.get('tg'));
     if (params.get('radio')) q.set('src_id', params.get('radio'));
     if (params.get('call')) q.set('callsign', params.get('call'));
@@ -1604,12 +1605,19 @@
     if (params.get('min')) parts.push(`≥ ${params.get('min')} s`);
     if (params.get('tone')) parts.push(`tone ${params.get('tone')}`);
     if (params.get('dtmf')) parts.push(`DTMF ${params.get('dtmf')}`);
+    if (params.get('cw')) parts.push(`CW ${params.get('cw')}`);
     if (params.get('tg')) parts.push(`TG ${params.get('tg')}`);
     if (params.get('radio')) parts.push(`radio ${params.get('radio')}`);
     if (params.get('call')) parts.push(params.get('call'));
     if (params.get('starred') === '1') parts.push('starred');
     if (!parts.length) return 'All recordings';
     return full || parts.length <= 2 ? parts.join(' · ') : `${parts.slice(0, 2).join(' · ')} +${parts.length - 2}`;
+  }
+
+  /** A CW tag's speed and pitch, for a tooltip. */
+  function cwTitle(c) {
+    const parts = [c.wpm && `${Math.round(c.wpm)} WPM`, c.tone_hz && `${Math.round(c.tone_hz)} Hz tone`].filter(Boolean);
+    return `CW (Morse) heard${parts.length ? `: ${parts.join(', ')}` : ''}`;
   }
 
   /** What a digital call said about itself, as one line. DMR: timeslot,
@@ -2234,6 +2242,7 @@
     const minSecs = h('input', { type: 'number', min: '0', step: '0.5', placeholder: '0', value: params.get('min') || '', style: 'width:80px' });
     const tone = h('input', { type: 'text', placeholder: '100.0 or D023N', value: params.get('tone') || '', style: 'width:120px', 'aria-label': 'Tone' });
     const dtmf = h('input', { type: 'text', placeholder: 'digits or any', value: params.get('dtmf') || '', style: 'width:110px', 'aria-label': 'DTMF digits' });
+    const cw = h('input', { type: 'text', placeholder: 'text or any', value: params.get('cw') || '', style: 'width:110px', 'aria-label': 'CW (Morse) text' });
     const tg = h('input', { type: 'number', min: '0', placeholder: '91', value: params.get('tg') || '', style: 'width:100px', 'aria-label': 'Talkgroup or called radio id' });
     const radio = h('input', { type: 'number', min: '0', placeholder: '3171501', value: params.get('radio') || '', style: 'width:110px', 'aria-label': 'Calling radio id' });
     const callsign = h('input', { type: 'text', placeholder: 'KF7HVM', value: params.get('call') || '', style: 'width:100px', 'aria-label': 'Calling callsign' });
@@ -2247,6 +2256,7 @@
       h('label', {}, 'Min length (s)', minSecs),
       h('label', {}, 'Tone', tone),
       h('label', {}, 'DTMF', dtmf),
+      h('label', { title: 'Text keyed in Morse, such as a repeater ID' }, 'CW', cw),
       h('label', { title: 'DMR talkgroup, or the radio a private call went to' }, 'Talkgroup', tg),
       h('label', { title: 'DMR radio id that made the call' }, 'Radio ID', radio),
       h('label', { title: 'Callsign that made the call: System Fusion, D-STAR, or DMR by the radio ids registered to it' }, 'Callsign', callsign),
@@ -2289,6 +2299,7 @@
       if (minSecs.value) p.set('min', minSecs.value);
       if (tone.value.trim()) p.set('tone', tone.value.trim().toUpperCase());
       if (dtmf.value.trim()) p.set('dtmf', dtmf.value.trim().toUpperCase());
+      if (cw.value.trim()) p.set('cw', cw.value.trim().toUpperCase());
       if (tg.value) p.set('tg', tg.value);
       if (radio.value) p.set('radio', radio.value);
       if (callsign.value.trim()) p.set('call', callsign.value.trim().toUpperCase());
@@ -2322,6 +2333,7 @@
         h('td', { class: 'mono' }, MHZ(r.freq_hz, 4)),
         h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
           r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
+          r.cw ? h('div', { class: 'muted call cw', title: cwTitle(r.cw) }, `CW ${r.cw.text}`) : null,
           callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null),
         h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
         h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),

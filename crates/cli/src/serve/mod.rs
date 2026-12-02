@@ -147,6 +147,8 @@ pub struct ServeOptions<'a> {
     pub opus: bool,
     /// Tag recordings with the DTMF digits heard in them.
     pub dtmf: bool,
+    /// Decode CW (Morse) in each recording and tag it.
+    pub cw: bool,
     pub retention: scanner_store::retention::Policy,
     /// Monthly budget for anonymous web traffic; 0 for none.
     pub anon_egress_bytes: u64,
@@ -194,6 +196,7 @@ pub fn serve(o: ServeOptions) -> Result<()> {
     let recorder = Recorder::new(o.out)?
         .with_opus(o.opus)
         .with_dtmf(o.dtmf)
+        .with_cw(o.cw)
         .with_retention(o.retention)?
         .with_notify(move |r| {
             let _ = notify.send(r);

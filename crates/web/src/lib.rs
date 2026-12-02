@@ -711,6 +711,9 @@ pub struct ListParams {
     pub tone: Option<String>,
     /// DTMF digits the recording must contain; `any` for any digits.
     pub dtmf: Option<String>,
+    /// Text the recording's CW (Morse) must contain, any case; `any` for
+    /// any CW.
+    pub cw: Option<String>,
     /// Only starred (`true`) or unstarred (`false`) recordings.
     pub starred: Option<bool>,
     /// Digital calls to this talkgroup or radio id.
@@ -796,6 +799,11 @@ fn list_query(p: ListParams, default_limit: usize) -> Query {
             .map(|d| d.trim().to_ascii_uppercase())
             .filter(|d| !d.is_empty())
             .map(|d| if d == "ANY" { String::new() } else { d }),
+        cw: p
+            .cw
+            .map(|c| c.trim().to_ascii_uppercase())
+            .filter(|c| !c.is_empty())
+            .map(|c| if c == "ANY" { String::new() } else { c }),
         starred: p.starred,
         dst_id: p.dst_id,
         src_id: p.src_id,
@@ -2407,6 +2415,36 @@ mod tests {
         assert_eq!(v["items"][0]["talkgroup"]["name"], "PNW 1");
         let v = fetch("/api/v1/recordings/timeline?callsign=KF7HVM".into()).await;
         assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn filters_recordings_by_cw() {
+        let (dir, state, id, token) = setup(Public::default());
+        let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        let count = |q: &'static str| {
+            let state = state.clone();
+            let token = token.clone();
+            async move {
+                let (st, body) = get(&state, q, Some(&token), None).await;
+                assert_eq!(st, StatusCode::OK);
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                v["items"].as_array().unwrap().len()
+            }
+        };
+        assert_eq!(count("/api/v1/recordings?cw=any").await, 0);
+        let tag = scanner_store::index::CwTag {
+            text: "DE W7ABC/R".into(),
+            wpm: Some(20.0),
+            tone_hz: Some(1000.0),
+        };
+        ix.set_cw(id, Some(&tag)).unwrap();
+        assert_eq!(count("/api/v1/recordings?cw=any").await, 1);
+        assert_eq!(count("/api/v1/recordings?cw=w7abc").await, 1);
+        assert_eq!(count("/api/v1/recordings?cw=K7").await, 0);
+        let (_, body) = get(&state, "/api/v1/recordings", Some(&token), None).await;
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["items"][0]["cw"]["text"], "DE W7ABC/R");
+        assert_eq!(v["items"][0]["cw"]["wpm"], 20.0);
     }
 
     #[tokio::test]

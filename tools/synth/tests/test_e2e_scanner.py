@@ -226,6 +226,56 @@ def test_scanner_tags_dtmf_digits(tmp_path):
     assert [d for (d,) in digits] == ["*73 0#D", None]
 
 
+def test_scanner_tags_cw_ids(tmp_path):
+    """A CW ID sent over pre-emphasised NBFM with CTCSS is tagged in the index;
+    speech-like audio on another channel gets no text."""
+    import sqlite3
+
+    sc = scenario.load(Path(__file__).parent.parent / "scenarios" / "ci_smoke.yaml")
+    sc.duration = 7.5
+    rpt, voice = sc.signals[0], sc.signals[1]
+    # The ID takes 6.2 s at 20 WPM.
+    rpt.start, rpt.duration, rpt.snr_db, rpt.preemphasis = 0.2, 7.0, 20, True
+    rpt.audio.kind, rpt.audio.text, rpt.audio.wpm, rpt.audio.freq = "cw", "DE W7ABC/R", 20, 900
+    rpt.audio.level = 0.4
+    voice.start, voice.duration = 0.3, 4.0
+    sc.signals = [rpt, voice]
+    writer.write(sc, tmp_path / "cw")
+    subprocess.run(
+        [
+            SCANNER,
+            "run",
+            str(tmp_path / "cw.sigmf-meta"),
+            "--config",
+            str(REPO / "config" / "example-2m.toml"),
+            "--profile",
+            "2m-25k",
+            "--out",
+            str(tmp_path / "out"),
+            "--json",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    db = sqlite3.connect(tmp_path / "out" / "index.sqlite")
+    tags = {
+        round(f / 1e3): (t, None if w is None else round(w), None if h is None else round(h, -1))
+        for f, t, w, h in db.execute(
+            "SELECT freq_hz, text, wpm, tone_hz FROM transmissions LEFT JOIN cw ON transmission_id = id"
+        )
+    }
+    assert tags == {146520: ("DE W7ABC/R", 20, 900), 146840: (None, None, None)}, tags
+
+    # Rescanning the folder finds the same text.
+    db.execute("DELETE FROM cw")
+    db.commit()
+    out = subprocess.run([SCANNER, "cw", str(tmp_path / "out")], check=True, capture_output=True, text=True).stdout
+    assert "\tDE W7ABC/R\t" in out, out
+    texts = db.execute("SELECT text FROM transmissions LEFT JOIN cw ON transmission_id = id ORDER BY freq_hz")
+    assert [t for (t,) in texts] == ["DE W7ABC/R", None]
+
+
 def test_scanner_run_records_ssb_overs(tmp_path):
     """USB overs in the example profile's SSB segment are recorded once each,
     on their carrier (the listed calling frequency, and one off any raster

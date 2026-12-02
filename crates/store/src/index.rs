@@ -132,6 +132,17 @@ pub static SCHEMA: Schema = Schema {
                  CREATE INDEX ft8_de ON ft8(call_de, time_ns);",
             ),
         },
+        Migration {
+            description: "CW (Morse) text",
+            up: Up::Sql(
+                "CREATE TABLE cw (
+                    transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+                    text            TEXT    NOT NULL,
+                    wpm             REAL,
+                    tone_hz         REAL
+                 );",
+            ),
+        },
     ],
 };
 
@@ -223,12 +234,14 @@ const ROWS: &str = concat!(
         y.dg_id AS ysf_dg_id,
         ds.transmission_id AS dstar_id, ds.my AS dstar_my, ds.suffix AS dstar_suffix,
         ds.your AS dstar_your, ds.rpt1 AS dstar_rpt1, ds.rpt2 AS dstar_rpt2,
-        ds.message AS dstar_message ",
+        ds.message AS dstar_message,
+        w.text AS cw_text, w.wpm AS cw_wpm, w.tone_hz AS cw_tone_hz ",
     tagged!()
 );
 
 /// `transmissions t` with its tag tables `tn` (tones), `d` (DTMF), `c`
-/// (DMR calls), `y` (System Fusion calls) and `ds` (D-STAR calls) joined on.
+/// (DMR calls), `y` (System Fusion calls), `ds` (D-STAR calls) and `w` (CW
+/// text) joined on.
 macro_rules! tagged {
     () => {
         "FROM transmissions t
@@ -236,7 +249,8 @@ macro_rules! tagged {
          LEFT JOIN dtmf d ON d.transmission_id = t.id
          LEFT JOIN dmr_calls c ON c.transmission_id = t.id
          LEFT JOIN ysf_calls y ON y.transmission_id = t.id
-         LEFT JOIN dstar_calls ds ON ds.transmission_id = t.id"
+         LEFT JOIN dstar_calls ds ON ds.transmission_id = t.id
+         LEFT JOIN cw w ON w.transmission_id = t.id"
     };
 }
 use tagged;
@@ -288,6 +302,8 @@ pub struct Row {
     pub tone: Option<String>,
     /// DTMF digits heard, if any, groups split by a space (`*73 1234#`).
     pub dtmf: Option<String>,
+    /// CW (Morse) heard, if any: a repeater's ID, a beacon.
+    pub cw: Option<CwTag>,
     /// Kept by retention however old (set from the web UI).
     pub starred: bool,
     /// Digital voice (DMR) calls: timeslot (none for a radio heard
@@ -307,6 +323,25 @@ pub struct Row {
     pub ysf: Option<YsfCall>,
     /// A D-STAR call's details.
     pub dstar: Option<DstarCall>,
+}
+
+/// The CW text in a recording, with its speed and pitch.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CwTag {
+    /// Words split by a space: `DE W7ABC/R`.
+    pub text: String,
+    pub wpm: Option<f64>,
+    pub tone_hz: Option<f64>,
+}
+
+impl CwTag {
+    pub fn from_cw(c: &scanner_core::cw::Cw) -> Self {
+        CwTag {
+            text: c.text.clone(),
+            wpm: Some((c.wpm * 10.0).round() / 10.0),
+            tone_hz: Some(c.tone_hz.round()),
+        }
+    }
 }
 
 /// What a D-STAR call said about itself.
@@ -413,6 +448,9 @@ pub struct Query {
     /// DTMF digits that must appear in the recording's digits; an empty
     /// string matches any recording with digits.
     pub dtmf: Option<String>,
+    /// Text that must appear in the recording's CW (any case); an empty
+    /// string matches any recording with CW.
+    pub cw: Option<String>,
     /// Only starred (`true`) or only unstarred (`false`) recordings.
     pub starred: Option<bool>,
     /// Digital calls to this destination (talkgroup or radio id).
@@ -443,9 +481,10 @@ const SEARCH_WHERE: &str = "t.status = 'complete'
     AND (?11 IS NULL OR c.dst_id = ?11)
     AND (?12 IS NULL OR c.src_id = ?12)
     AND (?13 IS NULL OR y.src = ?13 COLLATE NOCASE OR ds.my = ?13 COLLATE NOCASE
-         OR c.src_id IN (SELECT value FROM json_each(?14)))";
+         OR c.src_id IN (SELECT value FROM json_each(?15)))
+    AND (?14 IS NULL OR instr(upper(w.text), upper(?14)) > 0)";
 
-/// [`Query::callsign_ids`] as the JSON array `?14` reads.
+/// [`Query::callsign_ids`] as the JSON array `?15` reads.
 fn ids_json(q: &Query) -> String {
     let ids: Vec<String> = q.callsign_ids.iter().map(u32::to_string).collect();
     format!("[{}]", ids.join(","))
@@ -455,7 +494,7 @@ fn search_params<'a>(
     q: &'a Query,
     limit: &'a i64,
     ids: &'a dyn rusqlite::ToSql,
-) -> [&'a dyn rusqlite::ToSql; 14] {
+) -> [&'a dyn rusqlite::ToSql; 15] {
     [
         &q.freq_min,
         &q.freq_max,
@@ -470,6 +509,7 @@ fn search_params<'a>(
         &q.dst_id,
         &q.src_id,
         &q.callsign,
+        &q.cw,
         ids,
     ]
 }
@@ -944,6 +984,22 @@ impl Index {
         Ok(())
     }
 
+    /// Record the CW text heard in a transmission (`None` clears it).
+    pub fn set_cw(&self, id: i64, cw: Option<&CwTag>) -> Result<(), IndexError> {
+        match cw {
+            Some(c) => self.db.execute(
+                "INSERT INTO cw (transmission_id, text, wpm, tone_hz) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (transmission_id) DO UPDATE
+                 SET text = excluded.text, wpm = excluded.wpm, tone_hz = excluded.tone_hz",
+                params![id, c.text, c.wpm, c.tone_hz],
+            )?,
+            None => self
+                .db
+                .execute("DELETE FROM cw WHERE transmission_id = ?1", [id])?,
+        };
+        Ok(())
+    }
+
     /// Complete rows with audio still on disk, oldest first, after `after_id`;
     /// for re-scanning recordings.
     pub fn complete_after(&self, after_id: i64, limit: usize) -> Result<Vec<Row>, IndexError> {
@@ -1110,6 +1166,14 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         tone: r.get("tone")?,
         dtmf: r.get("dtmf")?,
         starred: r.get("starred")?,
+        cw: match r.get::<_, Option<String>>("cw_text")? {
+            None => None,
+            Some(text) => Some(CwTag {
+                text,
+                wpm: r.get("cw_wpm")?,
+                tone_hz: r.get("cw_tone_hz")?,
+            }),
+        },
         timeslot: r.get("timeslot")?,
         color_code: r.get("color_code")?,
         call_type: r.get("call_type")?,
@@ -1483,9 +1547,32 @@ mod tests {
         assert_eq!((r.dst_id, r.amb_bytes), (Some(9), Some(20)));
         ix.set_dtmf(id, None).unwrap();
         assert_eq!(ix.get(id).unwrap().unwrap().dtmf, None);
+        let cw = CwTag {
+            text: "W7ABC".into(),
+            wpm: Some(20.0),
+            tone_hz: Some(1000.0),
+        };
+        ix.set_cw(id, Some(&cw)).unwrap();
+        ix.set_cw(
+            id,
+            Some(&CwTag {
+                text: "W7ABC/R".into(),
+                ..cw
+            }),
+        )
+        .unwrap();
+        let r = ix.get(id).unwrap().unwrap().cw.unwrap();
+        assert_eq!((r.text.as_str(), r.wpm), ("W7ABC/R", Some(20.0)));
 
         ix.delete(id).unwrap();
-        for t in ["tones", "dtmf", "dmr_calls", "ysf_calls", "dstar_calls"] {
+        for t in [
+            "tones",
+            "dtmf",
+            "dmr_calls",
+            "ysf_calls",
+            "dstar_calls",
+            "cw",
+        ] {
             let n: i64 = ix
                 .db
                 .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
@@ -1663,6 +1750,49 @@ mod tests {
             Some("*73 1234#")
         );
         assert_eq!(ix.complete_after(ids[0], 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cw_tags_and_search() {
+        let ix = Index::in_memory().unwrap();
+        let mut ids = Vec::new();
+        for (i, text) in [Some("DE W7ABC/R"), None, Some("K7XYZ")]
+            .into_iter()
+            .enumerate()
+        {
+            let id = ix
+                .insert(&NewRow {
+                    freq_hz: 147.52e6,
+                    channel: None,
+                    origin: "listed",
+                    mode: "nbfm",
+                    start_ns: 1_795_330_443_000_000_000 + i as i64,
+                    audio_rate: 8000,
+                    wav_path: "x.wav",
+                })
+                .unwrap();
+            ix.complete(id, 0, 1.0, 1.0, 20.0, 10.0, "x.wav", 100)
+                .unwrap();
+            let tag = text.map(|t| CwTag {
+                text: t.into(),
+                wpm: Some(20.0),
+                tone_hz: Some(1000.0),
+            });
+            ix.set_cw(id, tag.as_ref()).unwrap();
+            ids.push(id);
+        }
+        let find = |t: &str| -> Vec<i64> {
+            let q = Query {
+                cw: Some(t.into()),
+                limit: 10,
+                ..Default::default()
+            };
+            ix.search(&q).unwrap().iter().map(|r| r.id).collect()
+        };
+        assert_eq!(find("w7abc"), vec![ids[0]]);
+        assert_eq!(find(""), vec![ids[2], ids[0]]);
+        assert_eq!(find("N0"), Vec::<i64>::new());
+        assert_eq!(ix.get(ids[1]).unwrap().unwrap().cw, None);
     }
 
     fn packet(time_ns: i64, freq_hz: f64, text: &str) -> PacketRow {
