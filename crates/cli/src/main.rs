@@ -26,6 +26,7 @@ use scanner_sources::{FileSource, Source};
 use std::path::{Path, PathBuf};
 
 mod admin;
+mod dmr_ids;
 mod kiss;
 mod outputs;
 mod serve;
@@ -66,6 +67,9 @@ enum Cmd {
     Admin(admin::AdminArgs),
     /// Run continuously from a source, recording until Ctrl-C.
     Serve(ServeArgs),
+    /// Import and look up the DMR id names the web UI shows (radio ids to
+    /// callsigns, talkgroup numbers to names).
+    DmrIds(dmr_ids::DmrIdsArgs),
     /// Sweep the SDRplay radio's gain over the profile's band and suggest
     /// gain and detection thresholds for `serve`.
     Calibrate(CalibrateArgs),
@@ -484,6 +488,7 @@ fn main() -> Result<()> {
         Cmd::Ambe { files, force } => ambe(&files, force),
         Cmd::Devices => devices(),
         Cmd::Admin(a) => admin::run(a),
+        Cmd::DmrIds(a) => dmr_ids::run(a),
         Cmd::Calibrate(a) => calibrate(a),
         Cmd::Serve(a) => {
             let (profile, plan) = a.tuning.load()?;

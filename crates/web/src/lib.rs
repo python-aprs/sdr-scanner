@@ -23,6 +23,12 @@
 //! | `GET /api/v1/audio` (WebSocket) | same as recording audio; see [`audio`] |
 //! | `GET /`, `/assets/*` | anyone: the browser UI (see [`ui`]) |
 //!
+//! DMR recordings carry `src_user` (the calling radio's registration:
+//! `callsign`, `name`, `city`, `state`, `country`), `talkgroup` (`name`,
+//! `source`) and, for private calls, `dst_user`, when `dmr_ids.sqlite` knows
+//! them (see [`scanner_store::dmr_ids`]). The list's `callsign` filter also
+//! finds DMR calls from the radio ids registered to that callsign.
+//!
 //! Accounts (see [`auth`]):
 //!
 //! | Route | Needs |
@@ -59,6 +65,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use scanner_store::dmr_ids::{DmrIds, Talkgroup, User as DmrUser};
 use scanner_store::settings::{Override, Settings};
 use scanner_store::{Index, PacketQuery, Query, Row, Span, merge_spans};
 use serde::{Deserialize, Serialize};
@@ -395,6 +402,12 @@ impl AppState {
         Index::open_reader(&self.recordings.join("index.sqlite"))
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "index unavailable".into()))
     }
+
+    /// The DMR id names, if any lists have been imported (`scanner dmr-ids
+    /// import`); without them calls just show their numbers.
+    fn dmr_ids(&self) -> Option<DmrIds> {
+        DmrIds::open_reader(&self.recordings.join(scanner_store::dmr_ids::FILE)).ok()
+    }
 }
 
 fn auth_err(e: auth::AuthError) -> ApiError {
@@ -704,7 +717,8 @@ pub struct ListParams {
     pub dst_id: Option<i64>,
     /// Digital calls from this radio id.
     pub src_id: Option<i64>,
-    /// System Fusion calls from this callsign.
+    /// System Fusion, D-STAR or DMR calls from this callsign (DMR through
+    /// the radio ids registered to it).
     pub callsign: Option<String>,
     pub before_id: Option<i64>,
     pub limit: Option<usize>,
@@ -714,17 +728,51 @@ pub struct ListParams {
 struct Recording {
     #[serde(flatten)]
     row: Row,
+    #[serde(flatten)]
+    names: DmrNames,
     /// The Opus copy when there is one, else the WAV.
     audio_url: String,
     /// Always the WAV.
     wav_url: String,
 }
 
-fn recording(r: Row) -> Recording {
+/// Who a DMR call's ids are, from `dmr_ids.sqlite` (see
+/// [`scanner_store::dmr_ids`]). Each is left out when unknown, or when no
+/// id lists have been imported.
+#[derive(Debug, Default, Serialize)]
+struct DmrNames {
+    /// The calling radio's registration (radioid.net).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    src_user: Option<DmrUser>,
+    /// A group call's talkgroup name (PNWDigital's, else BrandMeister's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    talkgroup: Option<Talkgroup>,
+    /// A private call's called radio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dst_user: Option<DmrUser>,
+}
+
+fn recording(r: Row, ids: Option<&DmrIds>) -> Recording {
+    let names = ids.map(|ids| dmr_names(&r, ids)).unwrap_or_default();
     Recording {
         audio_url: format!("/api/v1/recordings/{}/audio", r.id),
         wav_url: format!("/api/v1/recordings/{}/audio?format=wav", r.id),
+        names,
         row: r,
+    }
+}
+
+fn dmr_names(r: &Row, ids: &DmrIds) -> DmrNames {
+    let id = |n: Option<i64>| n.and_then(|n| u32::try_from(n).ok());
+    // A lookup that fails just leaves the name out.
+    let user = |n| id(n).and_then(|n| ids.user(n).ok().flatten());
+    let private = r.call_type.as_deref() == Some("private");
+    DmrNames {
+        src_user: user(r.src_id),
+        talkgroup: (!private)
+            .then(|| id(r.dst_id).and_then(|n| ids.talkgroup(n).ok().flatten()))
+            .flatten(),
+        dst_user: private.then(|| user(r.dst_id)).flatten(),
     }
 }
 
@@ -755,8 +803,17 @@ fn list_query(p: ListParams, default_limit: usize) -> Query {
             .callsign
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty()),
+        callsign_ids: Vec::new(),
         before_id: p.before_id,
         limit: p.limit.unwrap_or(default_limit),
+    }
+}
+
+/// A callsign search also finds DMR calls from the radio ids registered to
+/// that callsign.
+fn add_callsign_ids(q: &mut Query, ids: Option<&DmrIds>) {
+    if let (Some(c), Some(ids)) = (&q.callsign, ids) {
+        q.callsign_ids = ids.ids_for_callsign(c).unwrap_or_default();
     }
 }
 
@@ -766,15 +823,21 @@ async fn list_recordings(
     UrlQuery(p): UrlQuery<ListParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     s.caller(&headers).await?.require(s.public.recordings)?;
-    let q = list_query(p, 100);
-    let (rows, open) = blocking(move || {
+    let mut q = list_query(p, 100);
+    let (items, next, open) = blocking(move || {
         let ix = s.index()?;
+        let ids = s.dmr_ids();
+        add_callsign_ids(&mut q, ids.as_ref());
         let open = ix.open_since_ns().map_err(db_err)?;
-        Ok((ix.search(&q).map_err(db_err)?, open))
+        let rows = ix.search(&q).map_err(db_err)?;
+        let next = rows.last().map(|r| r.id);
+        let items: Vec<Recording> = rows
+            .into_iter()
+            .map(|r| recording(r, ids.as_ref()))
+            .collect();
+        Ok((items, next, open))
     })
     .await?;
-    let next = rows.last().map(|r| r.id);
-    let items: Vec<Recording> = rows.into_iter().map(recording).collect();
     // `cursor`: as the timeline's, for fetching only what's new.
     Ok(Json(
         serde_json::json!({ "items": items, "next_before_id": next, "cursor": cursor_ms(open) }),
@@ -847,10 +910,11 @@ async fn recordings_timeline(
     UrlQuery(t): UrlQuery<TimelineParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     s.caller(&headers).await?.require(s.public.recordings)?;
-    let q = list_query(p, 2000);
+    let mut q = list_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
     let (spans, open) = blocking(move || {
         let ix = s.index()?;
+        add_callsign_ids(&mut q, s.dmr_ids().as_ref());
         // The open rows first: one that completes in between is then
         // either in the rows or still after the cursor.
         let open = ix.open_since_ns().map_err(db_err)?;
@@ -956,9 +1020,13 @@ async fn get_recording(
     UrlPath(id): UrlPath<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     s.caller(&headers).await?.require(s.public.recordings)?;
-    let row = blocking(move || s.index()?.get(id).map_err(db_err)).await?;
-    match row {
-        Some(r) => Ok(Json(serde_json::to_value(recording(r)).unwrap_or_default())),
+    let rec = blocking(move || {
+        let row = s.index()?.get(id).map_err(db_err)?;
+        Ok(row.map(|r| recording(r, s.dmr_ids().as_ref())))
+    })
+    .await?;
+    match rec {
+        Some(r) => Ok(Json(serde_json::to_value(r).unwrap_or_default())),
         None => Err(ApiError(StatusCode::NOT_FOUND, "no such recording".into())),
     }
 }
@@ -1004,7 +1072,7 @@ async fn edit_recording(
         );
     }
     Ok(Json(
-        serde_json::to_value(recording(row)).unwrap_or_default(),
+        serde_json::to_value(recording(row, s.dmr_ids().as_ref())).unwrap_or_default(),
     ))
 }
 
@@ -2260,6 +2328,85 @@ mod tests {
         let (_, body) = get(&state, "/api/v1/recordings", Some(&token), None).await;
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["items"][0]["dtmf"], "*73 1234#");
+    }
+
+    #[tokio::test]
+    async fn names_dmr_ids_and_finds_calls_by_callsign() {
+        use scanner_store::dmr_ids::Source;
+        use scanner_store::index::{Digital, DmrCall};
+        let (dir, state, _, token) = setup(Public::default());
+        let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        let add = |call_type, src, dst| {
+            let id = ix
+                .insert(&NewRow {
+                    freq_hz: 440.7125e6,
+                    channel: None,
+                    origin: "listed",
+                    mode: "dmr",
+                    start_ns: 1_795_330_500_000_000_000,
+                    audio_rate: 8000,
+                    wav_path: "d.wav",
+                })
+                .unwrap();
+            ix.complete(id, 1, 1.0, 1.0, 20.0, 15.0, "d.wav", 14)
+                .unwrap();
+            let call = DmrCall {
+                call_type: Some(call_type),
+                src_id: Some(src),
+                dst_id: Some(dst),
+                ..Default::default()
+            };
+            ix.set_digital(id, &Digital::Dmr(call), 10).unwrap();
+            id
+        };
+        let group = add("group", 3171501, 3187);
+        let private = add("private", 3100001, 3171501);
+        let fetch = |q: String| {
+            let (state, token) = (state.clone(), token.clone());
+            async move {
+                let (st, body) = get(&state, &q, Some(&token), None).await;
+                assert_eq!(st, StatusCode::OK);
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+            }
+        };
+        // No id lists yet: just the numbers.
+        let v = fetch(format!("/api/v1/recordings/{group}")).await;
+        assert_eq!(v["src_id"], 3171501);
+        assert!(v.get("src_user").is_none() && v.get("talkgroup").is_none());
+        let v = fetch("/api/v1/recordings?callsign=kf7hvm".into()).await;
+        assert_eq!(v["items"].as_array().unwrap().len(), 0);
+
+        let mut ids = DmrIds::open(&dir.path().join(scanner_store::dmr_ids::FILE)).unwrap();
+        let users = "RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n\
+            3171501,KF7HVM,Masen,,Longview,Washington,United States\n";
+        ids.import(Source::RadioId, users.as_bytes(), 1).unwrap();
+        ids.import(Source::Pnw, "PNW 1,3187\n".as_bytes(), 1)
+            .unwrap();
+        ids.import(
+            Source::BrandMeister,
+            r#"{"3187":"Pacific NW"}"#.as_bytes(),
+            1,
+        )
+        .unwrap();
+        drop(ids);
+
+        let v = fetch(format!("/api/v1/recordings/{group}")).await;
+        assert_eq!(v["src_user"]["callsign"], "KF7HVM");
+        assert_eq!(v["src_user"]["city"], "Longview");
+        assert_eq!(v["talkgroup"]["name"], "PNW 1");
+        assert_eq!(v["talkgroup"]["source"], "pnw");
+        assert!(v.get("dst_user").is_none());
+        // A private call names the called radio, and an unknown caller is
+        // left out.
+        let v = fetch(format!("/api/v1/recordings/{private}")).await;
+        assert_eq!(v["dst_user"]["callsign"], "KF7HVM");
+        assert!(v.get("src_user").is_none() && v.get("talkgroup").is_none());
+        let v = fetch("/api/v1/recordings?callsign=kf7hvm".into()).await;
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        assert_eq!(v["items"][0]["id"], group);
+        assert_eq!(v["items"][0]["talkgroup"]["name"], "PNW 1");
+        let v = fetch("/api/v1/recordings/timeline?callsign=KF7HVM".into()).await;
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

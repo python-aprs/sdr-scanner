@@ -52,6 +52,15 @@ Or scan a recording as fast as possible and exit:
 scanner run captures/x.sigmf-meta --config config/rainier.toml --out out
 ```
 
+DMR calls show radio ids and talkgroup numbers. To show callsigns (from [radioid.net](https://radioid.net)) and talkgroup names (PNWDigital's list, then BrandMeister's for the rest), download the lists into `out/dmr_ids.sqlite`; the lists change slowly, so weekly from cron is plenty, and it's safe while `serve` runs:
+
+```sh
+tools/dmr-ids/refresh.sh out        # needs curl; PNW_URL= for a newer PNWDigital CSV
+scanner dmr-ids show 3171501 3187   # what's imported, and look ids up
+```
+
+With the lists in place the Recordings page's Callsign search also finds DMR calls from the radio ids registered to that callsign.
+
 To pick gain and thresholds for your antenna, stop `serve` and run `scanner calibrate --config config/rainier.toml`. It sweeps the radio's gain for about two minutes and prints the flags to use.
 
 Useful `serve` flags:
