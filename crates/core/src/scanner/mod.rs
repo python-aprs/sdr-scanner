@@ -1986,7 +1986,8 @@ mod tests {
         let frame = ui_frame("KF7HVM", "APRS", &[], b">a status report");
         let mut packet = afsk_audio(&frame, 31250.0, 0.6, 0.6);
         let mid = packet.len() * 2 / 3;
-        packet[mid..mid + 200].fill(0.0);
+        // 25 bit times lost: more than FCS repair mends.
+        packet[mid..mid + 800].fill(0.0);
         let burst = packet.len() as f64 / 31250.0;
         let voice = |secs: f64| -> Vec<f32> {
             (0..(secs * 31250.0) as usize)

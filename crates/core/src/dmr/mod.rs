@@ -205,11 +205,60 @@ mod tests {
             })
             .collect();
         assert_eq!(infos.len(), 2, "{ev:?}");
-        assert_eq!(infos[0].1.lc, None);
-        assert_eq!(
-            infos[1].1.lc.map(|l| (l.dst, l.src)),
-            Some((3153, 1_234_567))
-        );
+        // The call is held until the second superframe's sync confirms it,
+        // by when the first superframe's embedded LC is in: the ids are
+        // known from the start.
+        for (_, info) in &infos {
+            assert_eq!(info.lc.map(|l| (l.dst, l.src)), Some((3153, 1_234_567)));
+        }
+        // No voice is lost to the hold (without a terminator, the burst
+        // positions after the last one carry on for a superframe).
+        let key = ev
+            .iter()
+            .find_map(|e| match e {
+                CallEvent::Start { key, .. } => Some(*key),
+                _ => None,
+            })
+            .unwrap();
+        let frames = voice_frames(&ev, key);
+        assert!(frames.len() >= 4 * 6 * 3, "{}", frames.len());
+        for (n, f) in frames.iter().take(4 * 6 * 3).enumerate() {
+            assert_eq!(f.bits, tx::test_frame(n), "frame {n}");
+        }
+    }
+
+    /// A repeater keyed up with idle bursts on both slots, as heard through
+    /// the tuner's IQ image (spectrum inverted).
+    fn inverted_repeater_kerchunk(rate: f64) -> Vec<Complex32> {
+        let idle = vec![tx::idle_burst(1); 20];
+        let syms = padded(tx::base_symbols([&idle, &idle], 1, 0));
+        let mut iq = tx::modulate(&syms, rate, 0.5);
+        for v in &mut iq {
+            *v = v.conj();
+        }
+        iq
+    }
+
+    #[test]
+    fn inverted_repeater_makes_no_calls() {
+        // Inverted, each idle burst's data sync reads as a voice sync: two
+        // calls (one per timeslot) of garbled voice before this was caught.
+        let (ev, rx) = decode(&inverted_repeater_kerchunk(25_000.0), 25_000.0);
+        assert!(rx.syncs >= 20);
+        assert!(ev.is_empty(), "{ev:?}");
+    }
+
+    #[test]
+    fn one_superframe_of_voice_without_a_header_is_no_call() {
+        // A lone voice sync (what noise makes every few minutes) followed
+        // by a superframe's worth of bursts and nothing else.
+        let mut call = TxCall::group(3153, 1_234_567, 1);
+        call.headers = 0;
+        call.terminator = false;
+        let bursts = tx::call_bursts(&call, Source::Mobile);
+        let iq = tx::modulate(&padded(tx::mobile_symbols(&bursts)), 48_000.0, 0.5);
+        let (ev, _) = decode(&iq, 48_000.0);
+        assert!(ev.is_empty(), "{ev:?}");
     }
 
     #[test]

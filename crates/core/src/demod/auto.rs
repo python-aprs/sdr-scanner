@@ -14,7 +14,8 @@
 //!
 //! A packet's frame only passes its FCS once the whole burst is in, and a
 //! weak or collided one never does, so packet bursts are muted sooner: from
-//! their preamble (a run of HDLC flags at the start of every burst) until
+//! their preamble (a run of HDLC flags, or of the tones alternating every
+//! bit, at the start of every burst) until
 //! the carrier drops. Live listeners hear only the first few tens of ms,
 //! and a burst that never decodes is not recorded as FM.
 
