@@ -2,8 +2,8 @@
 //!
 //! Nothing about the band is hard-coded (see PLAN.md 3.7). A TOML file holds
 //! one or more `[profiles.<name>]` tables. A profile can `inherit` another and
-//! override any field; list entries (`channels`, `repeaters`, `lockouts`) are
-//! appended to the parent's.
+//! override any field; list entries (`channels`, `repeaters`, `lockouts`,
+//! `overload_sources`) are appended to the parent's.
 //!
 //! [`Profile::channel_plan`] turns a resolved profile into the list of
 //! [`Slot`]s the detector watches: explicitly listed channels first, then
@@ -252,6 +252,20 @@ pub struct LockoutEntry {
     pub reason: Option<String>,
 }
 
+/// A transmitter close enough to the antenna to overload the receiver,
+/// such as a repeater on the same tower. Its key-up puts phantom copies of
+/// its signal across the band (intermod and ADC clipping products); while
+/// it is on the air and those appear, only overload sources may start new
+/// recordings (see `DetectorParams::overload_sources`). Its own channel is
+/// still recorded: a listed channel or repeater output at `freq` is used,
+/// otherwise one is added.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverloadSourceEntry {
+    pub freq: Hz,
+    pub name: Option<String>,
+}
+
 /// A sub-band with its own mode, such as the SSB and weak-signal part of
 /// 2 m. Fallback grid slots inside it use its mode, bandwidth and spacing
 /// instead of the profile's, and listed channels inside it default to its
@@ -309,6 +323,8 @@ pub struct RawProfile {
     pub lockouts: Vec<LockoutEntry>,
     #[serde(default)]
     pub segments: Vec<SegmentEntry>,
+    #[serde(default)]
+    pub overload_sources: Vec<OverloadSourceEntry>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -431,6 +447,7 @@ impl ConfigFile {
             base.repeaters.extend(add.repeaters);
             base.lockouts.extend(add.lockouts);
             base.segments.extend(add.segments);
+            base.overload_sources.extend(add.overload_sources);
         }
         Ok(())
     }
@@ -476,6 +493,9 @@ impl ConfigFile {
             merged.repeaters.extend(r.repeaters.iter().cloned());
             merged.lockouts.extend(r.lockouts.iter().cloned());
             merged.segments.extend(r.segments.iter().cloned());
+            merged
+                .overload_sources
+                .extend(r.overload_sources.iter().cloned());
         }
         Profile::from_raw(name, merged)
     }
@@ -499,6 +519,7 @@ pub struct Profile {
     pub repeaters: Vec<RepeaterEntry>,
     pub lockouts: Vec<LockoutEntry>,
     pub segments: Vec<SegmentEntry>,
+    pub overload_sources: Vec<OverloadSourceEntry>,
 }
 
 impl Profile {
@@ -592,6 +613,7 @@ impl Profile {
             repeaters: r.repeaters,
             lockouts: r.lockouts,
             segments: r.segments,
+            overload_sources: r.overload_sources,
         })
     }
 
@@ -731,6 +753,36 @@ impl Profile {
             } else {
                 push(base, &mut warnings);
             }
+        }
+
+        // An overload source with no channel of its own gets one, so its
+        // transmissions are recorded on a slot centred on it.
+        for o in &self.overload_sources {
+            let f = o.freq.0;
+            let listed = self.channels.iter().any(|c| same_freq(c.freq.0, f))
+                || self.repeaters.iter().any(|r| {
+                    same_freq(r.output.0, f)
+                        || (r.monitor_input && same_freq(r.output.0 + r.offset.0, f))
+                });
+            if listed {
+                continue;
+            }
+            let (mode, bandwidth) = self.defaults_at(o.freq.0, None, None);
+            push(
+                Slot {
+                    freq: o.freq.0,
+                    bandwidth,
+                    deviation: self.deviation.0,
+                    mode,
+                    priority: false,
+                    record: true,
+                    name: o.name.clone(),
+                    origin: SlotOrigin::Listed,
+                    pair: None,
+                    sites: Vec::new(),
+                },
+                &mut warnings,
+            );
         }
 
         let mut slots = explicit.clone();
@@ -1098,6 +1150,31 @@ deviation = "2.5 kHz"
         // less the explicit slots on the 10 kHz raster (146.52, 146.84,
         // 146.24, 144.39) and 146.525, inside 146.52's channel.
         assert_eq!(grid.len(), 161 + 401 - 81 - 5);
+    }
+
+    #[test]
+    fn overload_source_gets_a_slot_unless_listed() {
+        let toml = format!(
+            "{EXAMPLE}\n[profiles.over]\ninherit = \"2m-25k\"\n\
+             [[profiles.over.overload_sources]]\nfreq = \"146.9000 MHz\"\nname = \"tower\"\n\
+             [[profiles.over.overload_sources]]\nfreq = \"146.5200 MHz\"\n"
+        );
+        let p = ConfigFile::parse(&toml).unwrap().profile("over").unwrap();
+        assert_eq!(p.overload_sources.len(), 2);
+        let plan = p.channel_plan();
+        // 146.90 is off every list: it gets a listed slot of its own.
+        let s = slot_at(&plan, 146.9e6);
+        assert_eq!(s.origin, SlotOrigin::Listed);
+        assert_eq!(s.name.as_deref(), Some("tower"));
+        // 146.52 is a listed channel already: kept as it is, no duplicate.
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        assert_eq!(
+            plan.slots
+                .iter()
+                .filter(|s| same_freq(s.freq, 146.52e6))
+                .count(),
+            1
+        );
     }
 
     #[test]

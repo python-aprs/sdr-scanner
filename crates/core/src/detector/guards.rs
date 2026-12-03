@@ -91,6 +91,7 @@ impl BurstGuard {
         stats: &[SlotStats],
         close: &[f32],
         peak: &[bool],
+        protect: &[bool],
         opens: &mut [bool],
     ) {
         if self.slots == 0 {
@@ -119,7 +120,86 @@ impl BurstGuard {
             .fold(f32::MIN, f32::max);
         let keep = top - self.margin_db;
         for i in 0..states.len() {
-            if waiting(i, opens) && stats[i].snr_db < keep {
+            // An overload source is the transmitter causing all this, even
+            // when one of its products reads stronger than it.
+            if waiting(i, opens) && stats[i].snr_db < keep && !protect[i] {
+                opens[i] = false;
+            }
+        }
+        self.blocks += 1;
+    }
+}
+
+/// Overload-source guard (see `DetectorParams::overload_sources`).
+pub(super) struct OverloadGuard {
+    /// Per slot: whether it is an overload source.
+    source: Vec<bool>,
+    followers: usize,
+    /// An overload is in progress: only sources may open.
+    on: bool,
+    /// Overloads seen.
+    pub events: u64,
+    /// Blocks in which it held opens back.
+    pub blocks: u64,
+}
+
+impl OverloadGuard {
+    pub fn new(source: Vec<bool>, followers: usize) -> Self {
+        OverloadGuard {
+            source,
+            followers,
+            on: false,
+            events: 0,
+            blocks: 0,
+        }
+    }
+
+    pub fn sources(&self) -> &[bool] {
+        &self.source
+    }
+
+    /// A source is on the air while its slot reads over its close
+    /// threshold or is anywhere past idle (attack, open, or its hang, so
+    /// the overload outlasts the source's key-down by a hang time). When
+    /// one is, and at least `followers` other idle slots read over their
+    /// close threshold in the same block (local peaks only, as for the
+    /// burst guard), that is an overload: no slot but a source may start
+    /// or continue an attack until every source is back to idle.
+    pub fn apply(
+        &mut self,
+        states: &[SlotState],
+        stats: &[SlotStats],
+        close: &[f32],
+        peak: &[bool],
+        opens: &mut [bool],
+    ) {
+        if self.followers == 0 || !self.source.iter().any(|&s| s) {
+            return;
+        }
+        let on_air = (0..states.len()).any(|i| {
+            self.source[i] && (stats[i].snr_db >= close[i] || !matches!(states[i], SlotState::Idle))
+        });
+        if !on_air {
+            self.on = false;
+            return;
+        }
+        if !self.on {
+            let followers = (0..states.len())
+                .filter(|&i| {
+                    !self.source[i]
+                        && peak[i]
+                        && states[i].is_waiting()
+                        && stats[i].snr_db >= close[i]
+                })
+                .count();
+            if followers < self.followers {
+                return;
+            }
+            self.on = true;
+            self.events += 1;
+        }
+        for i in 0..states.len() {
+            if !self.source[i] && states[i].is_waiting() {
                 opens[i] = false;
             }
         }

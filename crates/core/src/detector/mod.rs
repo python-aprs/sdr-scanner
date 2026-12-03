@@ -18,7 +18,7 @@ use crate::channelizer::{BankParams, Block};
 use crate::config::{Slot, SlotOrigin, same_freq};
 use background::{PulsedComb, SteadyBackground, comb_pattern};
 use floor::NoiseFloor;
-use guards::{BurstGuard, InterferenceGuard};
+use guards::{BurstGuard, InterferenceGuard, OverloadGuard};
 use spectrum::Spectrum;
 use state::SlotStats;
 
@@ -89,6 +89,14 @@ pub struct DetectorParams {
     pub comb_window: f64,
     pub comb_hold: f64,
     pub comb_margin_db: f32,
+    /// Transmitters close enough to overload the receiver (absolute
+    /// frequencies, Hz; the profile's `overload_sources`). When one is on
+    /// the air and at least `overload_followers` other idle slots go over
+    /// their close threshold at the same time, those are its phantom
+    /// copies: from then until every source has closed, only source slots
+    /// may start new transmissions. Transmissions already open carry on.
+    pub overload_sources: Vec<f64>,
+    pub overload_followers: usize,
 }
 
 impl Default for DetectorParams {
@@ -119,6 +127,8 @@ impl Default for DetectorParams {
             comb_window: 1.0,
             comb_hold: 1800.0,
             comb_margin_db: 6.0,
+            overload_sources: Vec::new(),
+            overload_followers: 2,
         }
     }
 }
@@ -185,6 +195,7 @@ pub struct Detector {
     floor_alpha: f32,
     interference: InterferenceGuard,
     burst: BurstGuard,
+    overload: OverloadGuard,
     background: SteadyBackground,
     comb: PulsedComb,
     blocks_seen: u64,
@@ -301,6 +312,26 @@ impl Detector {
                 }
             }
         }
+        // Overload sources: the slots whose window holds the source's
+        // frequency (its own channel, from the channel plan).
+        let mut source = vec![false; slots.len()];
+        for &f in &params.overload_sources {
+            let off = f - center_freq;
+            let bin = (off / bin_hz).round() as i64 + (n / 2) as i64;
+            let mut found = false;
+            for (i, s) in slots.iter().enumerate() {
+                if same_freq(s.slot.freq, f) || (s.lo as i64 <= bin && bin < s.hi as i64) {
+                    source[i] = true;
+                    found = true;
+                }
+            }
+            if !found {
+                skipped.push(format!(
+                    "overload source {:.4} MHz has no watched slot",
+                    f / 1e6
+                ));
+            }
+        }
         let floor = NoiseFloor::new(bank, params.usable, params.floor_segments);
         for s in &mut slots {
             s.segment = floor.segment_of((s.lo + s.hi) / 2);
@@ -315,6 +346,7 @@ impl Detector {
             floor_alpha: (block / params.floor_smoothing.max(block)).min(1.0) as f32,
             interference: InterferenceGuard::default(),
             burst: BurstGuard::new(params.burst_slots, params.burst_margin_db),
+            overload: OverloadGuard::new(source, params.overload_followers),
             background: SteadyBackground::new(
                 count,
                 params.background_secs,
@@ -627,11 +659,19 @@ impl Detector {
             let snr = self.stats[i].snr_db;
             self.peak[i] = s.neighbors.iter().all(|&j| self.stats[j].snr_db <= snr);
         }
+        self.overload.apply(
+            &self.states,
+            &self.stats,
+            &self.close_db,
+            &self.peak,
+            &mut self.opens,
+        );
         self.burst.apply(
             &self.states,
             &self.stats,
             &self.close_db,
             &self.peak,
+            self.overload.sources(),
             &mut self.opens,
         );
         self.step_states(b, interfered, events);
@@ -828,6 +868,22 @@ impl Detector {
     /// Blocks in which the broadband-burst guard held slots back.
     pub fn burst_blocks(&self) -> u64 {
         self.burst.blocks
+    }
+
+    /// Overloads seen from the profile's overload sources (key-ups that
+    /// put phantom copies across the band), and the blocks they held new
+    /// opens back in.
+    pub fn overload_events(&self) -> u64 {
+        self.overload.events
+    }
+
+    pub fn overload_blocks(&self) -> u64 {
+        self.overload.blocks
+    }
+
+    /// Whether slot `i` is an overload source.
+    pub fn is_overload_source(&self, i: usize) -> bool {
+        self.overload.sources().get(i).copied().unwrap_or(false)
     }
 
     /// Blocks in which the noise floor stepped up across much of the band
@@ -1552,6 +1608,95 @@ mod tests {
             .filter(|e| matches!(e, Event::Open { .. }))
             .count();
         assert!(n >= 7, "{n}");
+    }
+
+    fn opened_freqs(det: &Detector, events: &[Event]) -> Vec<f64> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Open { slot, .. } => Some(det.slots()[*slot].slot.freq),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A co-located repeater at 100 kHz keys up from 1.0 to 2.5 s and puts
+    /// four phantom copies across the band, some stronger than itself (as
+    /// NW7RA on 146.90 did on scanner3). A real signal at -200 kHz is
+    /// already on the air from 0.3 s.
+    fn overload_scene(seed: u64) -> Vec<Complex32> {
+        let mut sigs = vec![(-200e3, 20.0, 0.3, 2.0), (100e3, 25.0, 1.0, 2.5)];
+        for (off, snr) in [(-350e3, 30.0), (-75e3, 28.0), (250e3, 22.0), (400e3, 20.0)] {
+            sigs.push((off, snr, 1.0, 2.5));
+        }
+        scene(3.5, &sigs, seed)
+    }
+
+    #[test]
+    fn overload_source_keeps_its_phantoms_from_opening() {
+        let x = overload_scene(21);
+        let plan: Vec<Slot> = (-20..=20).map(|k| slot(k as f64 * 25e3, 16e3)).collect();
+        // Without a source listed, the phantoms open (too few for the
+        // burst guard, and within its margin of each other).
+        let (det, events, _) = run(&x, &plan, DetectorParams::default());
+        let opened = opened_freqs(&det, &events);
+        assert!(opened.len() >= 5, "{opened:?}");
+        assert_eq!(det.overload_events(), 0);
+
+        let dp = DetectorParams {
+            overload_sources: vec![100e3],
+            ..Default::default()
+        };
+        let (det, events, _) = run(&x, &plan, dp);
+        let opened = opened_freqs(&det, &events);
+        // The signal already on the air carries on; the source opens; no
+        // phantom does.
+        assert_eq!(opened, vec![-200e3, 100e3], "{opened:?}");
+        assert_eq!(det.overload_events(), 1);
+        assert!(det.overload_blocks() > 0);
+        let closes = events
+            .iter()
+            .filter(|e| matches!(e, Event::Close { .. }))
+            .count();
+        assert_eq!(closes, 2, "{events:?}");
+    }
+
+    #[test]
+    fn overload_source_alone_does_not_hold_the_band() {
+        // The source keys up with no phantoms (say, once it is notched):
+        // a new signal elsewhere while it is on the air still opens.
+        let x = scene(
+            3.0,
+            &[(100e3, 25.0, 0.5, 2.5), (-200e3, 20.0, 1.2, 2.2)],
+            22,
+        );
+        let plan: Vec<Slot> = (-20..=20).map(|k| slot(k as f64 * 25e3, 16e3)).collect();
+        let dp = DetectorParams {
+            overload_sources: vec![100e3],
+            ..Default::default()
+        };
+        let (det, events, _) = run(&x, &plan, dp);
+        assert_eq!(opened_freqs(&det, &events), vec![100e3, -200e3]);
+        assert_eq!(det.overload_events(), 0);
+    }
+
+    #[test]
+    fn signals_open_again_once_the_overload_source_closes() {
+        // Phantoms from 0.5 to 1.5 s; a real signal starts at 2.5 s, after
+        // the source's hang time.
+        let mut sigs = vec![(100e3, 25.0, 0.5, 1.5), (-200e3, 20.0, 2.5, 3.5)];
+        for off in [-350e3, -75e3, 250e3] {
+            sigs.push((off, 25.0, 0.5, 1.5));
+        }
+        let x = scene(4.0, &sigs, 23);
+        let plan: Vec<Slot> = (-20..=20).map(|k| slot(k as f64 * 25e3, 16e3)).collect();
+        let dp = DetectorParams {
+            overload_sources: vec![100e3],
+            ..Default::default()
+        };
+        let (det, events, _) = run(&x, &plan, dp);
+        assert_eq!(opened_freqs(&det, &events), vec![100e3, -200e3]);
+        assert_eq!(det.overload_events(), 1);
     }
 
     #[test]
