@@ -24,6 +24,8 @@ pub(crate) struct SessionInfo {
     budget: egress::Level,
     /// When the budget starts again, if there is one.
     budget_resets_ns: Option<i64>,
+    /// Speech to text is set up (an admin can ask for transcripts).
+    transcribe: bool,
 }
 
 pub(crate) fn limiter_keys(client: &str, username: &str) -> Vec<String> {
@@ -108,6 +110,7 @@ pub(crate) async fn login(
         public: s.public,
         budget: egress::Level::Ok,
         budget_resets_ns: None,
+        transcribe: s.transcriber.is_some(),
     })
     .into_response();
     resp.headers_mut().insert(
@@ -143,6 +146,7 @@ pub(crate) async fn session_info(
 ) -> Result<Json<SessionInfo>, ApiError> {
     let c = s.caller(&headers).await?;
     let configured = s.auth.is_some();
+    let transcribe = s.transcriber.is_some();
     let budget = s.egress_level(c.role);
     let budget_resets_ns = s
         .egress
@@ -161,6 +165,7 @@ pub(crate) async fn session_info(
             public: s.public,
             budget,
             budget_resets_ns,
+            transcribe,
         },
         Via::Token(t) => SessionInfo {
             role: c.role,
@@ -172,6 +177,7 @@ pub(crate) async fn session_info(
             public: s.public,
             budget,
             budget_resets_ns,
+            transcribe,
         },
         _ => SessionInfo {
             role: c.role,
@@ -183,6 +189,7 @@ pub(crate) async fn session_info(
             public: s.public,
             budget,
             budget_resets_ns,
+            transcribe,
         },
     }))
 }

@@ -58,6 +58,17 @@ CREATE TABLE tones (
     transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
     tone            TEXT    NOT NULL
 );
+CREATE TABLE transcripts (
+    transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+    status          TEXT    NOT NULL,
+    follow          INTEGER NOT NULL DEFAULT 0,
+    requested_ns    INTEGER NOT NULL,
+    done_ns         INTEGER,
+    model           TEXT,
+    text            TEXT,
+    segments        TEXT,
+    error           TEXT
+);
 CREATE TABLE transmissions (
     id          INTEGER PRIMARY KEY,
     freq_hz     REAL    NOT NULL,
@@ -94,6 +105,7 @@ CREATE INDEX dstar_calls_my ON dstar_calls(my);
 CREATE INDEX ft8_de ON ft8(call_de, time_ns);
 CREATE INDEX ft8_time ON ft8(time_ns);
 CREATE INDEX packets_time ON packets(time_ns);
+CREATE INDEX transcripts_pending ON transcripts(status, requested_ns);
 CREATE INDEX transmissions_freq ON transmissions(freq_hz, start_ns);
 CREATE INDEX transmissions_start ON transmissions(start_ns);
 CREATE INDEX ysf_calls_src ON ysf_calls(src);

@@ -85,6 +85,19 @@ impl Web {
         state.audio = Some(web.audio.clone());
         state.storage = storage;
         state.packets = web.packets.clone();
+        if let Some(key) = scanner_web::transcribe::key_from_env(o.out) {
+            let api = scanner_web::transcribe::Api::mistral(key, o.transcribe_model.clone());
+            state.transcriber = Some(
+                scanner_web::transcribe::Transcriber::start(
+                    o.out.to_owned(),
+                    api,
+                    channels.list.clone(),
+                    &stored,
+                )
+                .context("starting the transcription thread")?,
+            );
+            eprintln!("transcripts: Mistral {}", o.transcribe_model);
+        }
         state.stored = stored;
         let eg = Arc::new(scanner_web::egress::Egress::new(
             o.anon_egress_bytes,

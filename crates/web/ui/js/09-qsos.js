@@ -82,7 +82,8 @@ function qsoList(params, { onSelect }) {
       h('td', { class: 'mono' }, `${hmFmt.format(start)}–${hmFmt.format(new Date(g.end_ms))}`),
       h('td', { class: 'mono' }, g.freqs.map((f) => h('div', {}, MHZ(f, 4)))),
       h('td', { class: 'grow' }, g.freqs.map((f) => h('div', {}, channelName(f) || h('span', { class: 'muted' }, '—'))),
-        g.orphan ? h('div', { class: 'muted call' }, 'Lone over') : null),
+        g.orphan ? h('div', { class: 'muted call' }, 'Lone over') : null,
+        transcriptControls(g)),
       h('td', { class: 'num mono' }, fmtCount(g.takes.length)),
       h('td', { class: 'num mono' }, fmtSecs(g.talk_secs)),
       h('td', { class: 'num mono' }, fmtSecs(span)));
@@ -100,6 +101,7 @@ function qsoList(params, { onSelect }) {
       h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
         callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
         r.tone ? h('div', { class: 'muted call' }, `Tone ${r.tone}`) : null,
+        transcripts.said(r),
         copies.length > 1 ? h('div', { class: 'copies' }, copies.map(([id, f, snr]) => copyChip(g, t, id, f, snr, r.id === id))) : null),
       h('td', {}, ''),
       h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
@@ -127,6 +129,60 @@ function qsoList(params, { onSelect }) {
     }, `${MHZ(f, 3)}${snr !== null && snr !== undefined ? ` · ${fmtDb(snr)}` : ''}`);
   }
 
+  /** Where a QSO's transcript stands, and the buttons for it: Transcribe
+   * (admins, when the scanner has it set up) asks for every over and keeps
+   * going as the QSO does; SRT saves the whole QSO's text on its timeline. */
+  function transcriptControls(g) {
+    const recs = g.takes.map(takeRec).filter(Boolean);
+    const done = recs.filter((r) => r.transcript === 'done').length;
+    const pending = recs.filter((r) => r.transcript === 'pending').length;
+    const parts = [];
+    const failed = recs.filter((r) => r.transcript === 'failed').length;
+    if (done || pending) parts.push(h('span', { class: 'muted call' }, `${pending ? 'Transcribing' : 'Transcribed'} ${done}/${recs.length}${failed ? `, ${failed} failed` : ''}`));
+    if (canTranscribe() && done + pending < recs.length) {
+      const b = h('button', { type: 'button', class: 'mini', title: 'Speech to text for every over, and for new ones while the QSO goes on' }, done ? 'Transcribe the rest' : 'Transcribe');
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        b.disabled = true;
+        try {
+          await transcripts.request(recs.filter((r) => r.transcript !== 'done' && r.transcript !== 'pending').map((r) => r.id), true);
+          for (const r of recs) if (!r.transcript || r.transcript === 'failed') r.transcript = 'pending';
+          render();
+        } catch (ex) { b.disabled = false; b.title = ex.message; }
+      };
+      parts.push(b);
+    }
+    if (done) {
+      parts.push(h('button', { type: 'button', class: 'mini', title: 'Save the transcript as subtitles (.srt) timed to the QSO played straight through', onclick: async (e) => { e.stopPropagation(); await saveSrt(g); } }, 'SRT'));
+    }
+    return parts.length ? h('div', { class: 'qso-text' }, parts) : null;
+  }
+  async function saveSrt(g) {
+    const recs = g.takes.map(takeRec).filter(Boolean);
+    await transcripts.load(recs);
+    const ts = (t) => {
+      const ms = Math.round(Math.max(0, t) * 1000);
+      const p = (n, w = 2) => String(n).padStart(w, '0');
+      return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
+    };
+    let off = 0, n = 1, out = '';
+    for (const r of recs) {
+      const t = transcripts.got.get(r.id);
+      for (const s of (t && t.segments) || []) out += `${n++}\n${ts(s.start + off)} --> ${ts(s.end + off)}\n${s.text}\n\n`;
+      off += r.audio_secs || 0;
+    }
+    const a = h('a', { href: URL.createObjectURL(new Blob([out], { type: 'application/x-subrip' })), download: `qso-${MHZ(g.freqs[0], 4)}-${new Date(g.start_ms).toISOString().replace(/[:.]/g, '')}.srt` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  // The text of the overs of open QSOs, fetched as they're opened.
+  async function loadText() {
+    const recs = [...qsos.values()].filter((g) => open.has(g.id)).flatMap((g) => g.takes.map(takeRec));
+    const had = transcripts.got.size;
+    try { await transcripts.load(recs); } catch (_) { return; }
+    if (transcripts.got.size !== had) render();
+  }
+
   function render() {
     const list = [...qsos.values()].sort((a, b) => b.start_ms - a.start_ms || b.id - a.id);
     const rows = [];
@@ -137,6 +193,7 @@ function qsoList(params, { onSelect }) {
       rows.push(...rowsOf(g));
     }
     tbody.replaceChildren(...rows);
+    loadText();
     const n = list.length;
     $('#rec-count').textContent = `${fmtCount(n)}${nextBefore ? '+' : ''} QSO${n === 1 ? '' : 's'}${showOrphans ? '' : ', lone overs hidden'}`;
     status.hidden = n > 0 || nextBefore === undefined;

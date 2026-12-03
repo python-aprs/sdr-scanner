@@ -138,6 +138,8 @@ pub struct ServeOptions<'a> {
     pub auth_db: PathBuf,
     /// Leave `Secure` off the session cookie (plain HTTP on a LAN).
     pub insecure_cookies: bool,
+    /// Mistral model for transcripts (on when there's an API key).
+    pub transcribe_model: String,
     pub scanner: ScannerConfig,
     pub plan: &'a [scanner_core::config::Slot],
     /// The profile's span (Hz), which the web spectrum shows.

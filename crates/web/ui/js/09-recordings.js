@@ -167,7 +167,8 @@ function viewRecordings(root, params) {
       h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
         r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
         r.cw ? h('div', { class: 'muted call cw', title: cwTitle(r.cw) }, `CW ${r.cw.text}`) : null,
-        callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null),
+        callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
+        transcripts.said(r)),
       h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
       h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
       h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
@@ -175,8 +176,37 @@ function viewRecordings(root, params) {
       h('td', { class: 'actions' },
         canAudio() ? h('a', { href: r.wav_url, download: '', onclick: (e) => e.stopPropagation(), title: 'Download WAV' }, 'WAV') : null,
         canAudio() && r.amb_bytes ? h('a', { href: `/api/v1/recordings/${r.id}/audio?format=amb`, download: '', onclick: (e) => e.stopPropagation(), title: 'Download the raw AMBE voice frames (.amb, as dsd writes them)' }, 'AMB') : null,
+        r.transcript === 'done' ? h('a', { href: `/api/v1/recordings/${r.id}/srt`, download: '', onclick: (e) => e.stopPropagation(), title: 'Download the transcript as subtitles (.srt)' }, 'SRT') : null,
+        canTranscribe() && (!r.transcript || r.transcript === 'failed') ? h('button', { type: 'button', class: 'mini', title: 'Speech to text for this recording', onclick: (e) => { e.stopPropagation(); transcribe(r); } }, 'Transcribe') : null,
         isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null));
     return tr;
+  }
+  /** Redraw a row in place (its transcript came in). */
+  function redraw(r) {
+    const old = trOf(r);
+    if (!old) return;
+    const tr = rowEl(r);
+    old.replaceWith(tr);
+    markPlaying();
+  }
+  /** The text of these rows' transcripts, shown once fetched. */
+  async function showText(rows) {
+    const want = rows.filter((r) => r.transcript === 'done' && !transcripts.got.has(r.id));
+    if (!want.length) return;
+    try { await transcripts.load(want); } catch (_) { return; }
+    want.forEach(redraw);
+  }
+  /** Ask for one recording's transcript and wait for it. */
+  async function transcribe(r) {
+    try { await transcripts.request([r.id]); } catch (e) { status.hidden = false; status.textContent = e.message; return; }
+    r.transcript = 'pending';
+    redraw(r);
+    for (let i = 0; i < 60 && r.transcript === 'pending'; i++) {
+      await new Promise((ok) => setTimeout(ok, 3000));
+      try { const fresh = await api(`/recordings/${r.id}`); r.transcript = fresh.transcript; } catch (_) { return; }
+    }
+    if (r.transcript === 'done') await transcripts.load([r]);
+    redraw(r);
   }
   const trOf = (r) => tbody.querySelector(`[data-rec="${r.id}"]`);
   function showCount() {
@@ -211,6 +241,7 @@ function viewRecordings(root, params) {
         if (day !== lastDay) { lastDay = day; tbody.append(dayRow(day)); }
         tbody.append(rowEl(r));
       }
+      showText(res.items);
       next = res.items.length === 100 ? res.next_before_id : null;
       more.hidden = next === null;
       showCount();

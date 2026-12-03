@@ -163,6 +163,7 @@ async fn route_role_matrix() {
         ("/api/v1/recordings", 1),
         ("/api/v1/packets", 1),
         ("/api/v1/qsos", 1),
+        ("/api/v1/transcripts?ids=1", 1),
         ("/api/v1/ft8", 1),
         ("/api/v1/recordings/{id}", 2),
         ("/api/v1/recordings/{id}/audio", 3),
@@ -1344,6 +1345,194 @@ async fn channel_edits_are_refused_without_a_settings_database() {
         .unwrap();
     assert_eq!(
         send(&state, req).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+/// A stand-in for Mistral's transcription endpoint: answers every POST with
+/// one segment naming how many requests it has had.
+fn fake_mistral() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/audio/transcriptions", l.local_addr().unwrap());
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = n.clone();
+    std::thread::spawn(move || {
+        for conn in l.incoming() {
+            let mut conn = conn.unwrap();
+            let mut r = BufReader::new(conn.try_clone().unwrap());
+            let (mut len, mut auth) = (0, false);
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                auth |= lower.starts_with("authorization: bearer k3y");
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let k = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let ok =
+                auth && String::from_utf8_lossy(&body).contains("name=\"timestamp_granularities\"");
+            let reply = if ok {
+                format!(
+                    r#"{{"text":"over {k}","segments":[{{"text":" over {k}","start":0.5,"end":1.5}}]}}"#
+                )
+            } else {
+                r#"{"message":"unauthorized"}"#.to_string()
+            };
+            let status = if ok { "200 OK" } else { "401 Unauthorized" };
+            write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, n)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transcripts_are_asked_for_done_and_follow_their_qso() {
+    let (_dir, mut state, first, token) = setup(Public::default());
+    let (url, calls) = fake_mistral();
+    let api = transcribe::Api {
+        url,
+        key: "k3y".into(),
+        model: "voxtral-test".into(),
+    };
+    state.transcriber = Some(
+        transcribe::Transcriber::start(
+            state.recordings.clone(),
+            api,
+            state.channels.clone(),
+            &state.stored,
+        )
+        .unwrap(),
+    );
+    let wait_for = |id: i64, status: &'static str| {
+        let state = state.clone();
+        let token = token.clone();
+        async move {
+            for _ in 0..100 {
+                let (_, body) = get(
+                    &state,
+                    &format!("/api/v1/transcripts?ids={id}"),
+                    Some(&token),
+                    None,
+                )
+                .await;
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                if v["items"][0]["status"] == status {
+                    return v["items"][0].clone();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("#{id} never {status}");
+        }
+    };
+    let post = |body: serde_json::Value, token: Option<String>| {
+        let state = state.clone();
+        async move {
+            let mut r = Request::post("/api/v1/transcripts")
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(t) = token {
+                r = r.header(header::AUTHORIZATION, format!("Bearer {t}"));
+            }
+            send(&state, r.body(Body::from(body.to_string())).unwrap()).await
+        }
+    };
+    // Admin only.
+    let r = post(serde_json::json!({ "ids": [first] }), None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = post(
+        serde_json::json!({ "ids": [first], "follow": true }),
+        Some(token.clone()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["queued"], 1);
+    let t = wait_for(first, "done").await;
+    assert_eq!(t["text"], "over 1");
+    assert_eq!(t["segments"][0]["start"], 0.5);
+    let (st, body) = get(
+        &state,
+        &format!("/api/v1/recordings/{first}/srt"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        "1\n00:00:00,500 --> 00:00:01,500\nover 1\n\n"
+    );
+    // The list shows it was transcribed.
+    let (_, body) = get(&state, "/api/v1/recordings", Some(&token), None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"][0]["transcript"], "done");
+
+    // A reply 20 s later joins the QSO and is transcribed by itself; one an
+    // hour later starts another QSO and isn't.
+    let ix = Index::open(&state.recordings.join("index.sqlite")).unwrap();
+    let t0 = 1_795_330_443_000_000_000_i64;
+    let add = |at_s: i64| {
+        let id = ix
+            .insert(&NewRow {
+                freq_hz: 146.52e6,
+                channel: None,
+                origin: "listed",
+                mode: "nbfm",
+                start_ns: t0 + at_s * 1_000_000_000,
+                audio_rate: 8000,
+                wav_path: "2026/11/22/a.wav",
+            })
+            .unwrap();
+        ix.complete(id, 0, 3.0, 3.0, 20.0, 15.0, "2026/11/22/a.wav", 14)
+            .unwrap();
+        id
+    };
+    let reply = add(20);
+    state
+        .stored
+        .send(scanner_store::Stored::Recording(reply))
+        .unwrap();
+    assert_eq!(wait_for(reply, "done").await["text"], "over 2");
+    let later = add(3600);
+    state
+        .stored
+        .send(scanner_store::Stored::Recording(later))
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (_, body) = get(
+        &state,
+        &format!("/api/v1/transcripts?ids={later}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // Without a key the API says so.
+    let mut bare = state.clone();
+    bare.transcriber = None;
+    let req = Request::post("/api/v1/transcripts")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(
+            serde_json::json!({ "ids": [first] }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        send(&bare, req).await.status,
         StatusCode::SERVICE_UNAVAILABLE
     );
 }

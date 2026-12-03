@@ -320,6 +320,13 @@ dl.kv dd { margin: 0; }
 .player audio { display: none; }
 .player-freq { font-weight: 650; font-size: 15px; }
 .player-meta { color: var(--muted); font-size: 12.5px; }
+/* The transcript line being spoken, under the recording's details. */
+.player-caption { font-size: 14px; line-height: 1.35; margin: 2px 0 6px; min-height: 1.35em; }
+.player-caption[hidden] { display: none; }
+td .said { white-space: normal; font-size: 0.92em; margin-top: 3px; max-width: 70ch; }
+td .said.pending { color: var(--muted); font-style: italic; }
+.qso-text { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.qso-text .call { margin-top: 0; }
 .player-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .player-source[hidden] { display: none; }
 #player-close { width: 28px; height: 26px; padding: 0; font-size: 12px; flex: none; }
