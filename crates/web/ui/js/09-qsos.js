@@ -106,7 +106,7 @@ function qsoList(params, { onSelect }) {
       h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO from here', 'aria-label': 'Play from here', onclick: (e) => { e.stopPropagation(); playQso(g, k); } }, '▶') : null),
       h('td', { class: 'mono c-time' }, timeFmt.format(nsDate(r.start_ns))),
       h('td', { class: 'mono c-freq' }, MHZ(r.freq_hz, 4)),
-      h('td', { class: 'grow c-chan' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
+      h('td', { class: 'grow c-chan' }, h('span', { class: 'ch-name' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin)),
         callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
         r.tone ? h('div', { class: 'muted call' }, `Tone ${r.tone}`) : null,
         transcripts.said(r),

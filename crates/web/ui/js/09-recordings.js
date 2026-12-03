@@ -176,7 +176,7 @@ function viewRecordings(root, params) {
       h('td', { class: 'star-cell c-star' }, starControl(r)),
       h('td', { class: 'mono c-time' }, timeFmt.format(when)),
       h('td', { class: 'mono c-freq' }, MHZ(r.freq_hz, 4)),
-      h('td', { class: 'grow c-chan' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
+      h('td', { class: 'grow c-chan' }, h('span', { class: 'ch-name' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin)),
         r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
         r.cw ? h('div', { class: 'muted call cw', title: cwTitle(r.cw) }, `CW ${r.cw.text}`) : null,
         callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
