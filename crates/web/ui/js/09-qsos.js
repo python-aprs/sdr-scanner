@@ -75,16 +75,18 @@ function qsoList(params, { onSelect }) {
     const start = new Date(g.start_ms);
     const span = (g.end_ms - g.start_ms) / 1000;
     const isOpen = open.has(g.id);
-    const toggle = h('button', { type: 'button', class: 'icon-btn disclose', 'aria-expanded': String(isOpen), title: isOpen ? 'Hide the overs' : 'Show the overs' }, isOpen ? '▾' : '▸');
+    const toggle = h('button', { type: 'button', class: 'calls-toggle disclose', 'aria-expanded': String(isOpen), title: isOpen ? 'Hide the calls' : 'Show each call' },
+      h('span', { class: 'chev', 'aria-hidden': 'true' }), `Calls (${fmtCount(g.takes.length)})`);
     toggle.onclick = (e) => { e.stopPropagation(); if (open.has(g.id)) open.delete(g.id); else open.add(g.id); render(); };
     const head = h('tr', { class: `qso-row${canAudio() ? ' clickable' : ''}`, dataset: { qso: g.id }, onclick: () => (canAudio() ? playQso(g) : toggle.click()) },
-      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO', 'aria-label': 'Play the QSO', onclick: (e) => { e.stopPropagation(); playQso(g); } }, '▶') : null, toggle),
+      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO', 'aria-label': 'Play the QSO', onclick: (e) => { e.stopPropagation(); playQso(g); } }, '▶') : null),
       h('td', { class: 'mono c-time' }, `${hmFmt.format(start)}–${hmFmt.format(new Date(g.end_ms))}`),
       h('td', { class: 'mono c-freq' }, g.freqs.map((f) => h('div', {}, MHZ(f, 4)))),
       h('td', { class: 'grow c-chan' }, g.freqs.map((f) => h('div', { class: channelName(f) ? '' : 'no-name' }, channelName(f) || h('span', { class: 'muted' }, '—'))),
         g.orphan ? h('div', { class: 'muted call' }, 'Lone over') : null,
         g.summary && !isOpen ? h('div', { class: 'summary-line', title: 'Expand the QSO for the whole summary' }, firstLine(g.summary.text)) : null,
-        transcriptControls(g)),
+        transcriptControls(g),
+        toggle),
       h('td', { class: 'num mono c-overs', dataset: { unit: g.takes.length === 1 ? ' over' : ' overs' } }, fmtCount(g.takes.length)),
       h('td', { class: 'num mono c-talk', dataset: { unit: ' talk' } }, fmtSecs(g.talk_secs)),
       h('td', { class: 'num mono c-span' }, fmtSecs(span)));
@@ -173,7 +175,7 @@ function qsoList(params, { onSelect }) {
       parts.push(b);
     }
     if (done) {
-      parts.push(h('button', { type: 'button', class: 'mini', title: 'Save the transcript as subtitles (.srt) timed to the QSO played straight through', onclick: async (e) => { e.stopPropagation(); await saveSrt(g); } }, 'SRT'));
+      parts.push(h('button', { type: 'button', class: 'dl-btn', title: 'Save the transcript as subtitles (.srt) timed to the QSO played straight through', onclick: async (e) => { e.stopPropagation(); await saveSrt(g); } }, downloadIcon(), 'SRT'));
     }
     return parts.length ? h('div', { class: 'qso-text' }, parts) : null;
   }

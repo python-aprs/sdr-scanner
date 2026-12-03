@@ -189,8 +189,12 @@ button.danger:hover { border-color: var(--bad); }
 button:disabled { opacity: 0.5; cursor: default; }
 .icon-btn { padding: 4px 9px; line-height: 1; font-size: 15px; }
 button.mini { padding: 2px 9px; font-size: 12px; border-radius: 6px; }
-td.actions button + button { margin-left: 6px; }
-td.actions a + button { margin-left: 10px; }
+td.actions .dl-btn, td.actions button { vertical-align: middle; }
+td.actions > * + * { margin-left: 6px; }
+/* A file to download: a small button with an arrow down to a line. */
+.dl-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 7px; font-size: 12.5px; font-weight: 500; line-height: 1.3; color: var(--text); text-decoration: none; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.dl-btn:hover { border-color: var(--accent); color: var(--accent); }
+.dl-icon { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .star-btn { background: none; border: none; padding: 2px 4px; font-size: 16px; line-height: 1; color: var(--muted); }
 .star-btn:hover { color: var(--warn); }
 .star-btn.on, .star.on { color: var(--warn); }
@@ -229,7 +233,13 @@ tr.clickable { cursor: pointer; }
 .num { text-align: right; }
 /* QSOs: a row per conversation, its overs under it when opened. */
 tr.qso-row td { font-weight: 500; }
-tr.qso-row .disclose { padding: 4px 6px; margin-left: 2px; color: var(--muted); }
+/* "Calls (n)": opens the QSO's overs under it. */
+.calls-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 10px 3px 8px; font-size: 12.5px; font-weight: 500; background: transparent; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+.calls-toggle:hover { color: var(--text); }
+.calls-toggle .chev { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 0.15s; }
+.calls-toggle[aria-expanded="true"] { color: var(--text); background: var(--panel-2); }
+.calls-toggle[aria-expanded="true"] .chev { transform: rotate(45deg) translate(-1px, -1px); }
+@media (prefers-reduced-motion: reduce) { .calls-toggle .chev { transition: none; } }
 tr.take-row td { font-size: 0.92em; padding-top: 5px; padding-bottom: 5px; }
 tr.take-row td:first-child { padding-left: 28px; }
 .copies { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -481,10 +491,10 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .recs-table thead, .qso-table thead { display: none; }
   .recs-table, .recs-table tbody, .qso-table, .qso-table tbody { display: block; }
   .recs-table tr.day, .qso-table tr.day { display: block; }
-  .recs-table tr.day td, .qso-table tr.day td { display: block; }
+  .recs-table tr.day td, .qso-table tr.day td { display: block; padding: 6px 14px; }
   .recs-table tr[data-rec], .qso-table tr.qso-row, .qso-table tr.take-row {
     display: grid; column-gap: 8px; align-items: center;
-    border-bottom: 1px solid var(--line); padding: 8px 4px;
+    border-bottom: 1px solid var(--line); padding: 10px 14px;
   }
   .recs-table tr[data-rec] td, .qso-table tr.qso-row td, .qso-table tr.take-row td {
     border-bottom: 0; padding: 0; min-width: 0;
@@ -498,7 +508,7 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
     row-gap: 2px;
   }
   /* No play buttons: tapping the row plays it, the player bar pauses. */
-  :is(.recs-table, .qso-table tr.take-row) .c-play, .qso-table tr.qso-row .c-play > :not(.disclose) { display: none; }
+  :is(.recs-table, .qso-table) .c-play { display: none; }
   .recs-table .c-time { grid-area: time; }
   .recs-table .c-freq { grid-area: freq; align-self: start; }
   .recs-table .c-len { grid-area: len; }
@@ -522,15 +532,14 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   /* A QSO: buttons, times, talk; the frequencies and overs; then the
      channel with its transcript controls, full width. */
   .qso-table tr.qso-row {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas: "play time talk" "play freq overs" "chan chan chan";
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "time talk" "freq freq" "chan chan";
     row-gap: 4px;
   }
-  .qso-table tr.qso-row .c-play { grid-area: play; display: flex; gap: 2px; align-self: start; }
   .qso-table tr.qso-row .c-time { grid-area: time; }
   .qso-table tr.qso-row .c-freq { grid-area: freq; }
   .qso-table tr.qso-row .c-talk { grid-area: talk; }
-  .qso-table tr.qso-row .c-overs { grid-area: overs; }
+  .qso-table tr.qso-row .c-overs { display: none; }
   .qso-table tr.qso-row .c-chan { grid-area: chan; white-space: normal; }
   .qso-table tr.qso-row .c-span { display: none; }
   .qso-table [data-unit]::after { content: attr(data-unit); color: var(--muted); font-weight: 400; }
@@ -540,7 +549,7 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .qso-table tr.take-row {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "time time len" "freq chan chan";
-    row-gap: 2px; padding-left: 18px;
+    row-gap: 2px; padding-left: 12px; margin-left: 14px; border-left: 2px solid var(--line);
   }
   .qso-table tr.take-row td:first-child { padding-left: 0; }
   .qso-table tr.take-row .c-time { grid-area: time; }
@@ -548,7 +557,7 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .qso-table tr.take-row .c-len { grid-area: len; }
   .qso-table tr.take-row .c-gap, .qso-table tr.take-row .c-snr { display: none; }
   .qso-table tr.qso-summary { display: block; }
-  .qso-table tr.qso-summary td { display: block; padding: 0 4px 8px; border-bottom: 0; }
+  .qso-table tr.qso-summary td { display: block; padding: 0 14px 10px; border-bottom: 0; }
   .qso-table tr.qso-summary td:first-child { display: none; }
   .qso-table tr.take-row:has(+ tr:not(.take-row)), .qso-table tr.qso-summary { border-bottom: 1px solid var(--line); }
   :is(.recs-table, .qso-table) :is(tr.selected, tr.playing) { background: var(--active); }
