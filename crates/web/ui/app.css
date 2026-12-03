@@ -241,7 +241,9 @@ tr.qso-row td { font-weight: 500; }
 .calls-toggle[aria-expanded="true"] .chev { transform: rotate(45deg) translate(-1px, -1px); }
 @media (prefers-reduced-motion: reduce) { .calls-toggle .chev { transition: none; } }
 tr.take-row td { font-size: 0.92em; padding-top: 5px; padding-bottom: 5px; }
-tr.take-row td:first-child { padding-left: 28px; }
+/* A QSO's calls, nested under it: set in, with a line down the left. */
+tr.take-row td:first-child { padding-left: 48px; background-image: linear-gradient(var(--active-edge), var(--active-edge)); background-size: 2px 100%; background-position: 28px 0; background-repeat: no-repeat; }
+tr.take-row td { background-color: color-mix(in srgb, var(--panel-2) 45%, transparent); }
 .copies { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 button.mini.copy { font-family: var(--mono); color: var(--muted); }
 button.mini.copy.on { color: var(--accent); border-color: var(--active-edge); background: var(--active); }
@@ -337,6 +339,7 @@ td .said { white-space: normal; font-size: 0.92em; margin-top: 3px; max-width: 7
 td .said.pending { color: var(--muted); font-style: italic; }
 .qso-text { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .qso-text .call { margin-top: 0; }
+.qso-btns { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 tr.qso-summary td { white-space: normal; padding-top: 0; }
 tr.qso-row:has(+ tr.qso-summary) td { border-bottom: none; }
 .summary-line { font-size: 0.92em; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90ch; }
@@ -533,14 +536,23 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
      channel with its transcript controls, full width. */
   .qso-table tr.qso-row {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "time talk" "freq freq" "chan chan";
+    grid-template-areas: "time talk" "freq freq" "chan ctl";
     row-gap: 4px;
   }
   .qso-table tr.qso-row .c-time { grid-area: time; }
   .qso-table tr.qso-row .c-freq { grid-area: freq; }
   .qso-table tr.qso-row .c-talk { grid-area: talk; }
   .qso-table tr.qso-row .c-overs { display: none; }
-  .qso-table tr.qso-row .c-chan { grid-area: chan; white-space: normal; }
+  /* The channel cell joins the grid: names left, the transcript's
+     buttons right under the talk time, the rest full width below. */
+  .qso-table tr.qso-row .c-chan { display: contents; }
+  .qso-table tr.qso-row .c-chan > * { grid-column: 1 / -1; }
+  .qso-table tr.qso-row .c-chan > .ch-names { grid-area: chan; align-self: center; }
+  .qso-table tr.qso-row .c-chan > .qso-text { display: contents; }
+  .qso-table tr.qso-row .qso-text > * { grid-column: 1 / -1; }
+  .qso-table tr.qso-row .qso-text > .qso-btns { grid-area: ctl; justify-self: end; justify-content: flex-end; }
+  .qso-table tr.qso-row .c-chan > .calls-toggle { justify-self: start; }
+  .qso-table tr.take-row td { background-color: transparent; }
   .qso-table tr.qso-row .c-span { display: none; }
   .qso-table [data-unit]::after { content: attr(data-unit); color: var(--muted); font-weight: 400; }
   .qso-table tr.qso-row .c-overs, .qso-table tr.qso-row .c-talk { font-size: 0.92em; }

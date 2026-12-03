@@ -82,7 +82,7 @@ function qsoList(params, { onSelect }) {
       h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO', 'aria-label': 'Play the QSO', onclick: (e) => { e.stopPropagation(); playQso(g); } }, '▶') : null),
       h('td', { class: 'mono c-time' }, `${hmFmt.format(start)}–${hmFmt.format(new Date(g.end_ms))}`),
       h('td', { class: 'mono c-freq' }, g.freqs.map((f) => h('div', {}, MHZ(f, 4)))),
-      h('td', { class: 'grow c-chan' }, g.freqs.map((f) => h('div', { class: channelName(f) ? '' : 'no-name' }, channelName(f) || h('span', { class: 'muted' }, '—'))),
+      h('td', { class: 'grow c-chan' }, h('div', { class: 'ch-names' }, g.freqs.map((f) => h('div', { class: channelName(f) ? '' : 'no-name' }, channelName(f) || h('span', { class: 'muted' }, '—')))),
         g.orphan ? h('div', { class: 'muted call' }, 'Lone over') : null,
         g.summary && !isOpen ? h('div', { class: 'summary-line', title: 'Expand the QSO for the whole summary' }, firstLine(g.summary.text)) : null,
         transcriptControls(g),
@@ -147,6 +147,7 @@ function qsoList(params, { onSelect }) {
     const done = recs.filter((r) => r.transcript === 'done').length;
     const pending = recs.filter((r) => r.transcript === 'pending').length;
     const parts = [];
+    const btns = [];
     const failed = recs.filter((r) => r.transcript === 'failed').length;
     if (done || pending) parts.push(h('span', { class: 'muted call' }, `${pending ? 'Transcribing' : 'Transcribed'} ${done}/${recs.length}${failed ? `, ${failed} failed` : ''}`));
     if (canTranscribe() && done + pending < recs.length) {
@@ -160,7 +161,7 @@ function qsoList(params, { onSelect }) {
           render();
         } catch (ex) { b.disabled = false; b.title = ex.message; }
       };
-      parts.push(b);
+      btns.push(b);
     }
     if (done && canTranscribe() && !(g.summary && g.summary.overs >= done)) {
       const b = h('button', { type: 'button', class: 'mini', title: 'A short overview of the conversation from its transcript: who was on, what about' }, g.summary ? 'Update summary' : 'Summarize');
@@ -172,11 +173,12 @@ function qsoList(params, { onSelect }) {
           render();
         } catch (ex) { b.disabled = false; b.textContent = 'Summarize'; b.title = ex.message; }
       };
-      parts.push(b);
+      btns.push(b);
     }
     if (done) {
-      parts.push(h('button', { type: 'button', class: 'dl-btn', title: 'Save the transcript as subtitles (.srt) timed to the QSO played straight through', onclick: async (e) => { e.stopPropagation(); await saveSrt(g); } }, downloadIcon(), 'SRT'));
+      btns.push(h('button', { type: 'button', class: 'dl-btn', title: 'Save the transcript as subtitles (.srt) timed to the QSO played straight through', onclick: async (e) => { e.stopPropagation(); await saveSrt(g); } }, downloadIcon(), 'SRT'));
     }
+    if (btns.length) parts.push(h('span', { class: 'qso-btns' }, btns));
     return parts.length ? h('div', { class: 'qso-text' }, parts) : null;
   }
   async function saveSrt(g) {
