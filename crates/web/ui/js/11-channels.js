@@ -72,10 +72,40 @@ function viewChannels(root, params) {
       try { await fn(); render(); } catch (ex) { b.disabled = false; b.textContent = ex.message; }
     };
     return [
-      c.kind === 'lockout' ? null : h('button', { type: 'button', class: 'mini', onclick: run(() => editChannel(c.freq_hz, { locked_out: !c.locked_out })) }, c.locked_out ? 'Unlock' : 'Lock out'),
+      // Locking out stops decoding and recording for everyone, so it asks
+      // first. (To silence a channel just for yourself, use its Mute on
+      // the Live page.)
+      c.kind === 'lockout' ? null : c.locked_out
+        ? h('button', { type: 'button', class: 'mini', onclick: run(() => editChannel(c.freq_hz, { locked_out: false })) }, 'Unlock')
+        : lockOutButton(c),
       c.kind === 'lockout' ? null : h('button', { type: 'button', class: 'mini', onclick: run(() => editChannel(c.freq_hz, { priority: !c.priority })) }, c.priority ? 'No priority' : 'Priority'),
       c.overridden ? h('button', { type: 'button', class: 'mini', title: 'Back to the config file', onclick: run(() => resetChannel(c.freq_hz)) }, c.kind === 'lockout' ? 'Remove' : 'Reset') : null,
     ];
+  }
+
+  // The first click asks, the second (within 4 s) locks out. The table is
+  // rebuilt on every status update, so the question is kept here rather
+  // than on the button.
+  let asking = null, askTimer = null;
+  function lockOutButton(c) {
+    const b = h('button', {
+      type: 'button', class: 'mini danger',
+      title: 'Stop decoding and recording this channel for everyone. To silence it just for you, use Mute on the Live page',
+      onclick: async (e) => {
+        e.stopPropagation();
+        clearTimeout(askTimer);
+        if (asking !== c.freq_hz) {
+          asking = c.freq_hz;
+          askTimer = setTimeout(() => { asking = null; render(); }, 4000);
+          render();
+          return;
+        }
+        asking = null;
+        b.disabled = true;
+        try { await editChannel(c.freq_hz, { locked_out: true }); render(); } catch (ex) { b.disabled = false; b.textContent = ex.message; }
+      },
+    }, asking === c.freq_hz ? 'Lock out for everyone?' : 'Lock out');
+    return b;
   }
 
   function jump(hz) {
@@ -96,6 +126,6 @@ function viewChannels(root, params) {
     const r = document.getElementById(`ch-${Math.round(selectedHz)}`);
     if (r) r.scrollIntoView({ block: 'center' });
   }
-  return () => live.listeners.delete(listener);
+  return () => { live.listeners.delete(listener); clearTimeout(askTimer); };
 }
 

@@ -250,8 +250,10 @@ load can only use what earlier files declare.
   tokens. It also shows what visitors can see.
 
 Logged in as admin, the Channels page can lock out a channel, unlock it, or
-make it a priority channel, and the Live page has a Lock out button on each
-transmission on the air. Changes take effect at once: a recording on a
+make it a priority channel. A lockout stops decoding and recording for
+everyone, so Lock out asks to be clicked twice; the Live page has no Lock out
+button (its Mute only silences a channel in your own tab), but a row's
+channel name links to that channel on the Channels page. Changes take effect at once: a recording on a
 channel that gets locked out ends there. They are saved in
 `<out>/settings.sqlite` and override the config file until you press Reset
 (`DELETE /api/v1/channels/{freq_hz}/override`). A lockout on a frequency
@@ -274,8 +276,9 @@ sites (`Origin` must match `Host`). A reverse proxy must therefore pass the
 original `Host` header and forward WebSocket upgrades.
 
 **Live listening.** The Live page's speaker controls play what is on the
-air. The headphone button on an "On the air now" row cycles that channel
-through pin (always heard), mute (never heard) and back to default.
+air. The headphone button on an "On the air now" row pins that channel
+(always heard) or unpins it, and the row's Mute button mutes it (never
+heard) or unmutes it; a channel is pinned or muted, not both.
 **Selected** plays only pinned channels, **Best** plays one transmission
 at a time, the strongest one that isn't muted (pins don't matter there),
 and **All** mixes everything that isn't muted. The speaker button
@@ -283,7 +286,7 @@ beside the volume mutes everything until it is clicked again. Pins, mutes and th
 belong to the browser tab (session storage), so each tab and each visitor
 has its own. A row stays 5 s after its signal drops so its buttons can
 still be clicked, and a pinned or muted channel stays listed until it is
-set back to default. A row's frequency links to that channel's
+unpinned or unmuted. A row's frequency links to that channel's
 recordings, and its name to the channel on the Channels page
 (`#/channels?freq=146.5200` scrolls to and marks it). The audio is Opus at about 12 kb/s in 40 ms frames, sent over
 `/api/v1/audio` (format in `crates/web/src/audio.rs`) and decoded by the

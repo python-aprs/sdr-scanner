@@ -364,6 +364,8 @@ dl.kv dd { margin: 0; }
 .player-live .live-tag { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--good); }
 .live-mute { white-space: nowrap; }
 .live-mute.off { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.ch-mute { white-space: nowrap; flex: none; }
+.ch-mute.off { border-color: color-mix(in srgb, var(--bad) 45%, transparent); color: var(--bad); }
 .live-calls li { padding: 6px 0; border-bottom-color: color-mix(in srgb, var(--good) 20%, var(--line)); }
 .live-calls .snr i { background: var(--good); }
 @media (min-width: 721px) {
@@ -414,7 +416,6 @@ body.has-live main { padding-bottom: 240px; }
 .hp { padding: 1px 5px; font-size: 13px; margin-right: 6px; opacity: 0.55; border-color: transparent; background: transparent; }
 .hp:hover { opacity: 1; border-color: var(--line); }
 .hp.pin { opacity: 1; background: var(--active); border-color: var(--active-edge); }
-.hp.mute { opacity: 1; border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .hp.live { box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
 
 /* Storage use on the admin page. */

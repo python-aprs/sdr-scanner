@@ -499,9 +499,11 @@ function viewLive(root) {
   const quiet = h('li', { class: 'empty' }, 'Quiet. Nothing on the air right now.');
   function makeRow(r) {
     const e = {};
-    e.hp = canAudio() && listen.supported
-      ? h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.cycle(r.key) }, '\u{1F3A7}')
-      : null;
+    const audio = canAudio() && listen.supported;
+    e.hp = audio ? h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.togglePin(r.key) }, '\u{1F3A7}') : null;
+    // Mute is this tab's own; a lockout (for everyone) is on the Channels
+    // page, which the channel name links to.
+    e.mute = audio ? chMuteButton(() => r.key) : null;
     e.dot = h('i', { class: 'air-dot', 'aria-hidden': 'true' });
     // The frequency opens this channel's recordings, where they're visible.
     e.freq = canRecordings()
@@ -511,8 +513,7 @@ function viewLive(root) {
     e.t = h('span', { class: 't' });
     e.mode = h('span', { class: 'badge mode' });
     e.info = h('div', { class: 'info' }, e.name, h('span', { class: 'spacer' }),
-      isAdmin() ? confirmButton('Lock out', 'Sure?', () => editChannel(r.key, { locked_out: true }), 'mini danger lock-btn') : null,
-      e.mode);
+      e.mute, e.mode);
     e.bar = h('i', {});
     e.snr = h('div', { class: 'snr' }, e.bar);
     e.li = h('li', {},
@@ -521,20 +522,15 @@ function viewLive(root) {
   }
   function updateRow(e, r, now) {
     const c = channelAt(r.key);
-    const pref = listen.pref(r.key);
     const hanging = !r.active && r.last !== null;
     e.li.className = r.active ? 'on' : hanging ? 'hanging' : 'idle';
-    if (e.hp) {
-      e.hp.className = `icon-btn hp ${pref}${listen.isPlaying(r.freq) ? ' live' : ''}`;
-      e.hp.textContent = pref === 'mute' ? '\u{1F507}' : '\u{1F3A7}';
-      e.hp.title = hpTitle[pref];
-      e.hp.setAttribute('aria-label', `Listen to ${MHZ(r.key, 4)}: ${pref === 'default' ? 'default' : pref === 'pin' ? 'pinned' : 'muted'}`);
-    }
+    if (e.hp) setHp(e.hp, r.key, listen.isPlaying(r.freq));
+    if (e.mute) setChMute(e.mute, r.key);
     e.dot.className = `air-dot ${r.active ? 'on' : hanging ? 'hang' : 'idle'}`;
     e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
     e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
     e.name.textContent = c && c.name ? c.name : (c ? kindLabel[c.kind] : '');
-    e.name.title = e.name.textContent ? `${e.name.textContent}: show in Channels` : '';
+    e.name.title = e.name.textContent ? `${e.name.textContent}: show in Channels${isAdmin() ? ' (lock out there)' : ''}` : '';
     e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
       : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';
     const m = r.mode || (c && c.mode);
