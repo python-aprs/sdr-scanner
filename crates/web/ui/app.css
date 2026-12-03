@@ -342,7 +342,8 @@ td .said.pending { color: var(--muted); font-style: italic; }
 .qso-text { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .qso-text .call { margin-top: 0; }
 .qso-btns { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-tr.qso-summary td { white-space: normal; padding-top: 0; }
+/* In line with the calls' line down the left (see tr.take-row). */
+tr.qso-summary td { white-space: normal; padding-top: 0; padding-left: 28px; }
 tr.qso-row:has(+ tr.qso-summary) td { border-bottom: none; }
 .summary-line { font-size: 0.92em; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90ch; }
 .summary-text { white-space: pre-wrap; font-size: 0.92em; line-height: 1.45; max-width: 90ch; padding: 8px 12px; border-left: 3px solid var(--active-edge); background: var(--panel-2); border-radius: 0 6px 6px 0; }
@@ -572,7 +573,6 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .qso-table tr.take-row .c-gap, .qso-table tr.take-row .c-snr { display: none; }
   .qso-table tr.qso-summary { display: block; }
   .qso-table tr.qso-summary td { display: block; padding: 0 14px 10px; border-bottom: 0; }
-  .qso-table tr.qso-summary td:first-child { display: none; }
   .qso-table tr.take-row:has(+ tr:not(.take-row)), .qso-table tr.qso-summary { border-bottom: 1px solid var(--line); }
   :is(.recs-table, .qso-table) :is(tr.selected, tr.playing) { background: var(--active); }
   :is(.recs-table, .qso-table) :is(tr.selected, tr.playing) td { background: transparent; box-shadow: none; }

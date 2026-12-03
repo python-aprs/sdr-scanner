@@ -90,7 +90,7 @@ function qsoList(params, { onSelect }) {
       h('td', { class: 'num mono c-overs', dataset: { unit: g.takes.length === 1 ? ' over' : ' overs' } }, fmtCount(g.takes.length)),
       h('td', { class: 'num mono c-talk', dataset: { unit: ' talk' } }, fmtSecs(g.talk_secs)),
       h('td', { class: 'num mono c-span' }, fmtSecs(span)));
-    const sum = g.summary && isOpen ? h('tr', { class: 'qso-summary' }, h('td', {}), h('td', { colspan: 6 },
+    const sum = g.summary && isOpen ? h('tr', { class: 'qso-summary' }, h('td', { colspan: 7 },
       h('div', { class: 'summary-text' }, g.summary.text),
       h('div', { class: 'muted call' }, `Summary of ${fmtCount(g.summary.overs)} transcribed over${g.summary.overs === 1 ? '' : 's'}${g.summary.model ? ` · ${g.summary.model}` : ''}`))) : null;
     if (!isOpen) return [head];
