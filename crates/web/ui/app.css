@@ -329,6 +329,7 @@ td .said.pending { color: var(--muted); font-style: italic; }
 .qso-text .call { margin-top: 0; }
 tr.qso-summary td { white-space: normal; padding-top: 0; }
 tr.qso-row:has(+ tr.qso-summary) td { border-bottom: none; }
+.summary-line { font-size: 0.92em; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90ch; }
 .summary-text { white-space: pre-wrap; font-size: 0.92em; line-height: 1.45; max-width: 90ch; padding: 8px 12px; border-left: 3px solid var(--active-edge); background: var(--panel-2); border-radius: 0 6px 6px 0; }
 .player-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .player-source[hidden] { display: none; }

@@ -83,16 +83,20 @@ function qsoList(params, { onSelect }) {
       h('td', { class: 'mono' }, g.freqs.map((f) => h('div', {}, MHZ(f, 4)))),
       h('td', { class: 'grow' }, g.freqs.map((f) => h('div', {}, channelName(f) || h('span', { class: 'muted' }, '—'))),
         g.orphan ? h('div', { class: 'muted call' }, 'Lone over') : null,
+        g.summary && !isOpen ? h('div', { class: 'summary-line', title: 'Expand the QSO for the whole summary' }, firstLine(g.summary.text)) : null,
         transcriptControls(g)),
       h('td', { class: 'num mono' }, fmtCount(g.takes.length)),
       h('td', { class: 'num mono' }, fmtSecs(g.talk_secs)),
       h('td', { class: 'num mono' }, fmtSecs(span)));
-    const sum = g.summary ? h('tr', { class: 'qso-summary' }, h('td', {}), h('td', { colspan: 6 },
+    const sum = g.summary && isOpen ? h('tr', { class: 'qso-summary' }, h('td', {}), h('td', { colspan: 6 },
       h('div', { class: 'summary-text' }, g.summary.text),
       h('div', { class: 'muted call' }, `Summary of ${fmtCount(g.summary.overs)} transcribed over${g.summary.overs === 1 ? '' : 's'}${g.summary.model ? ` · ${g.summary.model}` : ''}`))) : null;
-    const top = sum ? [head, sum] : [head];
-    if (!isOpen) return top;
-    return [...top, ...g.takes.map((t, k) => takeRow(g, t, k))];
+    if (!isOpen) return [head];
+    return [head, ...(sum ? [sum] : []), ...g.takes.map((t, k) => takeRow(g, t, k))];
+  }
+  /** A summary's opening line: what the QSO was, at a glance. */
+  function firstLine(text) {
+    return (text.split('\n').find((l) => l.trim()) || '').trim();
   }
   function takeRow(g, t, k) {
     const r = takeRec(t);
