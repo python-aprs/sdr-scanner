@@ -71,6 +71,9 @@ function viewRecordings(root, params) {
     h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, 'Tone'), h('th', {}, 'DTMF'), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''))),
     tbody);
   const more = h('button', { type: 'button' }, 'Load older');
+  // Shown when the table was loaded around a call and doesn't reach now.
+  const newer = h('button', { type: 'button' }, 'Load newer');
+  const newerRow = h('div', { class: 'more', hidden: true }, newer);
   const status = h('div', { class: 'empty', hidden: true });
   const timeline = timelinePanel({
     params, page: 'recordings', path: '/recordings/timeline', query: recordingQuery,
@@ -92,7 +95,7 @@ function viewRecordings(root, params) {
     h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
     h('div', { style: 'height:16px' }),
     timeline.el,
-    h('section', { class: 'panel' }, h('div', { class: 'table-wrap' }, table), status, h('div', { class: 'more' }, more)));
+    h('section', { class: 'panel' }, newerRow, h('div', { class: 'table-wrap' }, table), status, h('div', { class: 'more' }, more)));
 
   function apply() {
     const p = new URLSearchParams();
@@ -122,6 +125,9 @@ function viewRecordings(root, params) {
   };
   // Where fetching only what's new starts (Unix ms, from the server).
   let cursor = null;
+  // Whether the table runs up to the newest call. Not when it was loaded
+  // around an older call: then new calls wait for "Load newer".
+  let atPresent = true;
   const recDay = (r) => dayLabel(nsDate(r.start_ns));
   const dayRow = (day) => h('tr', { class: 'day' }, h('td', { colspan: 10 }, day));
   function rowEl(r) {
@@ -166,8 +172,11 @@ function viewRecordings(root, params) {
     q.set('limit', '100');
     if (next !== null) q.set('before_id', String(next));
     more.disabled = true;
+    const seq = aroundSeq;
     try {
       const res = await api(`/recordings?${q}`);
+      // The table was loaded around a call meanwhile: this page is stale.
+      if (seq !== aroundSeq) return;
       if (cursor === null) cursor = res.cursor;
       const start = items.length;
       items.push(...res.items);
@@ -190,7 +199,7 @@ function viewRecordings(root, params) {
 
   /** A recording that just came in: into the table where its start
    * time puts it, under its day. */
-  function insertRow(r) {
+  function insertRow(r, fresh = true) {
     let i = items.findIndex((x) => x.start_ns < r.start_ns || (x.start_ns === r.start_ns && x.id < r.id));
     if (i < 0) {
       // Older than everything shown: "Load older" brings it if there's more.
@@ -212,18 +221,19 @@ function viewRecordings(root, params) {
       if (player.index >= i) player.index += 1;
       player.renderNav();   // the track total grows
     }
-    tr.classList.add('fresh');
+    if (fresh) tr.classList.add('fresh');
   }
 
   /** What has come in since the table was loaded (or last updated). */
   async function loadNew() {
-    if (cursor === null) return;
+    if (cursor === null || !atPresent) return;
     const q = recordingQuery(params);
     const since = q.has('since') ? Number(q.get('since')) * 1000 : -Infinity;
     q.set('since', String(Math.max(cursor, since) / 1000));
     q.set('limit', '1000');
     try {
       const res = await api(`/recordings?${q}`);
+      if (!atPresent) return;
       cursor = Math.max(cursor, res.cursor);
       const have = new Set(items.map((r) => r.id));
       for (const r of res.items.reverse()) if (!have.has(r.id)) insertRow(r);
@@ -231,6 +241,84 @@ function viewRecordings(root, params) {
       markPlaying();
     } catch (_) { /* try again with the next one */ }
   }
+  /** The table as `items` has it, from scratch. */
+  function renderAll() {
+    lastDay = null;
+    const rows = [];
+    for (const r of items) {
+      const day = recDay(r);
+      if (day !== lastDay) { lastDay = day; rows.push(dayRow(day)); }
+      rows.push(rowEl(r));
+    }
+    tbody.replaceChildren(...rows);
+  }
+
+  /** Load the table around call `id` (when it isn't loaded): about
+   * AROUND calls older and AROUND newer, with it in the middle. False when
+   * the filters don't take it in (or it's gone). */
+  let aroundSeq = 0;
+  async function loadAround(id) {
+    const seq = ++aroundSeq;
+    const older = recordingQuery(params), later = recordingQuery(params);
+    older.set('limit', String(AROUND)); older.set('before_id', String(id + 1));
+    later.set('limit', String(AROUND)); later.set('after_id', String(id));
+    $('#rec-count').textContent = 'Loading around the call…';
+    let a, b;
+    try {
+      [a, b] = await Promise.all([api(`/recordings?${older}`), api(`/recordings?${later}`)]);
+    } catch (_) { showCount(); return false; }
+    if (seq !== aroundSeq) return false;
+    if (!a.items.some((r) => r.id === id)) { showCount(); return false; }
+    const seen = new Set();
+    const rows = [...b.items, ...a.items].filter((r) => !seen.has(r.id) && seen.add(r.id))
+      .sort((x, y) => y.start_ns - x.start_ns || y.id - x.id);
+    // What the player has from this list keeps its place, or keeps the
+    // old list when the call isn't in the new one.
+    const playing = player.list === items && player.open ? items[player.index] : null;
+    const old = items.slice();
+    items.splice(0, items.length, ...rows);
+    if (playing) {
+      const j = items.findIndex((r) => r.id === playing.id);
+      if (j >= 0) player.index = j; else player.list = old;
+    }
+    next = a.items.length === AROUND ? a.next_before_id : null;
+    more.hidden = next === null;
+    atPresent = b.items.length < AROUND;
+    newerRow.hidden = atPresent;
+    if (atPresent) cursor = b.cursor;
+    renderAll();
+    showCount();
+    markPlaying();
+    return true;
+  }
+
+  /** "Load newer": the next calls up toward now, until it gets there. */
+  async function loadNewer() {
+    if (atPresent || newer.disabled) return;
+    const q = recordingQuery(params);
+    q.set('limit', '200');
+    q.set('after_id', String(Math.max(0, ...items.map((r) => r.id))));
+    newer.disabled = true;
+    try {
+      const res = await api(`/recordings?${q}`);
+      const have = new Set(items.map((r) => r.id));
+      // The newer calls go in above, leaving the list where it was so it
+      // reads on upward.
+      keepInPlace(tbody.querySelector('tr[data-rec]'), () => {
+        for (const r of res.items.reverse()) if (!have.has(r.id)) insertRow(r, false);
+      });
+      if (res.items.length < 200) {
+        atPresent = true;
+        cursor = res.cursor;
+        newerRow.hidden = true;
+      }
+      showCount();
+      markPlaying();
+    } catch (e) {
+      newer.title = e.message;
+    } finally { newer.disabled = false; }
+  }
+
   /** Star toggle for admins; a plain mark for everyone else. */
   function starControl(r) {
     if (!isAdmin()) return r.starred ? h('span', { class: 'star on', title: 'Starred: kept when old recordings are deleted' }, '★') : null;
@@ -299,7 +387,7 @@ function viewRecordings(root, params) {
     const row = tbody.querySelector(`[data-rec="${id}"]`);
     if (row) {
       row.classList.add('selected');
-      if (scroll) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (scroll) revealRow(row, true);
     }
     params.set('id', String(id));
     params.delete('at'); params.delete('play');
@@ -310,17 +398,28 @@ function viewRecordings(root, params) {
 
   /** A link's id= (and play=1): select that call, and load it into the
    * player, playing only when the link asks. A call older than the
-   * first page is fetched on its own. */
+   * first page loads the table around it; one the filters leave out is
+   * fetched on its own. */
   let linked = !selId;
+  // The timeline's first load, which shows its panel above the table.
+  let tlReady = Promise.resolve();
   async function openLinked() {
     const id = selId;
-    const i = items.findIndex((r) => r.id === id);
-    select(id, true);
-    if (!canAudio()) return;
-    if (i >= 0) { player.play(items, i, source, { autoplay: linkPlay }); return; }
-    try {
-      player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Opened from a link; it isn’t in the table, so there is no previous or next' }, { autoplay: linkPlay });
-    } catch (_) { /* gone since */ }
+    let i = items.findIndex((r) => r.id === id);
+    if (i < 0 && await loadAround(id)) i = items.findIndex((r) => r.id === id);
+    if (selId !== id) return;   // something else was picked meanwhile
+    select(id);
+    if (canAudio()) {
+      if (i >= 0) player.play(items, i, source, { autoplay: linkPlay });
+      else {
+        try {
+          player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Opened from a link; it isn’t in the table, so there is no previous or next' }, { autoplay: linkPlay });
+        } catch (_) { /* gone since */ }
+      }
+    }
+    // Once the timeline is up above the table, or the row moves after.
+    try { await tlReady; } catch (_) { /* scroll anyway */ }
+    requestAnimationFrame(() => revealRow(tbody.querySelector(`[data-rec="${id}"]`), true));
   }
 
   // Whatever plays from this list (next, previous, autoplay) becomes the
@@ -329,22 +428,30 @@ function viewRecordings(root, params) {
   player.listeners.add(onPlay);
 
   more.onclick = load;
+  newer.onclick = loadNewer;
   load();
-  timeline.load();
+  tlReady = timeline.load();
   // New recordings show up as they're stored, unless the page ends at an
   // Until.
   const stopLive = params.get('until') ? null : whenStored('recordings', () => { loadNew(); timeline.load(); });
 
-  // A call picked on the timeline: play it from the table when it's
-  // there (so next and previous follow the table), else on its own.
+  // A call picked on the timeline: play it from the table (so next and
+  // previous follow the table), loading the table around it when it
+  // isn't there; on its own if the table can't have it.
   async function pick(id) {
-    const i = items.findIndex((r) => r.id === id);
-    const row = tbody.querySelector(`[data-rec="${id}"]`);
-    if (row) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    let i = items.findIndex((r) => r.id === id);
     select(id);
-    if (!canAudio()) return;
-    if (i >= 0) { player.play(items, i, source); return; }
-    try { player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the table, so there is no previous or next' }); } catch (_) { /* gone since */ }
+    const loaded = i < 0 && await loadAround(id);
+    if (selId !== id) return;   // another pick overtook this one
+    if (loaded) i = items.findIndex((r) => r.id === id);
+    if (canAudio()) {
+      if (i >= 0) player.play(items, i, source);
+      else {
+        try { player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the table, so there is no previous or next' }); } catch (_) { /* gone since */ }
+      }
+    }
+    // After the player bar is up, so the row isn't left under it.
+    requestAnimationFrame(() => revealRow(tbody.querySelector(`[data-rec="${id}"]`), loaded));
   }
   return () => { player.listeners.delete(onPlay); if (stopLive) stopLive(); timeline.dispose(); };
 }

@@ -29,6 +29,9 @@ pub struct ListParams {
     /// the radio ids registered to it).
     pub callsign: Option<String>,
     pub before_id: Option<i64>,
+    /// Paging toward newer: the `limit` calls after this id, nearest first
+    /// in time (the answer is newest first all the same).
+    pub after_id: Option<i64>,
     pub limit: Option<usize>,
 }
 
@@ -118,6 +121,7 @@ pub(crate) fn list_query(p: ListParams, default_limit: usize) -> Query {
             .filter(|c| !c.is_empty()),
         callsign_ids: Vec::new(),
         before_id: p.before_id,
+        after_id: p.after_id,
         limit: p.limit.unwrap_or(default_limit),
     }
 }

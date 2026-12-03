@@ -11,7 +11,7 @@
 //! | `PATCH /api/v1/recordings/{id}` | admin (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | admin (+ CSRF): delete the recording's files and its row |
 //! | `GET /api/v1/recordings/{id}/audio` | anonymous if `public.audio` (default off), else admin: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
-//! | `GET /api/v1/packets` | same as the recordings list: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `limit`) |
+//! | `GET /api/v1/packets` | same as the recordings list: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `after_id`, `limit`) |
 //! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
 //! | `GET /api/v1/ft8` | same as the recordings list: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | same as status |

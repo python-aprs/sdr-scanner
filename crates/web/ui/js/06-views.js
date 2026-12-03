@@ -28,6 +28,35 @@ function clearQuery(name) {
   location.hash = `#/${name}`;
 }
 
+/** Scroll a list row fully into view: below the sticky header and above
+ * the player bar (which can cover the bottom of the window), only as far
+ * as it takes, or to the middle with `center`. */
+function revealRow(el, center = false) {
+  if (!el || !el.isConnected) return;
+  const head = $('.top'), bar = $('#player');
+  const top = (head ? head.getBoundingClientRect().bottom : 0) + 8;
+  const bottom = (bar && !bar.hidden ? bar.getBoundingClientRect().top : window.innerHeight) - 8;
+  const r = el.getBoundingClientRect();
+  let dy = 0;
+  if (center || r.height > bottom - top) dy = (r.top + r.bottom) / 2 - (top + bottom) / 2;
+  else if (r.top < top) dy = r.top - top;
+  else if (r.bottom > bottom) dy = r.bottom - bottom;
+  if (Math.abs(dy) > 1) window.scrollBy({ top: dy, behavior: 'smooth' });
+}
+/** Run `change` (rows added above `el`) without moving what's on the
+ * screen: `el` stays where it was. */
+function keepInPlace(el, change) {
+  const before = el ? el.getBoundingClientRect().top : 0;
+  change();
+  if (el && el.isConnected) {
+    const dy = el.getBoundingClientRect().top - before;
+    if (dy) window.scrollBy({ top: dy, behavior: 'instant' });
+  }
+}
+/** How many rows a list loads around a call or packet it doesn't have,
+ * on each side. */
+const AROUND = 1000;
+
 function route() {
   const hash = location.hash.replace(/^#\/?/, '') || 'live';
   const [name, query] = hash.split('?');

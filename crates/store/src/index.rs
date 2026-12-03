@@ -464,6 +464,9 @@ pub struct Query {
     pub callsign_ids: Vec<u32>,
     /// Paging: only rows with a smaller id.
     pub before_id: Option<i64>,
+    /// Paging the other way: only rows with a larger id, the `limit`
+    /// oldest of them (still returned newest first).
+    pub after_id: Option<i64>,
     pub limit: usize,
 }
 
@@ -482,7 +485,8 @@ const SEARCH_WHERE: &str = "t.status = 'complete'
     AND (?12 IS NULL OR c.src_id = ?12)
     AND (?13 IS NULL OR y.src = ?13 COLLATE NOCASE OR ds.my = ?13 COLLATE NOCASE
          OR c.src_id IN (SELECT value FROM json_each(?15)))
-    AND (?14 IS NULL OR instr(upper(w.text), upper(?14)) > 0)";
+    AND (?14 IS NULL OR instr(upper(w.text), upper(?14)) > 0)
+    AND (?16 IS NULL OR t.id > ?16)";
 
 /// [`Query::callsign_ids`] as the JSON array `?15` reads.
 fn ids_json(q: &Query) -> String {
@@ -494,7 +498,7 @@ fn search_params<'a>(
     q: &'a Query,
     limit: &'a i64,
     ids: &'a dyn rusqlite::ToSql,
-) -> [&'a dyn rusqlite::ToSql; 15] {
+) -> [&'a dyn rusqlite::ToSql; 16] {
     [
         &q.freq_min,
         &q.freq_max,
@@ -511,6 +515,7 @@ fn search_params<'a>(
         &q.callsign,
         &q.cw,
         ids,
+        &q.after_id,
     ]
 }
 
@@ -537,6 +542,9 @@ pub struct PacketQuery {
     pub text: Option<String>,
     /// Paging: only rows with a smaller id.
     pub before_id: Option<i64>,
+    /// Paging the other way: only rows with a larger id, the `limit`
+    /// oldest of them (still returned newest first).
+    pub after_id: Option<i64>,
     pub limit: usize,
 }
 
@@ -544,9 +552,9 @@ pub struct PacketQuery {
 const PACKET_WHERE: &str = "(?1 IS NULL OR freq_hz >= ?1) AND (?2 IS NULL OR freq_hz <= ?2)
     AND (?3 IS NULL OR time_ns >= ?3) AND (?4 IS NULL OR time_ns < ?4)
     AND (?5 IS NULL OR instr(lower(text), lower(?5)) > 0)
-    AND (?6 IS NULL OR id < ?6)";
+    AND (?6 IS NULL OR id < ?6) AND (?8 IS NULL OR id > ?8)";
 
-fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 7] {
+fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 8] {
     [
         &q.freq_min,
         &q.freq_max,
@@ -555,6 +563,7 @@ fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::T
         &q.text,
         &q.before_id,
         limit,
+        &q.after_id,
     ]
 }
 
@@ -781,27 +790,33 @@ impl Index {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// Packets matching `q`, newest first.
+    /// Packets matching `q`, newest first. With `after_id`, the oldest
+    /// `limit` packets after it (newest first still).
     pub fn packets(&self, q: &PacketQuery) -> Result<Vec<PacketRow>, IndexError> {
+        let order = if q.after_id.is_some() { "ASC" } else { "DESC" };
         let mut st = self.db.prepare(&format!(
-            "SELECT * FROM packets WHERE {PACKET_WHERE} ORDER BY id DESC LIMIT ?7"
+            "SELECT * FROM packets WHERE {PACKET_WHERE} ORDER BY id {order} LIMIT ?7"
         ))?;
         let limit = q.limit.clamp(1, 1000) as i64;
-        st.query_map(packet_params(q, &limit), |r| {
-            Ok(PacketRow {
-                id: r.get("id")?,
-                time_ns: r.get("time_ns")?,
-                freq_hz: r.get("freq_hz")?,
-                channel: r.get("channel")?,
-                source: r.get("source")?,
-                dest: r.get("dest")?,
-                path: r.get("path")?,
-                text: r.get("text")?,
-                raw: r.get("raw")?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(Into::into)
+        let mut rows: Vec<PacketRow> = st
+            .query_map(packet_params(q, &limit), |r| {
+                Ok(PacketRow {
+                    id: r.get("id")?,
+                    time_ns: r.get("time_ns")?,
+                    freq_hz: r.get("freq_hz")?,
+                    channel: r.get("channel")?,
+                    source: r.get("source")?,
+                    dest: r.get("dest")?,
+                    path: r.get("path")?,
+                    text: r.get("text")?,
+                    raw: r.get("raw")?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if q.after_id.is_some() {
+            rows.reverse();
+        }
+        Ok(rows)
     }
 
     /// When and where each packet matching `q` was heard, newest first, as
@@ -1028,17 +1043,23 @@ impl Index {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Completed transmissions matching `q`, newest first.
+    /// Completed transmissions matching `q`, newest first. With `after_id`,
+    /// the earliest-starting `limit` of those after it (newest first still).
     pub fn search(&self, q: &Query) -> Result<Vec<Row>, IndexError> {
+        let order = if q.after_id.is_some() { "ASC" } else { "DESC" };
         let mut st = self.db.prepare(&format!(
             "{ROWS} WHERE {SEARCH_WHERE}
-             ORDER BY t.start_ns DESC, t.id DESC LIMIT ?7"
+             ORDER BY t.start_ns {order}, t.id {order} LIMIT ?7"
         ))?;
         let limit = q.limit.clamp(1, 1000) as i64;
         let ids = ids_json(q);
-        st.query_map(search_params(q, &limit, &ids), row)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(Into::into)
+        let mut rows: Vec<Row> = st
+            .query_map(search_params(q, &limit, &ids), row)?
+            .collect::<rusqlite::Result<_>>()?;
+        if q.after_id.is_some() {
+            rows.reverse();
+        }
+        Ok(rows)
     }
 
     /// Just when and where each transmission matching `q` was, newest
@@ -1292,6 +1313,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(page.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2]);
+        // Paging toward newer: the nearest after the id, newest first.
+        let newer = ix
+            .search(&Query {
+                after_id: Some(1),
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(newer.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 2]);
         // The timeline takes the same filters.
         let spans = ix.timeline(&q).unwrap();
         assert_eq!(spans.iter().map(|s| s.id).collect::<Vec<_>>(), vec![4, 1]);
@@ -1876,6 +1906,21 @@ mod tests {
                 ..Default::default()
             }),
             vec![b]
+        );
+        assert_eq!(
+            ids(PacketQuery {
+                after_id: Some(a),
+                limit: 1,
+                ..Default::default()
+            }),
+            vec![b]
+        );
+        assert_eq!(
+            ids(PacketQuery {
+                after_id: Some(a),
+                ..Default::default()
+            }),
+            vec![c, b]
         );
         let tl = ix
             .packet_timeline(&PacketQuery {
