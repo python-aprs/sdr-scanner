@@ -512,12 +512,14 @@ function viewLive(root) {
     e.name = h('a', { class: 'n', href: `#/channels?freq=${MHZ(r.key, 4)}` });
     e.t = h('span', { class: 't' });
     e.mode = h('span', { class: 'badge mode' });
-    e.info = h('div', { class: 'info' }, e.name, h('span', { class: 'spacer' }),
-      e.mute, e.mode);
+    // Top line: mode then Mute at the right. Bottom line: name, then the
+    // SNR/length or age at the right.
+    e.ctl = h('span', { class: 'ctl' }, e.mode, e.mute);
+    e.info = h('div', { class: 'info' }, e.name, h('span', { class: 'spacer' }), e.t);
     e.bar = h('i', {});
     e.snr = h('div', { class: 'snr' }, e.bar);
     e.li = h('li', {},
-      h('span', { class: 'f' }, e.hp, e.freq, e.dot), e.t, e.info, e.snr);
+      h('span', { class: 'f' }, e.hp, e.freq, e.dot), e.ctl, e.info, e.snr);
     return e;
   }
   function updateRow(e, r, now) {

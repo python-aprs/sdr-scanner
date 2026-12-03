@@ -240,7 +240,9 @@ tr.clickable { cursor: pointer; }
 .active-list li:last-child { border-bottom: 0; }
 .active-list .f { font-family: var(--mono); font-size: 15px; font-weight: 600; }
 .active-list .n { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.active-list .t { font-family: var(--mono); color: var(--muted); }
+.active-list .t { font-family: var(--mono); color: var(--muted); white-space: nowrap; flex: none; }
+.active-list .ctl { display: flex; align-items: center; gap: 8px; justify-self: end; }
+.active-list .ctl .badge { margin-right: 0; }
 .active-list li { grid-template-columns: 1fr auto; }
 .active-list .info { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .active-list .info .n { min-width: 0; flex: 0 1 auto; }
