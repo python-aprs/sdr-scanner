@@ -173,7 +173,7 @@ $('#audio').addEventListener('play', () => { if (duck.held) { duck.release(); li
 
 // The bar shows what is live while live audio plays, above the recording
 // if one is loaded, and stays up on its own for live audio alone. Each
-// call is a row like those in "On the air now" (headphone pin/mute,
+// call is a row like those in "On the air now" (headphone pin, Mute,
 // mode badge, signal meter), kept and updated in place so a button
 // doesn't move under the pointer. The speaker mutes all live audio from
 // any tab; while muted it stays in the recording's controls to undo.
@@ -195,7 +195,8 @@ const liveBar = {
   },
   row() {
     const e = {};
-    e.hp = h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.cycle(e.key) }, '\u{1F3A7}');
+    e.hp = h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.togglePin(e.key) }, '\u{1F3A7}');
+    e.mute = chMuteButton(() => e.key);
     e.dot = h('i', { class: 'air-dot on', 'aria-hidden': 'true' });
     e.freq = h('span', {});
     e.name = h('span', { class: 'n' });
@@ -205,7 +206,7 @@ const liveBar = {
     e.snr = h('div', { class: 'snr' }, e.bar);
     e.li = h('li', { class: 'on' },
       h('span', { class: 'f' }, e.hp, e.freq, e.dot), e.t,
-      h('div', { class: 'info' }, e.name, e.mode), e.snr);
+      h('div', { class: 'info' }, e.name, e.mode, e.mute), e.snr);
     return e;
   },
   update(e, st, now) {
@@ -213,11 +214,8 @@ const liveBar = {
     const c = channelAt(st.freq);
     // Pin and mute the channel slot, as the Live page's rows do.
     e.key = r ? r.key : c && c.kind !== 'grid' ? c.freq_hz : st.freq;
-    const pref = listen.pref(e.key);
-    e.hp.className = `icon-btn hp ${pref}${listen.muted ? '' : ' live'}`;
-    e.hp.textContent = pref === 'mute' ? '\u{1F507}' : '\u{1F3A7}';
-    e.hp.title = hpTitle[pref];
-    e.hp.setAttribute('aria-label', `Listen to ${MHZ(e.key, 4)}: ${pref === 'default' ? 'default' : pref === 'pin' ? 'pinned' : 'muted'}`);
+    setHp(e.hp, e.key, !listen.muted);
+    setChMute(e.mute, e.key);
     e.freq.textContent = MHZ(st.freq, 4);
     e.name.textContent = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
     const snr = r && r.active && r.snr !== null ? r.snr : null;

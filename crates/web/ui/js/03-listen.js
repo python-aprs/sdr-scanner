@@ -5,9 +5,10 @@
 // Opus over /api/v1/audio, decoded with WebCodecs and scheduled on a Web
 // Audio clock with a short jitter buffer. See crates/web/src/audio.rs.
 //
-// The headphone button on an "On the air now" row cycles that channel
-// through pin (always heard), mute (never heard) and default. The mode
-// decides the rest: "selected" plays pins only, "best" the strongest
+// On an "On the air now" row the headphone button pins that channel
+// (always heard) or unpins it, and the Mute button mutes it (never heard)
+// or unmutes it; a channel is pinned, muted or neither. The mode decides
+// the rest: "selected" plays pins only, "best" the strongest
 // transmission that isn't muted (pins don't matter), "all" everything
 // that isn't muted. Pins, mutes and the mode belong to this tab
 // (sessionStorage), so other tabs and visitors keep their own.
@@ -61,9 +62,11 @@ const listen = {
     if (this.muted) for (const id of [...this.streams.keys()]) this.end(id);
     this.apply();
   },
-  /** Headphone button: default -> pin -> mute -> default. */
-  cycle(hz) {
-    const next = { default: 'pin', pin: 'mute', mute: 'default' }[this.pref(hz)];
+  /** Headphone button: pin, or unpin. Pinning a muted channel unmutes it. */
+  togglePin(hz) { this.setPref(hz, this.pref(hz) === 'pin' ? 'default' : 'pin'); },
+  /** A row's Mute button: mute, or unmute. Muting a pinned channel unpins it. */
+  toggleChannelMute(hz) { this.setPref(hz, this.pref(hz) === 'mute' ? 'default' : 'mute'); },
+  setPref(hz, next) {
     for (const f of [...this.prefs.keys()]) if (Math.abs(f - hz) <= MATCH_HZ) this.prefs.delete(f);
     if (next !== 'default') this.prefs.set(hz, next);
     this.apply();
@@ -173,10 +176,32 @@ for (const ev of ['pointerdown', 'keydown']) {
 }
 
 const hpTitle = {
-  default: 'Default: plays in Best and All. Click to pin',
-  pin: 'Pinned: always plays. Click to mute',
-  mute: 'Muted: never plays. Click for default',
+  default: 'Not pinned: plays in Best and All. Click to pin',
+  pin: 'Pinned: always plays. Click to unpin',
+  mute: 'Muted: never plays. Click to pin instead',
 };
+
+/** Set a row's headphone (pin) button to the channel's state. */
+function setHp(b, hz, live) {
+  const pref = listen.pref(hz);
+  b.className = `icon-btn hp${pref === 'pin' ? ' pin' : ''}${live ? ' live' : ''}`;
+  b.title = hpTitle[pref];
+  b.setAttribute('aria-pressed', String(pref === 'pin'));
+  b.setAttribute('aria-label', `Pin ${MHZ(hz, 4)}`);
+}
+
+/** A row's Mute button: silences that channel in this tab only. Locking a
+ * channel out (for everyone) is on the Channels page. */
+function chMuteButton(key) {
+  return h('button', { type: 'button', class: 'mini ch-mute', onclick: (e) => { e.stopPropagation(); listen.toggleChannelMute(key()); } });
+}
+function setChMute(b, hz) {
+  const muted = listen.pref(hz) === 'mute';
+  b.classList.toggle('off', muted);
+  b.textContent = muted ? 'Unmute' : 'Mute';
+  b.title = muted ? 'Muted in this tab: never plays. Click to unmute' : 'Mute this channel in this tab (only for you)';
+  b.setAttribute('aria-pressed', String(muted));
+}
 function speakerButton() {
   return h('button', {
     type: 'button', class: `icon-btn speaker${listen.muted ? ' off' : ''}`, 'aria-pressed': String(listen.muted),

@@ -4,7 +4,7 @@
 // ---------- on the air now ----------
 // Transmissions from the status, kept HANG_MS after they end so their
 // buttons can still be clicked, in the order they were first heard. A
-// pinned or muted channel keeps its row until it is set back to default.
+// pinned or muted channel keeps its row until it is unpinned or unmuted.
 const HANG_MS = 5000;
 const modeLabel = {
   nbfm: 'FM', afsk1200: 'Packet', dmr: 'DMR', ysf: 'C4FM', dstar: 'D-STAR', p25: 'P25', nxdn: 'NXDN', usb: 'USB', lsb: 'LSB', cw: 'CW',
