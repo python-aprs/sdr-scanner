@@ -323,10 +323,14 @@ def evaluate(
         for k in known:
             for side, f in (("output", f_out), ("input", f_in)):
                 for kside, kf in (("output", k.output), ("input", k.input)):
-                    if abs(f - kf) <= guard + 1e-9:
+                    d = abs(f - kf)
+                    if d <= guard + 1e-9:
                         p.blocked.append(f"{side} on {k.name} {kside} {kf:.4f} ({k.source})")
+                    elif d < step - 1e-9:
+                        p.notes.append(f"{side} {d * 1000:g} kHz from {k.name} {kside} {kf:.4f} ({k.source})")
         # dedupe while keeping order (the same repeater in config and a list)
         p.blocked = list(dict.fromkeys(p.blocked))
+        p.notes = list(dict.fromkeys(p.notes))
         for side, f in (("output", f_out), ("input", f_in)):
             if why := unmonitored(f, prof):
                 p.notes.append(f"{side} not monitored ({why})")
@@ -373,8 +377,9 @@ def coverage(events: list, since_ns: int | None, until_ns: int | None) -> tuple[
     starts = [e[1] for e in events]
     first = since_ns if since_ns is not None else min(starts)
     last = until_ns if until_ns is not None else max(starts)
-    hours = max(1, round((last - first) / 3.6e12))
-    heard = len({s // 3_600_000_000_000 for s in starts})
+    hour = 3_600_000_000_000
+    hours = last // hour - first // hour + 1
+    heard = len({s // hour for s in starts if first <= s <= last})
     return first, last, hours, heard
 
 

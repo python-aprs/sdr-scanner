@@ -29,6 +29,11 @@ name = "W1BBB There"
 output = "147.0400 MHz"
 offset = "600 kHz"
 
+[[profiles.test-2m.repeaters]]
+name = "W1CCC Split"
+output = "146.8300 MHz"
+offset = "-600 kHz"
+
 [[profiles.test-2m.channels]]
 freq = "146.6400 MHz"
 name = "odd simplex"
@@ -88,7 +93,7 @@ def test_rank_and_block(tmp_path):
     cfg, rec = setup(tmp_path, rows, packets=[(146.32, t0)])
     profiles = qp.load_config(cfg)
     known = qp.config_repeaters(profiles)
-    assert {k.name for k in known} == {"W1AAA Here", "W1BBB There"}
+    assert {k.name for k in known} == {"W1AAA Here", "W1BBB There", "W1CCC Split"}
     prof = qp.config_profile(profiles, None, 146.62)
     assert prof.name == "test-2m" and prof.channels == [(146.64, "odd simplex")]
 
@@ -102,6 +107,9 @@ def test_rank_and_block(tmp_path):
     assert res[146.66].blocked and res[147.04].blocked
     assert not res[146.64].blocked
     assert any("near channel odd simplex" in n for n in res[146.64].notes)
+    # a listing 10 kHz off is a note on both neighbours, not a block
+    assert not res[146.82].blocked and not res[146.84].blocked
+    assert any("10 kHz from W1CCC Split output 146.8300" in n for n in res[146.84].notes)
     assert res[146.62].out.count == 2 and res[146.62].out.airtime == 60.0
     assert res[146.68].inp.count == 1 and res[146.68].neighbour == 600.0
     assert res[146.92].inp.packets == 1
@@ -137,3 +145,10 @@ def test_window(tmp_path):
     db = qp.open_index(rec)
     assert len(qp.load_events(db, t0 + 1, None)) == 1
     assert len(qp.load_events(db, None, t0 + 1)) == 1
+
+
+def test_coverage_hours():
+    h = 3_600_000_000_000
+    ev = [(146.0, 10 * h + 5, 1.0, None, False), (146.0, 12 * h - 1, 1.0, None, False)]
+    assert qp.coverage(ev, None, None)[2:] == (2, 2)
+    assert qp.coverage(ev, 10 * h, 13 * h)[2:] == (4, 2)
