@@ -489,15 +489,16 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .recs-table tr[data-rec] td, .qso-table tr.qso-row td, .qso-table tr.take-row td {
     border-bottom: 0; padding: 0; min-width: 0;
   }
-  /* A recording: play, time, length, more; then the frequency beside
+  /* A recording: time, length, star, more; then the frequency beside
      the channel and what was said; then, unfolded, the rest. The star
      stays up top by More. */
   .recs-table tr[data-rec] {
-    grid-template-columns: auto auto minmax(0, 1fr) auto auto auto;
-    grid-template-areas: "play time time len star more" "play freq chan chan chan chan";
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "time time len star more" "freq chan chan chan chan";
     row-gap: 2px;
   }
-  .recs-table .c-play { grid-area: play; align-self: start; }
+  /* No play buttons: tapping the row plays it, the player bar pauses. */
+  :is(.recs-table, .qso-table tr.take-row) .c-play, .qso-table tr.qso-row .c-play > :not(.disclose) { display: none; }
   .recs-table .c-time { grid-area: time; }
   .recs-table .c-freq { grid-area: freq; align-self: start; }
   .recs-table .c-len { grid-area: len; }
@@ -505,13 +506,13 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   /* The channel cell's parts join the row's grid: the name beside the
      frequency, the rest under it, what was said from the left edge. */
   :is(.recs-table, .qso-table tr.take-row) .c-chan { display: contents; }
-  :is(.recs-table, .qso-table tr.take-row) .c-chan > * { grid-column: 2 / -1; }
+  :is(.recs-table, .qso-table tr.take-row) .c-chan > * { grid-column: 1 / -1; }
   :is(.recs-table, .qso-table tr.take-row) .c-chan > .ch-name { grid-area: chan; align-self: start; }
   :is(.recs-table, .qso-table tr.take-row) .c-chan > .said { grid-column: 1 / -1; max-width: none; }
   .recs-table .c-chan .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .recs-table tr.unfolded .c-chan .said { display: block; }
   .recs-table .c-star { grid-area: star; }
-  .recs-table .c-tone, .recs-table .c-dtmf, .recs-table .c-snr, .recs-table .c-act { display: none; grid-column: 2 / -1; }
+  .recs-table .c-tone, .recs-table .c-dtmf, .recs-table .c-snr, .recs-table .c-act { display: none; grid-column: 1 / -1; }
   .recs-table tr.unfolded :is(.c-tone, .c-dtmf, .c-snr, .c-act):not(.blank) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 4px; }
   .recs-table tr.unfolded [data-label] { justify-content: flex-start; text-align: left; }
   .recs-table tr.unfolded [data-label]::before { content: attr(data-label); color: var(--muted); font-family: var(--sans, inherit); font-size: 12px; min-width: 6.5em; }
@@ -537,12 +538,11 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .summary-line { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   /* An over in an open QSO: indented under it. */
   .qso-table tr.take-row {
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
-    grid-template-areas: "play time time len" "play freq chan chan";
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "time time len" "freq chan chan";
     row-gap: 2px; padding-left: 18px;
   }
   .qso-table tr.take-row td:first-child { padding-left: 0; }
-  .qso-table tr.take-row .c-play { grid-area: play; align-self: start; }
   .qso-table tr.take-row .c-time { grid-area: time; }
   .qso-table tr.take-row .c-freq { grid-area: freq; align-self: start; }
   .qso-table tr.take-row .c-len { grid-area: len; }
