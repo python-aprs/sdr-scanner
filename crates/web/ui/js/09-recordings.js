@@ -162,7 +162,7 @@ function viewRecordings(root, params) {
     // Rows can be deleted or added, so look the index up when clicked.
     const play = () => player.play(items, items.indexOf(r), source);
     const blank = (v) => (v ? '' : ' blank');
-    const more = h('button', { type: 'button', class: 'mini more-btn', 'aria-expanded': String(unfolded.has(r.id)), title: 'Tone, DTMF, signal, star and downloads' }, unfolded.has(r.id) ? 'Less' : 'More');
+    const more = h('button', { type: 'button', class: 'mini more-btn', 'aria-expanded': String(unfolded.has(r.id)), title: 'Tone, DTMF, signal and downloads' }, unfolded.has(r.id) ? 'Less' : 'More');
     more.onclick = (e) => {
       e.stopPropagation();
       if (unfolded.has(r.id)) unfolded.delete(r.id); else unfolded.add(r.id);

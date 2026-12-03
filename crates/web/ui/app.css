@@ -474,7 +474,7 @@ td .call.cw { font-family: var(--mono); word-break: break-all; }
 mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px var(--active-edge); }
 
 /* Recordings and QSOs on a phone: each row a taller block that fits the
-   width, no sideways scrolling. A recording's tone, DTMF, SNR, star and
+   width, no sideways scrolling. A recording's tone, DTMF, SNR and
    downloads fold away behind its ▸; a QSO's overs behind its own. */
 .c-more { display: none; }
 @media (max-width: 640px) {
@@ -489,27 +489,29 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .recs-table tr[data-rec] td, .qso-table tr.qso-row td, .qso-table tr.take-row td {
     border-bottom: 0; padding: 0; min-width: 0;
   }
-  /* A recording: play, time, frequency, length, more; then the channel
-     and what was said; then, unfolded, the rest. */
+  /* A recording: play, time, length, more; then the frequency beside
+     the channel and what was said; then, unfolded, the rest. The star
+     stays up top by More. */
   .recs-table tr[data-rec] {
-    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "play time freq len more" "play chan chan chan chan";
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "play time time len star more" "play freq chan chan chan chan";
     row-gap: 2px;
   }
   .recs-table .c-play { grid-area: play; align-self: start; }
   .recs-table .c-time { grid-area: time; }
-  .recs-table .c-freq { grid-area: freq; }
+  .recs-table .c-freq { grid-area: freq; align-self: start; }
   .recs-table .c-len { grid-area: len; }
   .recs-table .c-more { grid-area: more; display: block; }
   .recs-table .c-chan { grid-area: chan; white-space: normal; }
   .recs-table .c-chan .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .recs-table tr.unfolded .c-chan .said { display: block; }
-  .recs-table .c-star, .recs-table .c-tone, .recs-table .c-dtmf, .recs-table .c-snr, .recs-table .c-act { display: none; grid-column: 2 / -1; }
-  .recs-table tr.unfolded :is(.c-star, .c-tone, .c-dtmf, .c-snr, .c-act):not(.blank) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 4px; }
+  .recs-table .c-star { grid-area: star; }
+  .recs-table .c-tone, .recs-table .c-dtmf, .recs-table .c-snr, .recs-table .c-act { display: none; grid-column: 2 / -1; }
+  .recs-table tr.unfolded :is(.c-tone, .c-dtmf, .c-snr, .c-act):not(.blank) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 4px; }
   .recs-table tr.unfolded [data-label] { justify-content: flex-start; text-align: left; }
   .recs-table tr.unfolded [data-label]::before { content: attr(data-label); color: var(--muted); font-family: var(--sans, inherit); font-size: 12px; min-width: 6.5em; }
   .qso-table tr.qso-row .c-chan .no-name { display: none; }
-  .recs-table .c-star { justify-self: start; }
+  .recs-table .c-act .danger { margin-left: auto; }
   td.dtmf { max-width: none; }
   /* A QSO: buttons, times, talk; the frequencies and overs; then the
      channel with its transcript controls, full width. */
@@ -531,13 +533,13 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   /* An over in an open QSO: indented under it. */
   .qso-table tr.take-row {
     grid-template-columns: auto auto minmax(0, 1fr) auto;
-    grid-template-areas: "play time freq len" "play chan chan chan";
+    grid-template-areas: "play time time len" "play freq chan chan";
     row-gap: 2px; padding-left: 18px;
   }
   .qso-table tr.take-row td:first-child { padding-left: 0; }
   .qso-table tr.take-row .c-play { grid-area: play; align-self: start; }
   .qso-table tr.take-row .c-time { grid-area: time; }
-  .qso-table tr.take-row .c-freq { grid-area: freq; }
+  .qso-table tr.take-row .c-freq { grid-area: freq; align-self: start; }
   .qso-table tr.take-row .c-len { grid-area: len; }
   .qso-table tr.take-row .c-chan { grid-area: chan; white-space: normal; }
   .qso-table tr.take-row .c-gap, .qso-table tr.take-row .c-snr { display: none; }
