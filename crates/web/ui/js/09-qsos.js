@@ -86,7 +86,7 @@ function qsoList(params, { onSelect }) {
         g.orphan ? h('div', { class: 'muted call' }, 'Lone over') : null,
         g.summary && !isOpen ? h('div', { class: 'summary-line', title: 'Expand the QSO for the whole summary' }, firstLine(g.summary.text)) : null,
         transcriptControls(g),
-        toggle),
+        h('div', { class: 'qso-foot' }, toggle, srtButton(g))),
       h('td', { class: 'num mono c-overs', dataset: { unit: g.takes.length === 1 ? ' over' : ' overs' } }, fmtCount(g.takes.length)),
       h('td', { class: 'num mono c-talk', dataset: { unit: ' talk' } }, fmtSecs(g.talk_secs)),
       h('td', { class: 'num mono c-span' }, fmtSecs(span)));
@@ -175,11 +175,13 @@ function qsoList(params, { onSelect }) {
       };
       btns.push(b);
     }
-    if (done) {
-      btns.push(h('button', { type: 'button', class: 'dl-btn', title: 'Save the transcript as subtitles (.srt) timed to the QSO played straight through', onclick: async (e) => { e.stopPropagation(); await saveSrt(g); } }, downloadIcon(), 'SRT'));
-    }
     if (btns.length) parts.push(h('span', { class: 'qso-btns' }, btns));
     return parts.length ? h('div', { class: 'qso-text' }, parts) : null;
+  }
+  /** Save the QSO's transcript as one SRT, once any of it is done. */
+  function srtButton(g) {
+    if (!g.takes.map(takeRec).some((r) => r && r.transcript === 'done')) return null;
+    return h('button', { type: 'button', class: 'dl-btn', title: 'Save the transcript as subtitles (.srt) timed to the QSO played straight through', onclick: async (e) => { e.stopPropagation(); await saveSrt(g); } }, downloadIcon(), 'SRT');
   }
   async function saveSrt(g) {
     const recs = g.takes.map(takeRec).filter(Boolean);

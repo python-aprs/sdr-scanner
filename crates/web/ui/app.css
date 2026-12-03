@@ -234,6 +234,8 @@ tr.clickable { cursor: pointer; }
 /* QSOs: a row per conversation, its overs under it when opened. */
 tr.qso-row td { font-weight: 500; }
 /* "Calls (n)": opens the QSO's overs under it. */
+.qso-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.qso-foot .calls-toggle { margin-top: 0; }
 .calls-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 10px 3px 8px; font-size: 12.5px; font-weight: 500; background: transparent; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
 .calls-toggle:hover { color: var(--text); }
 .calls-toggle .chev { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 0.15s; }
@@ -551,7 +553,7 @@ mark { background: var(--active); color: inherit; border-radius: 2px; box-shadow
   .qso-table tr.qso-row .c-chan > .qso-text { display: contents; }
   .qso-table tr.qso-row .qso-text > * { grid-column: 1 / -1; }
   .qso-table tr.qso-row .qso-text > .qso-btns { grid-area: ctl; justify-self: end; justify-content: flex-end; }
-  .qso-table tr.qso-row .c-chan > .calls-toggle { justify-self: start; }
+  .qso-table tr.qso-row .c-chan > .qso-foot { justify-content: space-between; }
   .qso-table tr.take-row td { background-color: transparent; }
   .qso-table tr.qso-row .c-span { display: none; }
   .qso-table [data-unit]::after { content: attr(data-unit); color: var(--muted); font-weight: 400; }
