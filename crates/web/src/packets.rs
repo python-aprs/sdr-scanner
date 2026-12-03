@@ -12,6 +12,7 @@ pub(crate) struct PacketParams {
     until: Option<f64>,
     q: Option<String>,
     before_id: Option<i64>,
+    after_id: Option<i64>,
     limit: Option<usize>,
 }
 
@@ -23,6 +24,7 @@ pub(crate) fn packet_query(p: PacketParams, default_limit: usize) -> PacketQuery
         until_ns: p.until.map(|t| (t * 1e9) as i64),
         text: p.q.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         before_id: p.before_id,
+        after_id: p.after_id,
         limit: p.limit.unwrap_or(default_limit),
     }
 }

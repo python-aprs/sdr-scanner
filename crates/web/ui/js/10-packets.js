@@ -93,16 +93,26 @@ function viewPackets(root, params) {
   const tbody = h('tbody');
   const status = h('div', { class: 'empty', hidden: true });
   const more = h('button', { type: 'button' }, 'Load older');
+  // Shown when the table was loaded around a packet and doesn't reach now.
+  const newer = h('button', { type: 'button' }, 'Load newer');
+  const newerRow = h('div', { class: 'more', hidden: true }, newer);
   root.append(
     h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
     h('div', { style: 'height:16px' }),
     timeline.el,
     h('section', { class: 'panel' },
+      newerRow,
       h('div', { class: 'table-wrap' }, h('table', {},
         h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Packet'))),
         tbody)),
       status, h('div', { class: 'more' }, more)));
   let newest = 0, oldest = null;
+  // Whether the table runs up to the newest packet. Not when it was loaded
+  // around an older one: then new packets wait for "Load newer".
+  let atPresent = true;
+  let aroundSeq = 0;
+  // The timeline's first load, which shows its panel above the table.
+  let tlReady = Promise.resolve();
   const row = (p) => {
     known.set(p.id, p);
     const when = nsDate(p.time_ns);
@@ -116,8 +126,13 @@ function viewPackets(root, params) {
     const q = packetQuery(params);
     q.set('limit', '100');
     if (older && oldest !== null) q.set('before_id', String(oldest));
+    if (!older && newest !== 0 && !atPresent) return 0;
+    const seq = aroundSeq;
     try {
       const res = await api(`/packets?${q}`);
+      // The table was loaded around a packet meanwhile: this is stale, or
+      // (newest ones) not next to what's shown.
+      if (seq !== aroundSeq || (!older && newest !== 0 && !atPresent)) return 0;
       let fresh = 0;
       if (older || newest === 0) {
         if (!older) fresh = res.items.length;
@@ -130,30 +145,96 @@ function viewPackets(root, params) {
         tbody.prepend(...items.map((p) => { const tr = row(p); tr.classList.add('fresh'); return tr; }));
       }
       if (res.items.length) newest = Math.max(newest, res.items[0].id);
+      showCount();
       if (!linkDone) { linkDone = true; pickPacket(picked, true); }
-      const n = tbody.children.length;
-      $('#pk-count').textContent = n ? `${fmtCount(n)}${more.hidden ? '' : '+'} shown` : '';
-      status.hidden = n > 0;
-      status.textContent = filtered
-        ? 'No packets match.'
-        : 'No packets decoded yet. Channels with mode afsk1200 (144.390 APRS, 144.920) decode them.';
       return fresh;
     } catch (e) {
       status.hidden = false; status.textContent = e.message;
       return 0;
     }
   }
+  function showCount() {
+    const n = tbody.children.length;
+    $('#pk-count').textContent = n ? `${fmtCount(n)}${more.hidden ? '' : '+'} shown` : '';
+    status.hidden = n > 0;
+    status.textContent = filtered
+      ? 'No packets match.'
+      : 'No packets decoded yet. Channels with mode afsk1200 (144.390 APRS, 144.920) decode them.';
+  }
 
-  /** A packet clicked on the timeline: highlight its row when the table
-   * has it, and show its text in the timeline's header either way. */
+  /** Load the table around packet `id` (when it isn't loaded): about
+   * AROUND packets older and AROUND newer, with it in the middle. False
+   * when the filters don't take it in (or it's gone). */
+  async function loadAround(id) {
+    const seq = ++aroundSeq;
+    const older = packetQuery(params), later = packetQuery(params);
+    older.set('limit', String(AROUND)); older.set('before_id', String(id + 1));
+    later.set('limit', String(AROUND)); later.set('after_id', String(id));
+    $('#pk-count').textContent = 'Loading around the packet…';
+    let a, b;
+    try {
+      [a, b] = await Promise.all([api(`/packets?${older}`), api(`/packets?${later}`)]);
+    } catch (_) { showCount(); return false; }
+    if (seq !== aroundSeq) return false;
+    if (!a.items.some((p) => p.id === id)) { showCount(); return false; }
+    const items = [...b.items, ...a.items];
+    tbody.replaceChildren(...items.map(row));
+    oldest = a.items[a.items.length - 1].id;
+    newest = items[0].id;
+    more.hidden = a.next_before_id === null;
+    atPresent = b.items.length < AROUND;
+    newerRow.hidden = atPresent;
+    showCount();
+    return true;
+  }
+
+  /** "Load newer": the next packets up toward now, until it gets there. */
+  async function loadNewer() {
+    if (atPresent || newer.disabled) return;
+    const q = packetQuery(params);
+    q.set('limit', '200');
+    q.set('after_id', String(newest));
+    newer.disabled = true;
+    try {
+      const res = await api(`/packets?${q}`);
+      const items = res.items.filter((p) => p.id > newest);
+      // Above, leaving the list where it was so it reads on upward.
+      keepInPlace(tbody.firstElementChild, () => tbody.prepend(...items.map(row)));
+      if (items.length) newest = items[0].id;
+      if (res.items.length < 200) { atPresent = true; newerRow.hidden = true; }
+      showCount();
+    } catch (e) {
+      newer.title = e.message;
+    } finally { newer.disabled = false; }
+  }
+
+  /** A packet clicked on the timeline (or linked): highlight its row,
+   * loading the table around it when it isn't there, and show its text
+   * in the timeline's header either way. */
   async function pickPacket(id, center) {
     picked = id;
     tbody.querySelectorAll('tr.selected').forEach((r) => r.classList.remove('selected'));
-    const tr = tbody.querySelector(`[data-pk="${id}"]`);
-    if (tr) { tr.classList.add('selected'); tr.scrollIntoView({ block: center ? 'center' : 'nearest', behavior: 'smooth' }); }
     params.set('id', String(id));
     setQuery('packets', params);
     copy.update();
+    let tr = tbody.querySelector(`[data-pk="${id}"]`);
+    let loaded = false;
+    if (!tr) {
+      timeline.refresh();
+      loaded = await loadAround(id);
+      if (picked !== id) return;   // another pick overtook this one
+      tr = tbody.querySelector(`[data-pk="${id}"]`);
+    }
+    if (tr) {
+      tr.classList.add('selected');
+      // A link's packet: once the timeline is up above the table, or the
+      // row moves after.
+      if (center) {
+        try { await tlReady; } catch (_) { /* scroll anyway */ }
+        if (picked !== id) return;
+      }
+      revealRow(tr, center || loaded);
+    }
     if (!known.has(id)) {
       try {
         const res = await api(`/packets?before_id=${id + 1}&limit=1`);
@@ -164,12 +245,13 @@ function viewPackets(root, params) {
   }
 
   more.onclick = () => load(true);
+  newer.onclick = loadNewer;
   load(false);
-  timeline.load();
+  tlReady = timeline.load();
   // New packets show up on top, and on the chart, as they're stored,
   // unless the page ends at an Until.
   const stopLive = params.get('until') ? null : whenStored('packets', async () => {
-    if (await load(false)) timeline.load();
+    if (!atPresent || await load(false)) timeline.load();
   });
   return () => { if (stopLive) stopLive(); timeline.dispose(); };
 }
