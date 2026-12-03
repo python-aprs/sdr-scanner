@@ -140,6 +140,8 @@ pub struct ServeOptions<'a> {
     pub insecure_cookies: bool,
     /// Mistral model for transcripts (on when there's an API key).
     pub transcribe_model: String,
+    /// Mistral chat model for QSO summaries.
+    pub summary_model: String,
     pub scanner: ScannerConfig,
     pub plan: &'a [scanner_core::config::Slot],
     /// The profile's span (Hz), which the web spectrum shows.

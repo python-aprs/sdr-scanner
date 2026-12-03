@@ -87,8 +87,12 @@ function qsoList(params, { onSelect }) {
       h('td', { class: 'num mono' }, fmtCount(g.takes.length)),
       h('td', { class: 'num mono' }, fmtSecs(g.talk_secs)),
       h('td', { class: 'num mono' }, fmtSecs(span)));
-    if (!isOpen) return [head];
-    return [head, ...g.takes.map((t, k) => takeRow(g, t, k))];
+    const sum = g.summary ? h('tr', { class: 'qso-summary' }, h('td', {}), h('td', { colspan: 6 },
+      h('div', { class: 'summary-text' }, g.summary.text),
+      h('div', { class: 'muted call' }, `Summary of ${fmtCount(g.summary.overs)} transcribed over${g.summary.overs === 1 ? '' : 's'}${g.summary.model ? ` · ${g.summary.model}` : ''}`))) : null;
+    const top = sum ? [head, sum] : [head];
+    if (!isOpen) return top;
+    return [...top, ...g.takes.map((t, k) => takeRow(g, t, k))];
   }
   function takeRow(g, t, k) {
     const r = takeRec(t);
@@ -149,6 +153,18 @@ function qsoList(params, { onSelect }) {
           for (const r of recs) if (!r.transcript || r.transcript === 'failed') r.transcript = 'pending';
           render();
         } catch (ex) { b.disabled = false; b.title = ex.message; }
+      };
+      parts.push(b);
+    }
+    if (done && canTranscribe() && !(g.summary && g.summary.overs >= done)) {
+      const b = h('button', { type: 'button', class: 'mini', title: 'A short overview of the conversation from its transcript: who was on, what about' }, g.summary ? 'Update summary' : 'Summarize');
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        b.disabled = true; b.textContent = 'Summarizing…';
+        try {
+          g.summary = await api(`/qsos/${g.id}/summary`, { method: 'POST', body: { ids: recs.filter((r) => r.transcript === 'done').map((r) => r.id) } });
+          render();
+        } catch (ex) { b.disabled = false; b.textContent = 'Summarize'; b.title = ex.message; }
       };
       parts.push(b);
     }

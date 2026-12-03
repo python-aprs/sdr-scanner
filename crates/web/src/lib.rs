@@ -10,6 +10,7 @@
 //! | `GET /api/v1/qsos` | same as the list, same filters: the recordings grouped into QSOs (see [`scanner_store::qso`]) that start in a window (`before` Unix seconds, `hours` default 12), lone overs only with `orphans=true`, `gap` seconds between overs (default 60); `next_before` pages back |
 //! | `GET /api/v1/transcripts?ids=1,2` | same as the list: those recordings' transcripts (`status`, `text`, `segments`) |
 //! | `POST /api/v1/transcripts` | admin (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
+//! | `POST /api/v1/qsos/{id}/summary` | admin (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
 //! | `GET /api/v1/recordings/{id}/srt` | same as the list: the transcript as a SubRip file |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
 //! | `PATCH /api/v1/recordings/{id}` | admin (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
@@ -472,6 +473,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
         .route("/api/v1/qsos", get(list_qsos))
+        .route("/api/v1/qsos/{id}/summary", post(summarize_qso))
         .route(
             "/api/v1/transcripts",
             get(list_transcripts).post(request_transcripts),

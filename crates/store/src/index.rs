@@ -160,6 +160,18 @@ pub static SCHEMA: Schema = Schema {
                  CREATE INDEX transcripts_pending ON transcripts(status, requested_ns);",
             ),
         },
+        Migration {
+            description: "QSO summaries",
+            up: Up::Sql(
+                "CREATE TABLE qso_summaries (
+                    qso_id     INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+                    overs      INTEGER NOT NULL,
+                    model      TEXT,
+                    text       TEXT    NOT NULL,
+                    created_ns INTEGER NOT NULL
+                 );",
+            ),
+        },
     ],
 };
 

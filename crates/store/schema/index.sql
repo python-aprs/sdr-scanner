@@ -54,6 +54,13 @@ CREATE TABLE packets (
     text    TEXT    NOT NULL,
     raw     BLOB    NOT NULL
 );
+CREATE TABLE qso_summaries (
+    qso_id     INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+    overs      INTEGER NOT NULL,
+    model      TEXT,
+    text       TEXT    NOT NULL,
+    created_ns INTEGER NOT NULL
+);
 CREATE TABLE tones (
     transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
     tone            TEXT    NOT NULL

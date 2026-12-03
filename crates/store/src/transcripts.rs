@@ -5,6 +5,9 @@
 //! the text and its timed segments, or `failed` with why. One asked for with
 //! `follow` carries on along its QSO: each new over that joins that QSO is
 //! asked for too (see [`Index::follows`]).
+//!
+//! A QSO's summary (a chat model's overview of its transcript) is kept under
+//! the QSO's id, its first over's recording, with how many overs it read.
 
 use crate::index::{Index, IndexError};
 use rusqlite::{OptionalExtension, params};
@@ -149,6 +152,51 @@ impl Index {
     }
 }
 
+/// A QSO's summary.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Summary {
+    pub qso_id: i64,
+    /// How many transcribed overs it was made from.
+    pub overs: i64,
+    pub model: Option<String>,
+    pub text: String,
+    pub created_ns: i64,
+}
+
+impl Index {
+    /// Keep (or replace) a QSO's summary.
+    pub fn set_summary(&self, s: &Summary) -> Result<(), IndexError> {
+        self.db.execute(
+            "INSERT INTO qso_summaries (qso_id, overs, model, text, created_ns)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (qso_id) DO UPDATE SET overs = excluded.overs,
+                model = excluded.model, text = excluded.text, created_ns = excluded.created_ns",
+            params![s.qso_id, s.overs, s.model, s.text, s.created_ns],
+        )?;
+        Ok(())
+    }
+
+    /// The summaries of these QSOs (by id) that have one.
+    pub fn summaries(&self, qso_ids: &[i64]) -> Result<Vec<Summary>, IndexError> {
+        let list: Vec<String> = qso_ids.iter().map(i64::to_string).collect();
+        let mut st = self.db.prepare(
+            "SELECT qso_id, overs, model, text, created_ns FROM qso_summaries
+              WHERE qso_id IN (SELECT value FROM json_each(?1))",
+        )?;
+        Ok(st
+            .query_map([format!("[{}]", list.join(","))], |r| {
+                Ok(Summary {
+                    qso_id: r.get(0)?,
+                    overs: r.get(1)?,
+                    model: r.get(2)?,
+                    text: r.get(3)?,
+                    created_ns: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 /// A transcript as SubRip (`.srt`), its times shifted by `offset` seconds.
 /// Numbering starts at `first`, so several can be joined into one file.
 pub fn srt(segments: &[Segment], offset: f64, first: usize) -> String {
@@ -233,9 +281,24 @@ mod tests {
         // Asking again retries the failed one only.
         assert_eq!(ix.request_transcripts(&[a, b], false, 30).unwrap(), 1);
         assert_eq!(ix.next_transcript().unwrap(), Some((b, "a.wav".into())));
-        // It goes with its recording.
+        // A summary is kept under the QSO's first over, replaced when
+        // made again.
+        let mut s = Summary {
+            qso_id: a,
+            overs: 1,
+            model: None,
+            text: "one".into(),
+            created_ns: 1,
+        };
+        ix.set_summary(&s).unwrap();
+        s.overs = 2;
+        s.text = "two".into();
+        ix.set_summary(&s).unwrap();
+        assert_eq!(ix.summaries(&[a, b]).unwrap(), vec![s]);
+        // They go with their recording.
         ix.delete(a).unwrap();
         assert!(ix.transcripts(&[a]).unwrap().is_empty());
+        assert!(ix.summaries(&[a]).unwrap().is_empty());
     }
 
     #[test]

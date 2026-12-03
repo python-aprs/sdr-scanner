@@ -1349,12 +1349,13 @@ async fn channel_edits_are_refused_without_a_settings_database() {
     );
 }
 
-/// A stand-in for Mistral's transcription endpoint: answers every POST with
-/// one segment naming how many requests it has had.
+/// A stand-in for Mistral's API. Transcription answers one segment naming
+/// how many transcriptions it has done; chat answers with what it was sent
+/// (so a test can see the prompt).
 fn fake_mistral() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1/audio/transcriptions", l.local_addr().unwrap());
+    let url = format!("http://{}/v1", l.local_addr().unwrap());
     let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = n.clone();
     std::thread::spawn(move || {
@@ -1362,6 +1363,8 @@ fn fake_mistral() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
             let mut conn = conn.unwrap();
             let mut r = BufReader::new(conn.try_clone().unwrap());
             let (mut len, mut auth) = (0, false);
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
             loop {
                 let mut line = String::new();
                 r.read_line(&mut line).unwrap();
@@ -1376,6 +1379,18 @@ fn fake_mistral() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
             }
             let mut body = vec![0; len];
             r.read_exact(&mut body).unwrap();
+            if first.starts_with("POST /v1/chat/completions") && auth {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let said = v["messages"][1]["content"].as_str().unwrap();
+                let reply = serde_json::json!({ "choices": [{ "message": { "content": format!("SUMMARY of {said}") } }] }).to_string();
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+                continue;
+            }
             let k = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             let ok =
                 auth && String::from_utf8_lossy(&body).contains("name=\"timestamp_granularities\"");
@@ -1403,9 +1418,10 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
     let (_dir, mut state, first, token) = setup(Public::default());
     let (url, calls) = fake_mistral();
     let api = transcribe::Api {
-        url,
+        base: url,
         key: "k3y".into(),
         model: "voxtral-test".into(),
+        summary_model: "chat-test".into(),
     };
     state.transcriber = Some(
         transcribe::Transcriber::start(
@@ -1520,6 +1536,43 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["items"].as_array().unwrap().len(), 0);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // Summarize the QSO from its overs' text: kept, and in the QSO list.
+    let req = Request::post(format!("/api/v1/qsos/{first}/summary"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(
+            serde_json::json!({ "ids": [reply, first] }).to_string(),
+        ))
+        .unwrap();
+    let r = send(&state, req).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let v = r.json();
+    assert_eq!(v["overs"], 2);
+    assert_eq!(v["model"], "chat-test");
+    let text = v["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "SUMMARY of Heard on 146.5200 MHz (Calling), 06:54–06:54 UTC, 2 transmissions (2 transcribed)."
+        ),
+        "{text}"
+    );
+    // Oldest first, one line each.
+    assert!(
+        text.ends_with("[06:54:03] over 1\n[06:54:23] over 2"),
+        "{text}"
+    );
+    let before = t0 / 1_000_000_000 + 600;
+    let (_, body) = get(
+        &state,
+        &format!("/api/v1/qsos?before={before}&hours=1"),
+        Some(&token),
+        None,
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"][0]["id"], first);
+    assert_eq!(v["items"][0]["summary"]["overs"], 2);
 
     // Without a key the API says so.
     let mut bare = state.clone();

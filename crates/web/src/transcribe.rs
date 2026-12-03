@@ -7,6 +7,9 @@
 //! QSO: when a new over joins that QSO, it is asked for too, so a QSO in
 //! progress is transcribed as it goes.
 //!
+//! A transcribed QSO can also be summarized: [`Transcriber::summarize`] asks
+//! Mistral's chat model for a short overview (who, what about).
+//!
 //! The key is `MISTRAL_API_KEY` from the environment, or from a `.env` file
 //! in the recordings folder. Without one there is no transcription.
 
@@ -20,7 +23,10 @@ use std::time::Duration;
 
 /// The model used unless `serve --transcribe-model` says otherwise.
 pub const DEFAULT_MODEL: &str = "voxtral-mini-latest";
-const URL: &str = "https://api.mistral.ai/v1/audio/transcriptions";
+/// The chat model for QSO summaries unless `serve --summary-model` says
+/// otherwise.
+pub const DEFAULT_SUMMARY_MODEL: &str = "mistral-medium-latest";
+const BASE: &str = "https://api.mistral.ai/v1";
 
 /// How far back the worker looks for the rest of a new over's QSO.
 const LOOKBACK_NS: i64 = 2 * 3600 * 1_000_000_000;
@@ -52,26 +58,41 @@ enum Job {
 }
 
 pub struct Transcriber {
-    pub model: String,
+    api: Api,
     tx: Mutex<Sender<Job>>,
 }
 
 /// Where the worker sends audio and how it signs in.
+#[derive(Clone)]
 pub struct Api {
-    pub url: String,
+    /// `https://api.mistral.ai/v1`, or a stand-in.
+    pub base: String,
     pub key: String,
+    /// Speech to text.
     pub model: String,
+    /// QSO summaries.
+    pub summary_model: String,
 }
 
 impl Api {
-    /// Mistral's API, or `MISTRAL_API_URL` when set (a proxy, a test).
-    pub fn mistral(key: String, model: String) -> Self {
+    /// Mistral's API, or `MISTRAL_API_URL` (its `/v1` base) when set: a
+    /// proxy, a test.
+    pub fn mistral(key: String, model: String, summary_model: String) -> Self {
         Api {
-            url: std::env::var("MISTRAL_API_URL").unwrap_or_else(|_| URL.into()),
+            base: std::env::var("MISTRAL_API_URL").unwrap_or_else(|_| BASE.into()),
             key,
             model,
+            summary_model,
         }
     }
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(180)))
+        .http_status_as_error(false)
+        .build()
+        .into()
 }
 
 impl Transcriber {
@@ -103,8 +124,8 @@ impl Transcriber {
                     }
                 }
             })?;
-        let model = api.model.clone();
         let done = stored.clone();
+        let mine = api.clone();
         std::thread::Builder::new()
             .name("transcribe".into())
             .spawn(move || {
@@ -118,9 +139,51 @@ impl Transcriber {
             })?;
         tx.send(Job::Wake).ok();
         Ok(std::sync::Arc::new(Transcriber {
-            model,
+            api: mine,
             tx: Mutex::new(tx),
         }))
+    }
+
+    pub fn model(&self) -> &str {
+        &self.api.model
+    }
+
+    /// A short overview of a QSO from its transcript (see [`summary_prompt`]):
+    /// the model's answer, or why there is none. Blocks for the call.
+    pub fn summarize(&self, transcript: &str) -> Result<(String, String), String> {
+        let body = serde_json::json!({
+            "model": self.api.summary_model,
+            "temperature": 0.2,
+            "messages": [
+                { "role": "system", "content": SUMMARY_SYSTEM },
+                { "role": "user", "content": transcript },
+            ],
+        });
+        let resp = agent()
+            .post(&format!("{}/chat/completions", self.api.base))
+            .header("Authorization", &format!("Bearer {}", self.api.key))
+            .header("Content-Type", "application/json")
+            .send(body.to_string().as_bytes())
+            .map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let text = resp
+            .into_body()
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        if status != 200 {
+            return Err(format!(
+                "HTTP {status}: {}",
+                text.chars().take(200).collect::<String>()
+            ));
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("unreadable answer: {e}"))?;
+        let out = v["choices"][0]["message"]["content"]
+            .as_str()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or("no summary in the answer")?;
+        Ok((self.api.summary_model.clone(), out))
     }
 
     /// Transcripts were asked for: get to them.
@@ -147,11 +210,7 @@ fn now_ns() -> i64 {
 
 impl Worker {
     fn run(self, rx: Receiver<Job>) {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(180)))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = agent();
         while let Ok(job) = rx.recv() {
             let Ok(ix) = Index::open_reader(&self.dir.join("index.sqlite")) else {
                 std::thread::sleep(Duration::from_secs(5));
@@ -259,7 +318,7 @@ impl Worker {
             &audio,
         );
         let resp = agent
-            .post(&self.api.url)
+            .post(&format!("{}/audio/transcriptions", self.api.base))
             .header("Authorization", &format!("Bearer {}", self.api.key))
             .header("Content-Type", &ctype)
             .send(&body[..])
@@ -278,6 +337,36 @@ impl Worker {
             ))),
         }
     }
+}
+
+/// How the chat model is asked to summarize.
+const SUMMARY_SYSTEM: &str = "You summarize amateur radio conversations (QSOs and nets) \
+heard on a scanner, from a speech-to-text transcript of each transmission. The transcript \
+has errors, most of all in callsigns: read them phonetically, merge obvious variants of \
+one station, and mark a callsign you are unsure of with '?'. Write plain text, no \
+Markdown headings or bold, at most about 150 words, in this shape:\n\
+<one or two sentences: what the conversation was>\n\
+Participants: <callsign (name, location) for each station heard, as far as known>\n\
+Topics:\n- <topic>\n- <topic>\n\
+Add a final 'Notable:' line only for something worth flagging (an emergency, a net \
+check-in list, a technical problem, a meeting time). Don't invent what isn't in the \
+transcript.";
+
+/// The transcript of a QSO as the summary model reads it: a heading, then
+/// one line per over, `[HH:MM:SS] text` in UTC.
+pub fn summary_prompt(heading: &str, overs: &[(i64, &str)]) -> String {
+    let mut s = format!("{heading}\n\n");
+    for (start_ns, text) in overs {
+        let t = (start_ns / 1_000_000_000).rem_euclid(86_400);
+        s += &format!(
+            "[{:02}:{:02}:{:02}] {}\n",
+            t / 3600,
+            t / 60 % 60,
+            t % 60,
+            text.trim()
+        );
+    }
+    s
 }
 
 enum Retry {
