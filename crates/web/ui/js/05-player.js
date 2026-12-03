@@ -14,12 +14,15 @@ const playUrl = (r) => (r.opus_path && playsOpus ? r.audio_url : r.wav_url);
 const AUTOPLAY_KEY = 'scanner.autoplay';
 const player = {
   list: [], index: -1,
-  source: null,  // { label, title, more?: () => Promise<boolean>, hasMore?: () => bool }
+  // `continuous`: the list is one recording in parts (a QSO's overs): it
+  // plays straight through, and the seek bar and clock span all of it.
+  source: null,  // { label, title, continuous?, more?: () => Promise<boolean>, hasMore?: () => bool }
   open: false,   // a recording is loaded (the bar can also be up for live audio alone)
   listeners: new Set(),   // fn(recording, list) when a recording is loaded
   /** `autoplay: false` loads the call paused (a link without play=1). */
-  play(list, index, source, { autoplay = true } = {}) {
+  play(list, index, source, { autoplay = true, at = 0 } = {}) {
     this.list = list; this.index = index;
+    this.seekTo = at;
     if (source !== undefined) this.source = source || null;
     const r = list[index];
     if (!r) return;
@@ -75,15 +78,42 @@ const player = {
       src.title = this.source.title || `Previous and next follow: ${this.source.label}`;
     }
   },
-  renderTime() {
+  /** Where the playing part starts in a continuous list, and the whole
+   * length (s): parts not loaded count their recorded length. */
+  span() {
     const audio = $('#audio');
     const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : this.dur;
-    const t = Math.min(audio.currentTime || 0, dur || Infinity);
+    if (!(this.source && this.source.continuous)) return { before: 0, dur, total: dur };
+    let before = 0, total = 0;
+    this.list.forEach((r, i) => {
+      const d = i === this.index ? dur : r.audio_secs || 0;
+      if (i > this.index) before += d;
+      total += d;
+    });
+    return { before, dur, total };
+  },
+  /** Seek a continuous list to `t` seconds from its start. */
+  seekAll(t) {
+    let at = t;
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const d = i === this.index ? this.span().dur : this.list[i].audio_secs || 0;
+      if (at < d || i === 0) {
+        if (i === this.index) $('#audio').currentTime = Math.max(0, Math.min(at, d));
+        else this.play(this.list, i, undefined, { autoplay: !$('#audio').paused, at: Math.max(0, at) });
+        return;
+      }
+      at -= d;
+    }
+  },
+  renderTime() {
+    const audio = $('#audio');
+    const { before, dur, total } = this.span();
+    const t = before + Math.min(audio.currentTime || 0, dur || Infinity);
     const seek = $('#player-seek');
-    seek.max = String(dur || 0);
+    seek.max = String(total || 0);
     if (!this.seeking) seek.value = String(t);
-    seek.style.setProperty('--pct', `${dur ? (t / dur) * 100 : 0}%`);
-    $('#player-time').textContent = `${clock(t)} / ${clock(dur)}`;
+    seek.style.setProperty('--pct', `${total ? (t / total) * 100 : 0}%`);
+    $('#player-time').textContent = `${clock(t)} / ${clock(total)}`;
     const toggle = $('#player-toggle');
     const playing = !audio.paused && !audio.ended;
     if (toggle.dataset.icon !== (playing ? 'pause' : 'play')) {
@@ -290,7 +320,12 @@ $('#player-toggle').onclick = () => {
 };
 {
   const seek = $('#player-seek');
-  seek.addEventListener('input', () => { player.seeking = true; $('#audio').currentTime = Number(seek.value); player.renderTime(); });
+  seek.addEventListener('input', () => {
+    player.seeking = true;
+    if (player.source && player.source.continuous) player.seekAll(Number(seek.value));
+    else $('#audio').currentTime = Number(seek.value);
+    player.renderTime();
+  });
   seek.addEventListener('change', () => { player.seeking = false; });
   seek.addEventListener('pointerup', () => { player.seeking = false; });
   for (const ev of ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'loadedmetadata']) {
@@ -312,7 +347,14 @@ $('#player-toggle').onclick = () => {
   setVol();
   vol.addEventListener('input', () => { setVol(); try { localStorage.setItem('scanner.playerVolume', vol.value); } catch (_) { /* storage blocked */ } });
 }
-$('#audio').addEventListener('ended', () => { if ($('#player-auto').checked) player.step(1); });
+// A continuous list (a QSO) always runs on to its next part.
+$('#audio').addEventListener('ended', () => {
+  if ($('#player-auto').checked || (player.source && player.source.continuous && player.index > 0)) player.step(1);
+});
+// A seek into a part that wasn't loaded lands once it is.
+$('#audio').addEventListener('loadedmetadata', () => {
+  if (player.seekTo) { $('#audio').currentTime = player.seekTo; player.seekTo = 0; }
+});
 
 function playButton(list, index, source) {
   return h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); player.play(list, index, source); } }, '▶');

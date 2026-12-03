@@ -6,6 +6,7 @@ pub mod dmr_ids;
 pub mod index;
 pub mod migrate;
 pub mod ogg;
+pub mod qso;
 pub mod recorder;
 pub mod retention;
 pub mod settings;

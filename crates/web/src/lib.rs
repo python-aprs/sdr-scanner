@@ -7,6 +7,7 @@
 //! | `GET /api/v1/status` | anonymous if `public.live` (default on), else admin |
 //! | `GET /api/v1/recordings` | anonymous if `public.recordings` (default off), else admin |
 //! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together), and a `cursor` (Unix ms): rows from there on are all a browser that cached these must fetch again (`since`) |
+//! | `GET /api/v1/qsos` | same as the list, same filters: the recordings grouped into QSOs (see [`scanner_store::qso`]) that start in a window (`before` Unix seconds, `hours` default 12), lone overs only with `orphans=true`, `gap` seconds between overs (default 60); `next_before` pages back |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
 //! | `PATCH /api/v1/recordings/{id}` | admin (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | admin (+ CSRF): delete the recording's files and its row |
@@ -58,6 +59,7 @@ pub mod ui;
 
 mod channels;
 mod packets;
+mod qsos;
 mod recordings;
 mod session;
 mod usage;
@@ -81,6 +83,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use channels::*;
 use packets::*;
+use qsos::*;
 use recordings::*;
 use session::*;
 use usage::*;
@@ -459,6 +462,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/audio", get(audio::audio_ws))
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
+        .route("/api/v1/qsos", get(list_qsos))
         .route("/api/v1/packets", get(list_packets))
         .route("/api/v1/packets/timeline", get(packets_timeline))
         .route("/api/v1/ft8", get(list_ft8))

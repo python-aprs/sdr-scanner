@@ -227,6 +227,14 @@ tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.is-active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.clickable { cursor: pointer; }
 .num { text-align: right; }
+/* QSOs: a row per conversation, its overs under it when opened. */
+tr.qso-row td { font-weight: 500; }
+tr.qso-row .disclose { padding: 4px 6px; margin-left: 2px; color: var(--muted); }
+tr.take-row td { font-size: 0.92em; padding-top: 5px; padding-bottom: 5px; }
+tr.take-row td:first-child { padding-left: 28px; }
+.copies { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+button.mini.copy { font-family: var(--mono); color: var(--muted); }
+button.mini.copy.on { color: var(--accent); border-color: var(--active-edge); background: var(--active); }
 .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-right: 4px; }
 .badge.prio { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .badge.lock { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }

@@ -1094,6 +1094,51 @@ impl Index {
         .map_err(Into::into)
     }
 
+    /// The transmissions matching `q` as QSO grouping takes them (see
+    /// [`crate::qso`]), newest first, at most [`Self::TIMELINE_MAX`]. Ones
+    /// with no audio (a digital data burst) are left out: there's nothing
+    /// to hear.
+    pub fn qso_calls(&self, q: &Query) -> Result<Vec<crate::qso::Call>, IndexError> {
+        let mut st = self.db.prepare(&format!(
+            "SELECT t.id, t.freq_hz, t.start_ns, t.end_ns, t.audio_secs,
+                    COALESCE(t.mean_snr_db, t.peak_snr_db), w.text IS NOT NULL {}
+             WHERE {SEARCH_WHERE} AND t.audio_secs > 0
+             ORDER BY t.start_ns DESC, t.id DESC LIMIT ?7",
+            tagged!()
+        ))?;
+        let limit = Self::TIMELINE_MAX as i64;
+        let ids = ids_json(q);
+        st.query_map(search_params(q, &limit, &ids), |r| {
+            let start_ns: i64 = r.get(2)?;
+            let end_ns: Option<i64> = r.get(3)?;
+            let audio: Option<f64> = r.get(4)?;
+            Ok(crate::qso::Call {
+                id: r.get(0)?,
+                freq_hz: r.get(1)?,
+                start_ns,
+                secs: match end_ns {
+                    Some(e) if e > start_ns => (e - start_ns) as f64 / 1e9,
+                    _ => audio.unwrap_or(0.0),
+                },
+                snr_db: r.get(5)?,
+                id_only: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(Into::into)
+    }
+
+    /// These rows, in no particular order; ids that are gone are left out.
+    pub fn rows(&self, ids: &[i64]) -> Result<Vec<Row>, IndexError> {
+        let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+        let mut st = self.db.prepare(&format!(
+            "{ROWS} WHERE t.id IN (SELECT value FROM json_each(?1))"
+        ))?;
+        Ok(st
+            .query_map([format!("[{}]", list.join(","))], row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The most rows [`Self::timeline`] returns at once.
     pub const TIMELINE_MAX: usize = 20_000;
 

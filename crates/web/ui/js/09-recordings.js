@@ -49,6 +49,9 @@ function viewRecordings(root, params) {
   const radio = h('input', { type: 'number', min: '0', placeholder: '3171501', value: params.get('radio') || '', style: 'width:110px', 'aria-label': 'Calling radio id' });
   const callsign = h('input', { type: 'text', placeholder: 'KF7HVM', value: params.get('call') || '', style: 'width:100px', 'aria-label': 'Calling callsign' });
   const starredOnly = h('input', { type: 'checkbox', checked: params.get('starred') === '1' });
+  const grouped = params.get('qso') === '1';
+  const byQso = h('input', { type: 'checkbox', checked: grouped, onchange: () => apply() });
+  const orphans = h('input', { type: 'checkbox', checked: params.get('orphans') !== '1', onchange: () => apply() });
   const copy = copyLinkControl('recordings', params, { autoplayOption: canAudio() });
   const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
     h('label', {}, 'Channel', chan),
@@ -63,6 +66,8 @@ function viewRecordings(root, params) {
     h('label', { title: 'DMR radio id that made the call' }, 'Radio ID', radio),
     h('label', { title: 'Callsign that made the call: System Fusion, D-STAR, or DMR by the radio ids registered to it' }, 'Callsign', callsign),
     h('label', { class: 'check', title: 'Starred recordings are kept when old ones are deleted for space' }, starredOnly, 'Starred only'),
+    h('label', { class: 'check', title: 'Conversations: overs on a frequency (or linked ones) each within a minute of the last, played as one' }, byQso, 'Group by QSO'),
+    grouped ? h('label', { class: 'check', title: 'Leave out lone transmissions: kerchunks, IDs, tests and calls nobody answered' }, orphans, 'Hide orphans') : null,
     h('button', { type: 'submit', class: 'primary' }, 'Search'),
     h('button', { type: 'button', onclick: () => clearQuery('recordings') }, 'Clear'),
     copy.el);
@@ -79,7 +84,7 @@ function viewRecordings(root, params) {
     params, page: 'recordings', path: '/recordings/timeline', query: recordingQuery,
     noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
     hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
-    onPick: pick,
+    onPick: (id) => (qsos ? qsos.pick(id) : pick(id)),
     selectedId: () => selId,
     // Stars change, so a starred-only chart isn't cached.
     uncached: (p) => p.get('starred') === '1',
@@ -94,8 +99,26 @@ function viewRecordings(root, params) {
   root.append(
     h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
     h('div', { style: 'height:16px' }),
-    timeline.el,
-    h('section', { class: 'panel' }, newerRow, h('div', { class: 'table-wrap' }, table), status, h('div', { class: 'more' }, more)));
+    timeline.el);
+  // Grouped by QSO: the QSO list in place of the table.
+  const qsos = grouped ? qsoList(params, {
+    onSelect: (id) => {
+      selId = id;
+      params.set('id', String(id));
+      params.delete('at'); params.delete('play');
+      setQuery('recordings', params);
+      copy.update();
+      timeline.draw();
+    },
+  }) : null;
+  if (qsos) {
+    root.append(qsos.el);
+    const tl = timeline.load();
+    if (selId) Promise.all([qsos.ready, tl.catch(() => {})]).then(() => qsos.pick(selId, { autoplay: linkPlay }));
+    const stopTl = params.get('until') ? null : whenStored('recordings', () => timeline.load());
+    return () => { qsos.dispose(); if (stopTl) stopTl(); timeline.dispose(); };
+  }
+  root.append(h('section', { class: 'panel' }, newerRow, h('div', { class: 'table-wrap' }, table), status, h('div', { class: 'more' }, more)));
 
   function apply() {
     const p = new URLSearchParams();
@@ -109,6 +132,8 @@ function viewRecordings(root, params) {
     if (radio.value) p.set('radio', radio.value);
     if (callsign.value.trim()) p.set('call', callsign.value.trim().toUpperCase());
     if (starredOnly.checked) p.set('starred', '1');
+    if (byQso.checked) p.set('qso', '1');
+    if (byQso.checked && grouped && !orphans.checked) p.set('orphans', '1');
     if (since.value && params.get('until')) p.set('until', params.get('until'));
     location.hash = `#/recordings${p.toString() ? '?' + p : ''}`;
   }

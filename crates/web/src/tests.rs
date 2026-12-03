@@ -162,6 +162,7 @@ async fn route_role_matrix() {
         ("/api/v1/live", 0),
         ("/api/v1/recordings", 1),
         ("/api/v1/packets", 1),
+        ("/api/v1/qsos", 1),
         ("/api/v1/ft8", 1),
         ("/api/v1/recordings/{id}", 2),
         ("/api/v1/recordings/{id}/audio", 3),
@@ -570,6 +571,96 @@ async fn without_accounts_nobody_is_admin() {
         login(&state, "masen", PASSWORD).await.status,
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+#[tokio::test]
+async fn qsos_group_the_list_a_window_at_a_time() {
+    let (_dir, state, first, token) = setup(Public::default());
+    // `first` (146.52, 1 s) is answered 10 s later, and its input heard the
+    // reply stronger; a lone call on 147.52 an hour on.
+    let ix = Index::open(&state.recordings.join("index.sqlite")).unwrap();
+    let t0 = 1_795_330_443_000_000_000_i64;
+    let add = |freq_hz: f64, at_s: i64, snr: f64| {
+        let id = ix
+            .insert(&NewRow {
+                freq_hz,
+                channel: None,
+                origin: "listed",
+                mode: "nbfm",
+                start_ns: t0 + at_s * 1_000_000_000,
+                audio_rate: 8000,
+                wav_path: "2026/11/22/a.wav",
+            })
+            .unwrap();
+        ix.complete(
+            id,
+            0,
+            5.0,
+            5.0,
+            snr as f32,
+            snr as f32,
+            "2026/11/22/a.wav",
+            14,
+        )
+        .unwrap();
+        id
+    };
+    let reply = add(146.52e6, 10, 10.0);
+    let input = add(145.92e6, 10, 25.0);
+    let lone = add(147.52e6, 3600, 10.0);
+    state.channels.write().unwrap().push(ChannelInfo {
+        freq_hz: 145.92e6,
+        name: None,
+        kind: "repeater_input",
+        mode: "nbfm".into(),
+        bandwidth_hz: 12_500.0,
+        priority: false,
+        locked_out: false,
+        pair_hz: Some(146.52e6),
+        overridden: false,
+        spur: false,
+        sites: Vec::new(),
+    });
+    let fetch = |q: String| {
+        let state = state.clone();
+        let token = token.clone();
+        async move {
+            let (st, body) = get(&state, &format!("/api/v1/qsos?{q}"), Some(&token), None).await;
+            assert_eq!(st, StatusCode::OK, "{q}");
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        }
+    };
+    let before = (t0 / 1_000_000_000 + 7200) as f64;
+    let v = fetch(format!("before={before}&hours=3")).await;
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{v}");
+    let q = &items[0];
+    assert_eq!(q["id"], first);
+    assert_eq!(q["orphan"], false);
+    assert_eq!(q["takes"][0]["rec"]["id"], first);
+    assert_eq!(q["takes"][1]["rec"]["id"], input);
+    assert_eq!(q["takes"][1]["alts"][0][0], reply);
+    assert_eq!(
+        q["freqs"],
+        serde_json::json!([146_520_000.0, 145_920_000.0])
+    );
+    // With orphans, the lone call too, newest first.
+    let v = fetch(format!("before={before}&hours=3&orphans=true")).await;
+    assert_eq!(v["items"][0]["takes"][0]["rec"]["id"], lone);
+    assert_eq!(v["items"][0]["orphan"], true);
+    // The list's filters apply; nothing older is left to page to.
+    let v = fetch(format!(
+        "before={before}&hours=3&freq_min=147e6&orphans=true"
+    ))
+    .await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["next_before"], serde_json::Value::Null);
+    // A window after them all is empty but pages back.
+    let v = fetch(format!("before={}&hours=1", before + 36000.0)).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+    assert!(v["next_before"].is_number());
+    let (st, _) = get(&state, "/api/v1/qsos", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
