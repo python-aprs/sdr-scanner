@@ -78,16 +78,16 @@ function qsoList(params, { onSelect }) {
     const toggle = h('button', { type: 'button', class: 'icon-btn disclose', 'aria-expanded': String(isOpen), title: isOpen ? 'Hide the overs' : 'Show the overs' }, isOpen ? '▾' : '▸');
     toggle.onclick = (e) => { e.stopPropagation(); if (open.has(g.id)) open.delete(g.id); else open.add(g.id); render(); };
     const head = h('tr', { class: `qso-row${canAudio() ? ' clickable' : ''}`, dataset: { qso: g.id }, onclick: () => (canAudio() ? playQso(g) : toggle.click()) },
-      h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO', 'aria-label': 'Play the QSO', onclick: (e) => { e.stopPropagation(); playQso(g); } }, '▶') : null, toggle),
-      h('td', { class: 'mono' }, `${hmFmt.format(start)}–${hmFmt.format(new Date(g.end_ms))}`),
-      h('td', { class: 'mono' }, g.freqs.map((f) => h('div', {}, MHZ(f, 4)))),
-      h('td', { class: 'grow' }, g.freqs.map((f) => h('div', {}, channelName(f) || h('span', { class: 'muted' }, '—'))),
+      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO', 'aria-label': 'Play the QSO', onclick: (e) => { e.stopPropagation(); playQso(g); } }, '▶') : null, toggle),
+      h('td', { class: 'mono c-time' }, `${hmFmt.format(start)}–${hmFmt.format(new Date(g.end_ms))}`),
+      h('td', { class: 'mono c-freq' }, g.freqs.map((f) => h('div', {}, MHZ(f, 4)))),
+      h('td', { class: 'grow c-chan' }, g.freqs.map((f) => h('div', { class: channelName(f) ? '' : 'no-name' }, channelName(f) || h('span', { class: 'muted' }, '—'))),
         g.orphan ? h('div', { class: 'muted call' }, 'Lone over') : null,
         g.summary && !isOpen ? h('div', { class: 'summary-line', title: 'Expand the QSO for the whole summary' }, firstLine(g.summary.text)) : null,
         transcriptControls(g)),
-      h('td', { class: 'num mono' }, fmtCount(g.takes.length)),
-      h('td', { class: 'num mono' }, fmtSecs(g.talk_secs)),
-      h('td', { class: 'num mono' }, fmtSecs(span)));
+      h('td', { class: 'num mono c-overs', dataset: { unit: g.takes.length === 1 ? ' over' : ' overs' } }, fmtCount(g.takes.length)),
+      h('td', { class: 'num mono c-talk', dataset: { unit: ' talk' } }, fmtSecs(g.talk_secs)),
+      h('td', { class: 'num mono c-span' }, fmtSecs(span)));
     const sum = g.summary && isOpen ? h('tr', { class: 'qso-summary' }, h('td', {}), h('td', { colspan: 6 },
       h('div', { class: 'summary-text' }, g.summary.text),
       h('div', { class: 'muted call' }, `Summary of ${fmtCount(g.summary.overs)} transcribed over${g.summary.overs === 1 ? '' : 's'}${g.summary.model ? ` · ${g.summary.model}` : ''}`))) : null;
@@ -103,17 +103,17 @@ function qsoList(params, { onSelect }) {
     if (!r) return h('tr', { class: 'take-row' }, h('td', { colspan: 7, class: 'muted' }, 'Gone'));
     const copies = [[t.rec.id, t.rec.freq_hz, t.rec.mean_snr_db], ...t.alts];
     const tr = h('tr', { class: `take-row${canAudio() ? ' clickable' : ''}${r.id === selId ? ' selected' : ''}`, dataset: { rec: r.id }, onclick: () => (canAudio() ? playQso(g, k) : select(r.id)) },
-      h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO from here', 'aria-label': 'Play from here', onclick: (e) => { e.stopPropagation(); playQso(g, k); } }, '▶') : null),
-      h('td', { class: 'mono' }, timeFmt.format(nsDate(r.start_ns))),
-      h('td', { class: 'mono' }, MHZ(r.freq_hz, 4)),
-      h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
+      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO from here', 'aria-label': 'Play from here', onclick: (e) => { e.stopPropagation(); playQso(g, k); } }, '▶') : null),
+      h('td', { class: 'mono c-time' }, timeFmt.format(nsDate(r.start_ns))),
+      h('td', { class: 'mono c-freq' }, MHZ(r.freq_hz, 4)),
+      h('td', { class: 'grow c-chan' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
         callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
         r.tone ? h('div', { class: 'muted call' }, `Tone ${r.tone}`) : null,
         transcripts.said(r),
         copies.length > 1 ? h('div', { class: 'copies' }, copies.map(([id, f, snr]) => copyChip(g, t, id, f, snr, r.id === id))) : null),
-      h('td', {}, ''),
-      h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
-      h('td', { class: 'num mono' }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)));
+      h('td', { class: 'c-gap' }, ''),
+      h('td', { class: 'num mono c-len' }, fmtSecs(r.audio_secs)),
+      h('td', { class: 'num mono c-snr' }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)));
     return tr;
   }
   /** One frequency the over was heard on; clicking makes it the one

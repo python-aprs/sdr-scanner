@@ -72,8 +72,8 @@ function viewRecordings(root, params) {
     h('button', { type: 'button', onclick: () => clearQuery('recordings') }, 'Clear'),
     copy.el);
   const tbody = h('tbody');
-  const table = h('table', {},
-    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, 'Tone'), h('th', {}, 'DTMF'), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''))),
+  const table = h('table', { class: 'recs-table' },
+    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, 'Tone'), h('th', {}, 'DTMF'), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''), h('th', { class: 'c-more' }, ''))),
     tbody);
   const more = h('button', { type: 'button' }, 'Load older');
   // Shown when the table was loaded around a call and doesn't reach now.
@@ -154,31 +154,44 @@ function viewRecordings(root, params) {
   // around an older call: then new calls wait for "Load newer".
   let atPresent = true;
   const recDay = (r) => dayLabel(nsDate(r.start_ns));
-  const dayRow = (day) => h('tr', { class: 'day' }, h('td', { colspan: 10 }, day));
+  const dayRow = (day) => h('tr', { class: 'day' }, h('td', { colspan: 11 }, day));
+  // Rows opened on a phone to show their details.
+  const unfolded = new Set();
   function rowEl(r) {
     const when = nsDate(r.start_ns);
     // Rows can be deleted or added, so look the index up when clicked.
     const play = () => player.play(items, items.indexOf(r), source);
-    const tr = h('tr', { dataset: { rec: r.id }, class: `${canAudio() ? 'clickable' : ''}${r.id === selId ? ' selected' : ''}`, onclick: canAudio() ? play : () => select(r.id) },
-      h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
-      h('td', { class: 'star-cell' }, starControl(r)),
-      h('td', { class: 'mono' }, timeFmt.format(when)),
-      h('td', { class: 'mono' }, MHZ(r.freq_hz, 4)),
-      h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
+    const blank = (v) => (v ? '' : ' blank');
+    const more = h('button', { type: 'button', class: 'mini more-btn', 'aria-expanded': String(unfolded.has(r.id)), title: 'Tone, DTMF, signal, star and downloads' }, unfolded.has(r.id) ? 'Less' : 'More');
+    more.onclick = (e) => {
+      e.stopPropagation();
+      if (unfolded.has(r.id)) unfolded.delete(r.id); else unfolded.add(r.id);
+      const on = unfolded.has(r.id);
+      tr.classList.toggle('unfolded', on);
+      more.setAttribute('aria-expanded', String(on));
+      more.textContent = on ? 'Less' : 'More';
+    };
+    const tr = h('tr', { dataset: { rec: r.id }, class: `${canAudio() ? 'clickable' : ''}${r.id === selId ? ' selected' : ''}${unfolded.has(r.id) ? ' unfolded' : ''}`, onclick: canAudio() ? play : () => select(r.id) },
+      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
+      h('td', { class: 'star-cell c-star' }, starControl(r)),
+      h('td', { class: 'mono c-time' }, timeFmt.format(when)),
+      h('td', { class: 'mono c-freq' }, MHZ(r.freq_hz, 4)),
+      h('td', { class: 'grow c-chan' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
         r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
         r.cw ? h('div', { class: 'muted call cw', title: cwTitle(r.cw) }, `CW ${r.cw.text}`) : null,
         callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
         transcripts.said(r)),
-      h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
-      h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
-      h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
-      h('td', { class: 'num mono' }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
-      h('td', { class: 'actions' },
+      h('td', { class: `mono c-tone${blank(r.tone)}`, dataset: { label: 'Tone' }, title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
+      h('td', { class: `mono dtmf c-dtmf${blank(r.dtmf)}`, dataset: { label: 'DTMF' }, title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
+      h('td', { class: 'num mono c-len' }, fmtSecs(r.audio_secs)),
+      h('td', { class: `num mono c-snr${blank(r.peak_snr_db !== null)}`, dataset: { label: 'Peak SNR' } }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
+      h('td', { class: 'actions c-act' },
         canAudio() ? h('a', { href: r.wav_url, download: '', onclick: (e) => e.stopPropagation(), title: 'Download WAV' }, 'WAV') : null,
         canAudio() && r.amb_bytes ? h('a', { href: `/api/v1/recordings/${r.id}/audio?format=amb`, download: '', onclick: (e) => e.stopPropagation(), title: 'Download the raw AMBE voice frames (.amb, as dsd writes them)' }, 'AMB') : null,
         r.transcript === 'done' ? h('a', { href: `/api/v1/recordings/${r.id}/srt`, download: '', onclick: (e) => e.stopPropagation(), title: 'Download the transcript as subtitles (.srt)' }, 'SRT') : null,
         canTranscribe() && (!r.transcript || r.transcript === 'failed') ? h('button', { type: 'button', class: 'mini', title: 'Speech to text for this recording', onclick: (e) => { e.stopPropagation(); transcribe(r); } }, 'Transcribe') : null,
-        isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null));
+        isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null),
+      h('td', { class: 'c-more' }, more));
     return tr;
   }
   /** Redraw a row in place (its transcript came in). */
