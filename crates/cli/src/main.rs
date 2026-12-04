@@ -214,6 +214,14 @@ struct ServeArgs {
     /// LAN. (Browsers treat localhost as secure, so local use doesn't need it.)
     #[arg(long)]
     insecure_cookies: bool,
+    /// Mistral speech-to-text model for transcripts. Transcription is on
+    /// when MISTRAL_API_KEY is set, in the environment or in a `.env` file
+    /// in --out.
+    #[arg(long, default_value = scanner_web::transcribe::DEFAULT_MODEL)]
+    transcribe_model: String,
+    /// Mistral chat model for QSO summaries (the Summarize button).
+    #[arg(long, default_value = scanner_web::transcribe::DEFAULT_SUMMARY_MODEL)]
+    summary_model: String,
 }
 
 /// Radio settings for `serve --source sdrplay|airspy`.
@@ -558,6 +566,8 @@ fn main() -> Result<()> {
                     .clone()
                     .unwrap_or_else(|| a.tuning.out.join("auth.sqlite")),
                 insecure_cookies: a.insecure_cookies,
+                transcribe_model: a.transcribe_model.clone(),
+                summary_model: a.summary_model.clone(),
                 scanner: a.tuning.scanner_config(&profile),
                 plan: &plan.slots,
                 span: (profile.span.start.0, profile.span.stop.0),

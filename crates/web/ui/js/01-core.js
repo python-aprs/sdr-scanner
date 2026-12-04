@@ -24,6 +24,23 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
+/** A download icon: an arrow down to a line. */
+function downloadIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'dl-icon');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10');
+  svg.append(path);
+  return svg;
+}
+/** A link that downloads a file, drawn as a button with the icon. */
+function downloadLink(href, label, title, onclick) {
+  return h('a', { href, download: '', class: 'dl-btn', title, onclick: (e) => { e.stopPropagation(); if (onclick) onclick(e); } }, downloadIcon(), label);
+}
+
 // replaceChildren() turns null into the text "null"; skip empty children
 // the way h() does.
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));

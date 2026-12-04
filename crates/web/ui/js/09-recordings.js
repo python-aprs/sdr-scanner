@@ -49,6 +49,9 @@ function viewRecordings(root, params) {
   const radio = h('input', { type: 'number', min: '0', placeholder: '3171501', value: params.get('radio') || '', style: 'width:110px', 'aria-label': 'Calling radio id' });
   const callsign = h('input', { type: 'text', placeholder: 'KF7HVM', value: params.get('call') || '', style: 'width:100px', 'aria-label': 'Calling callsign' });
   const starredOnly = h('input', { type: 'checkbox', checked: params.get('starred') === '1' });
+  const grouped = params.get('qso') === '1';
+  const byQso = h('input', { type: 'checkbox', checked: grouped, onchange: () => apply() });
+  const orphans = h('input', { type: 'checkbox', checked: params.get('orphans') !== '1', onchange: () => apply() });
   const copy = copyLinkControl('recordings', params, { autoplayOption: canAudio() });
   const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
     h('label', {}, 'Channel', chan),
@@ -63,12 +66,14 @@ function viewRecordings(root, params) {
     h('label', { title: 'DMR radio id that made the call' }, 'Radio ID', radio),
     h('label', { title: 'Callsign that made the call: System Fusion, D-STAR, or DMR by the radio ids registered to it' }, 'Callsign', callsign),
     h('label', { class: 'check', title: 'Starred recordings are kept when old ones are deleted for space' }, starredOnly, 'Starred only'),
+    h('label', { class: 'check', title: 'Conversations: overs on a frequency (or linked ones) each within a minute of the last, played as one' }, byQso, 'Group by QSO'),
+    grouped ? h('label', { class: 'check', title: 'Leave out lone transmissions: kerchunks, IDs, tests and calls nobody answered' }, orphans, 'Hide orphans') : null,
     h('button', { type: 'submit', class: 'primary' }, 'Search'),
     h('button', { type: 'button', onclick: () => clearQuery('recordings') }, 'Clear'),
     copy.el);
   const tbody = h('tbody');
-  const table = h('table', {},
-    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, 'Tone'), h('th', {}, 'DTMF'), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''))),
+  const table = h('table', { class: 'recs-table' },
+    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, 'Tone'), h('th', {}, 'DTMF'), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''), h('th', { class: 'c-more' }, ''))),
     tbody);
   const more = h('button', { type: 'button' }, 'Load older');
   // Shown when the table was loaded around a call and doesn't reach now.
@@ -79,7 +84,7 @@ function viewRecordings(root, params) {
     params, page: 'recordings', path: '/recordings/timeline', query: recordingQuery,
     noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
     hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
-    onPick: pick,
+    onPick: (id) => (qsos ? qsos.pick(id) : pick(id)),
     selectedId: () => selId,
     // Stars change, so a starred-only chart isn't cached.
     uncached: (p) => p.get('starred') === '1',
@@ -94,8 +99,26 @@ function viewRecordings(root, params) {
   root.append(
     h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
     h('div', { style: 'height:16px' }),
-    timeline.el,
-    h('section', { class: 'panel' }, newerRow, h('div', { class: 'table-wrap' }, table), status, h('div', { class: 'more' }, more)));
+    timeline.el);
+  // Grouped by QSO: the QSO list in place of the table.
+  const qsos = grouped ? qsoList(params, {
+    onSelect: (id) => {
+      selId = id;
+      params.set('id', String(id));
+      params.delete('at'); params.delete('play');
+      setQuery('recordings', params);
+      copy.update();
+      timeline.draw();
+    },
+  }) : null;
+  if (qsos) {
+    root.append(qsos.el);
+    const tl = timeline.load();
+    if (selId) Promise.all([qsos.ready, tl.catch(() => {})]).then(() => qsos.pick(selId, { autoplay: linkPlay }));
+    const stopTl = params.get('until') ? null : whenStored('recordings', () => timeline.load());
+    return () => { qsos.dispose(); if (stopTl) stopTl(); timeline.dispose(); };
+  }
+  root.append(h('section', { class: 'panel' }, newerRow, h('div', { class: 'table-wrap' }, table), status, h('div', { class: 'more' }, more)));
 
   function apply() {
     const p = new URLSearchParams();
@@ -109,6 +132,8 @@ function viewRecordings(root, params) {
     if (radio.value) p.set('radio', radio.value);
     if (callsign.value.trim()) p.set('call', callsign.value.trim().toUpperCase());
     if (starredOnly.checked) p.set('starred', '1');
+    if (byQso.checked) p.set('qso', '1');
+    if (byQso.checked && grouped && !orphans.checked) p.set('orphans', '1');
     if (since.value && params.get('until')) p.set('until', params.get('until'));
     location.hash = `#/recordings${p.toString() ? '?' + p : ''}`;
   }
@@ -129,29 +154,72 @@ function viewRecordings(root, params) {
   // around an older call: then new calls wait for "Load newer".
   let atPresent = true;
   const recDay = (r) => dayLabel(nsDate(r.start_ns));
-  const dayRow = (day) => h('tr', { class: 'day' }, h('td', { colspan: 10 }, day));
+  const dayRow = (day) => h('tr', { class: 'day' }, h('td', { colspan: 11 }, day));
+  // Rows opened on a phone to show their details.
+  const unfolded = new Set();
   function rowEl(r) {
     const when = nsDate(r.start_ns);
     // Rows can be deleted or added, so look the index up when clicked.
     const play = () => player.play(items, items.indexOf(r), source);
-    const tr = h('tr', { dataset: { rec: r.id }, class: `${canAudio() ? 'clickable' : ''}${r.id === selId ? ' selected' : ''}`, onclick: canAudio() ? play : () => select(r.id) },
-      h('td', {}, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
-      h('td', { class: 'star-cell' }, starControl(r)),
-      h('td', { class: 'mono' }, timeFmt.format(when)),
-      h('td', { class: 'mono' }, MHZ(r.freq_hz, 4)),
-      h('td', { class: 'grow' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin),
+    const blank = (v) => (v ? '' : ' blank');
+    const more = h('button', { type: 'button', class: 'mini more-btn', 'aria-expanded': String(unfolded.has(r.id)), title: 'Tone, DTMF, signal and downloads' }, unfolded.has(r.id) ? 'Less' : 'More');
+    more.onclick = (e) => {
+      e.stopPropagation();
+      if (unfolded.has(r.id)) unfolded.delete(r.id); else unfolded.add(r.id);
+      const on = unfolded.has(r.id);
+      tr.classList.toggle('unfolded', on);
+      more.setAttribute('aria-expanded', String(on));
+      more.textContent = on ? 'Less' : 'More';
+    };
+    const tr = h('tr', { dataset: { rec: r.id }, class: `${canAudio() ? 'clickable' : ''}${r.id === selId ? ' selected' : ''}${unfolded.has(r.id) ? ' unfolded' : ''}`, onclick: canAudio() ? play : () => select(r.id) },
+      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
+      h('td', { class: 'star-cell c-star' }, starControl(r)),
+      h('td', { class: 'mono c-time' }, timeFmt.format(when)),
+      h('td', { class: 'mono c-freq' }, MHZ(r.freq_hz, 4)),
+      h('td', { class: 'grow c-chan' }, h('span', { class: 'ch-name' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin)),
         r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
         r.cw ? h('div', { class: 'muted call cw', title: cwTitle(r.cw) }, `CW ${r.cw.text}`) : null,
-        callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null),
-      h('td', { class: 'mono', title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
-      h('td', { class: 'mono dtmf', title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
-      h('td', { class: 'num mono' }, fmtSecs(r.audio_secs)),
-      h('td', { class: 'num mono' }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
-      h('td', { class: 'actions' },
-        canAudio() ? h('a', { href: r.wav_url, download: '', onclick: (e) => e.stopPropagation(), title: 'Download WAV' }, 'WAV') : null,
-        canAudio() && r.amb_bytes ? h('a', { href: `/api/v1/recordings/${r.id}/audio?format=amb`, download: '', onclick: (e) => e.stopPropagation(), title: 'Download the raw AMBE voice frames (.amb, as dsd writes them)' }, 'AMB') : null,
-        isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null));
+        callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
+        transcripts.said(r)),
+      h('td', { class: `mono c-tone${blank(r.tone)}`, dataset: { label: 'Tone' }, title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
+      h('td', { class: `mono dtmf c-dtmf${blank(r.dtmf)}`, dataset: { label: 'DTMF' }, title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),
+      h('td', { class: 'num mono c-len' }, fmtSecs(r.audio_secs)),
+      h('td', { class: `num mono c-snr${blank(r.peak_snr_db !== null)}`, dataset: { label: 'Peak SNR' } }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
+      h('td', { class: 'actions c-act' },
+        canAudio() ? downloadLink(r.wav_url, 'WAV', 'Download the audio (.wav)') : null,
+        canAudio() && r.amb_bytes ? downloadLink(`/api/v1/recordings/${r.id}/audio?format=amb`, 'AMB', 'Download the raw AMBE voice frames (.amb, as dsd writes them)') : null,
+        r.transcript === 'done' ? downloadLink(`/api/v1/recordings/${r.id}/srt`, 'SRT', 'Download the transcript as subtitles (.srt)') : null,
+        canTranscribe() && (!r.transcript || r.transcript === 'failed') ? h('button', { type: 'button', class: 'mini', title: 'Speech to text for this recording', onclick: (e) => { e.stopPropagation(); transcribe(r); } }, 'Transcribe') : null,
+        isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null),
+      h('td', { class: 'c-more' }, more));
     return tr;
+  }
+  /** Redraw a row in place (its transcript came in). */
+  function redraw(r) {
+    const old = trOf(r);
+    if (!old) return;
+    const tr = rowEl(r);
+    old.replaceWith(tr);
+    markPlaying();
+  }
+  /** The text of these rows' transcripts, shown once fetched. */
+  async function showText(rows) {
+    const want = rows.filter((r) => r.transcript === 'done' && !transcripts.got.has(r.id));
+    if (!want.length) return;
+    try { await transcripts.load(want); } catch (_) { return; }
+    want.forEach(redraw);
+  }
+  /** Ask for one recording's transcript and wait for it. */
+  async function transcribe(r) {
+    try { await transcripts.request([r.id]); } catch (e) { status.hidden = false; status.textContent = e.message; return; }
+    r.transcript = 'pending';
+    redraw(r);
+    for (let i = 0; i < 60 && r.transcript === 'pending'; i++) {
+      await new Promise((ok) => setTimeout(ok, 3000));
+      try { const fresh = await api(`/recordings/${r.id}`); r.transcript = fresh.transcript; } catch (_) { return; }
+    }
+    if (r.transcript === 'done') await transcripts.load([r]);
+    redraw(r);
   }
   const trOf = (r) => tbody.querySelector(`[data-rec="${r.id}"]`);
   function showCount() {
@@ -186,6 +254,7 @@ function viewRecordings(root, params) {
         if (day !== lastDay) { lastDay = day; tbody.append(dayRow(day)); }
         tbody.append(rowEl(r));
       }
+      showText(res.items);
       next = res.items.length === 100 ? res.next_before_id : null;
       more.hidden = next === null;
       showCount();

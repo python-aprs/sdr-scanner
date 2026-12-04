@@ -143,6 +143,35 @@ pub static SCHEMA: Schema = Schema {
                  );",
             ),
         },
+        Migration {
+            description: "transcripts",
+            up: Up::Sql(
+                "CREATE TABLE transcripts (
+                    transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+                    status          TEXT    NOT NULL,
+                    follow          INTEGER NOT NULL DEFAULT 0,
+                    requested_ns    INTEGER NOT NULL,
+                    done_ns         INTEGER,
+                    model           TEXT,
+                    text            TEXT,
+                    segments        TEXT,
+                    error           TEXT
+                 );
+                 CREATE INDEX transcripts_pending ON transcripts(status, requested_ns);",
+            ),
+        },
+        Migration {
+            description: "QSO summaries",
+            up: Up::Sql(
+                "CREATE TABLE qso_summaries (
+                    qso_id     INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+                    overs      INTEGER NOT NULL,
+                    model      TEXT,
+                    text       TEXT    NOT NULL,
+                    created_ns INTEGER NOT NULL
+                 );",
+            ),
+        },
     ],
 };
 
@@ -235,13 +264,14 @@ const ROWS: &str = concat!(
         ds.transmission_id AS dstar_id, ds.my AS dstar_my, ds.suffix AS dstar_suffix,
         ds.your AS dstar_your, ds.rpt1 AS dstar_rpt1, ds.rpt2 AS dstar_rpt2,
         ds.message AS dstar_message,
-        w.text AS cw_text, w.wpm AS cw_wpm, w.tone_hz AS cw_tone_hz ",
+        w.text AS cw_text, w.wpm AS cw_wpm, w.tone_hz AS cw_tone_hz,
+        tr.status AS transcript ",
     tagged!()
 );
 
 /// `transmissions t` with its tag tables `tn` (tones), `d` (DTMF), `c`
-/// (DMR calls), `y` (System Fusion calls), `ds` (D-STAR calls) and `w` (CW
-/// text) joined on.
+/// (DMR calls), `y` (System Fusion calls), `ds` (D-STAR calls), `w` (CW
+/// text) and `tr` (transcripts) joined on.
 macro_rules! tagged {
     () => {
         "FROM transmissions t
@@ -250,7 +280,8 @@ macro_rules! tagged {
          LEFT JOIN dmr_calls c ON c.transmission_id = t.id
          LEFT JOIN ysf_calls y ON y.transmission_id = t.id
          LEFT JOIN dstar_calls ds ON ds.transmission_id = t.id
-         LEFT JOIN cw w ON w.transmission_id = t.id"
+         LEFT JOIN cw w ON w.transmission_id = t.id
+         LEFT JOIN transcripts tr ON tr.transmission_id = t.id"
     };
 }
 use tagged;
@@ -323,6 +354,9 @@ pub struct Row {
     pub ysf: Option<YsfCall>,
     /// A D-STAR call's details.
     pub dstar: Option<DstarCall>,
+    /// Speech to text: `pending`, `done` or `failed` once asked for (see
+    /// [`crate::transcripts`]).
+    pub transcript: Option<String>,
 }
 
 /// The CW text in a recording, with its speed and pitch.
@@ -692,7 +726,7 @@ pub struct NewRow<'a> {
 }
 
 pub struct Index {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 impl Index {
@@ -1094,6 +1128,51 @@ impl Index {
         .map_err(Into::into)
     }
 
+    /// The transmissions matching `q` as QSO grouping takes them (see
+    /// [`crate::qso`]), newest first, at most [`Self::TIMELINE_MAX`]. Ones
+    /// with no audio (a digital data burst) are left out: there's nothing
+    /// to hear.
+    pub fn qso_calls(&self, q: &Query) -> Result<Vec<crate::qso::Call>, IndexError> {
+        let mut st = self.db.prepare(&format!(
+            "SELECT t.id, t.freq_hz, t.start_ns, t.end_ns, t.audio_secs,
+                    COALESCE(t.mean_snr_db, t.peak_snr_db), w.text IS NOT NULL {}
+             WHERE {SEARCH_WHERE} AND t.audio_secs > 0
+             ORDER BY t.start_ns DESC, t.id DESC LIMIT ?7",
+            tagged!()
+        ))?;
+        let limit = Self::TIMELINE_MAX as i64;
+        let ids = ids_json(q);
+        st.query_map(search_params(q, &limit, &ids), |r| {
+            let start_ns: i64 = r.get(2)?;
+            let end_ns: Option<i64> = r.get(3)?;
+            let audio: Option<f64> = r.get(4)?;
+            Ok(crate::qso::Call {
+                id: r.get(0)?,
+                freq_hz: r.get(1)?,
+                start_ns,
+                secs: match end_ns {
+                    Some(e) if e > start_ns => (e - start_ns) as f64 / 1e9,
+                    _ => audio.unwrap_or(0.0),
+                },
+                snr_db: r.get(5)?,
+                id_only: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(Into::into)
+    }
+
+    /// These rows, in no particular order; ids that are gone are left out.
+    pub fn rows(&self, ids: &[i64]) -> Result<Vec<Row>, IndexError> {
+        let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+        let mut st = self.db.prepare(&format!(
+            "{ROWS} WHERE t.id IN (SELECT value FROM json_each(?1))"
+        ))?;
+        Ok(st
+            .query_map([format!("[{}]", list.join(","))], row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The most rows [`Self::timeline`] returns at once.
     pub const TIMELINE_MAX: usize = 20_000;
 
@@ -1225,6 +1304,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
                 message: r.get("dstar_message")?,
             }),
         },
+        transcript: r.get("transcript")?,
     })
 }
 

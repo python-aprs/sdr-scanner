@@ -61,6 +61,10 @@ scanner dmr-ids show 3171501 3187   # what's imported, and look ids up
 
 With the lists in place the Recordings page's Callsign search also finds DMR calls from the radio ids registered to that callsign.
 
+The Recordings page's **Group by QSO** gathers calls into conversations: overs on a frequency (or on a repeater's input and output, or on channels that keep carrying the same audio) each within a minute of the last. A QSO plays as one timeline with the quiet left out, and **Hide orphans** leaves out lone transmissions.
+
+Transcripts (speech to text, with Mistral's API) are on when `MISTRAL_API_KEY` is set, in the environment or in `out/.env`. An admin can then transcribe one recording, or a whole QSO, which keeps transcribing new overs as the QSO goes on. Text shows under each call, the player shows the line being said, and SRT saves it as subtitles. `--transcribe-model` picks the model (default `voxtral-mini-latest`).
+
 To pick gain and thresholds for your antenna, stop `serve` and run `scanner calibrate --config config/rainier.toml`. It sweeps the radio's gain for about two minutes and prints the flags to use.
 
 Useful `serve` flags:
