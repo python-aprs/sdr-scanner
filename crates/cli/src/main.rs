@@ -458,6 +458,7 @@ impl Tuning {
                 dc_notch_hz: self.dc_notch,
                 grid_window_hz: profile.spacing.map(|s| s.0).unwrap_or(0.0),
                 background_secs: self.background_secs,
+                overload_sources: profile.overload_sources.iter().map(|o| o.freq.0).collect(),
                 ..Default::default()
             },
             audio_rate: profile.audio_rate,
@@ -1011,6 +1012,17 @@ fn config_check(file: PathBuf, only: Option<String>, list_slots: bool) -> Result
             count(SlotOrigin::Grid),
             plan.slots.iter().filter(|s| !s.record).count(),
         );
+        for o in &p.overload_sources {
+            let slot = plan
+                .slots
+                .iter()
+                .find(|s| scanner_core::config::same_freq(s.freq, o.freq.0));
+            println!(
+                "  overload source {}: {}",
+                o.freq,
+                slot.map_or_else(|| "outside the span".into(), |s| s.label())
+            );
+        }
         for w in &plan.warnings {
             warned = true;
             println!("  warning: {w}");
