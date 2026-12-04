@@ -186,6 +186,7 @@ function channelName(hz) {
 }
 
 function renderWho() {
+  renderHelpDot();   // logged in, What's new seen is the account's
   const who = $('#who');
   if (isAdmin()) {
     who.textContent = state.session.username;

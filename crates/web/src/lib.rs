@@ -42,6 +42,7 @@
 //! | `POST /api/v1/auth/logout` | session + CSRF header |
 //! | `GET /api/v1/auth/session` | anyone: who am I, plus the CSRF token |
 //! | `POST /api/v1/auth/password` | session + CSRF header + current password |
+//! | `PUT /api/v1/auth/news-seen` | session + CSRF header: `{"date":"YYYY-MM-DD"}`, What's new read up to then |
 //! | `GET /api/v1/auth/tokens` | admin |
 //! | `POST /api/v1/auth/tokens` | admin (+ CSRF header when using a session) |
 //! | `DELETE /api/v1/auth/tokens/{id}` | admin (+ CSRF header when using a session) |
@@ -77,7 +78,7 @@ use axum::extract::{
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use scanner_store::dmr_ids::{DmrIds, Talkgroup, User as DmrUser};
 use scanner_store::settings::{Override, Settings};
@@ -493,6 +494,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/session", get(session_info))
         .route("/api/v1/auth/password", post(change_password))
+        .route("/api/v1/auth/news-seen", put(set_news_seen))
         .route("/api/v1/auth/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/auth/tokens/{id}", delete(revoke_token))
         .layer(DefaultBodyLimit::max(16 * 1024))

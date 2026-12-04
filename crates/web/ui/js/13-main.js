@@ -4,6 +4,7 @@
 // ---------- start ----------
 window.addEventListener('hashchange', route);
 view().before(budgetBanner);
+renderHelpDot();
 (async () => {
   await loadSession();
   await loadChannels();

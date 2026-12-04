@@ -147,6 +147,9 @@ pub struct Session {
     pub csrf: String,
     /// When it ends if it stays in use.
     pub expires_ns: i64,
+    /// The newest What's new entry (a `YYYY-MM-DD` date) this account has
+    /// seen; empty if none.
+    pub news_seen: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -178,10 +181,16 @@ pub struct AuthStore {
 pub static SCHEMA: Schema = Schema {
     name: "accounts database",
     application_id: 0x5343_4E41, // "SCNA"
-    migrations: &[Migration {
-        description: "admins, sessions, api_tokens and audit tables",
-        up: Up::Sql(V1),
-    }],
+    migrations: &[
+        Migration {
+            description: "admins, sessions, api_tokens and audit tables",
+            up: Up::Sql(V1),
+        },
+        Migration {
+            description: "what's new seen, per admin",
+            up: Up::Sql("ALTER TABLE admins ADD COLUMN news_seen TEXT NOT NULL DEFAULT '';"),
+        },
+    ],
 };
 
 const V1: &str = "
@@ -375,15 +384,24 @@ impl AuthStore {
     pub fn session(&self, secret: &str, now: i64) -> Result<Option<Session>> {
         let h = sha256_hex(secret);
         let db = self.db();
-        let row: Option<(i64, String, String, i64, i64)> = db
+        let row: Option<(i64, String, String, i64, i64, String)> = db
             .query_row(
-                "SELECT s.admin_id, a.username, s.csrf, s.created_ns, s.last_seen_ns
+                "SELECT s.admin_id, a.username, s.csrf, s.created_ns, s.last_seen_ns, a.news_seen
                  FROM sessions s JOIN admins a ON a.id = s.admin_id WHERE s.id_hash = ?1",
                 [&h],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((admin_id, username, csrf, created, seen)) = row else {
+        let Some((admin_id, username, csrf, created, seen, news_seen)) = row else {
             return Ok(None);
         };
         if now - seen > SESSION_IDLE_NS || now - created > SESSION_MAX_NS {
@@ -405,7 +423,50 @@ impl AuthStore {
             username,
             csrf,
             expires_ns: (seen + SESSION_IDLE_NS).min(created + SESSION_MAX_NS),
+            news_seen,
         }))
+    }
+
+    /// The newest What's new date an admin has seen (empty if none).
+    pub fn news_seen(&self, admin_id: i64) -> Result<String> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT news_seen FROM admins WHERE id = ?1",
+                [admin_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Record that an admin has seen What's new up to `date`
+    /// (`YYYY-MM-DD`). It only moves forward; returns the date now stored.
+    pub fn set_news_seen(&self, admin_id: i64, date: &str) -> Result<String> {
+        let ok = date.len() == 10
+            && date.bytes().enumerate().all(|(i, b)| {
+                if i == 4 || i == 7 {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit()
+                }
+            });
+        if !ok {
+            return Err(AuthError::Invalid("date must be YYYY-MM-DD".into()));
+        }
+        let db = self.db();
+        db.execute(
+            "UPDATE admins SET news_seen = ?2 WHERE id = ?1 AND news_seen < ?2",
+            params![admin_id, date],
+        )?;
+        Ok(db
+            .query_row(
+                "SELECT news_seen FROM admins WHERE id = ?1",
+                [admin_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
     }
 
     pub fn delete_session(&self, secret: &str) -> Result<()> {
@@ -722,6 +783,23 @@ mod tests {
     }
 
     #[test]
+    fn news_seen_is_per_admin_and_only_moves_forward() {
+        let a = AuthStore::in_memory().unwrap();
+        let m = a.create_admin("masen", "correct horse battery", 0).unwrap();
+        let r = a.create_admin("rick", "correct horse battery", 0).unwrap();
+        assert_eq!(a.news_seen(m).unwrap(), "");
+        assert_eq!(a.set_news_seen(m, "2026-12-03").unwrap(), "2026-12-03");
+        assert_eq!(a.set_news_seen(m, "2026-11-30").unwrap(), "2026-12-03");
+        assert_eq!(a.news_seen(r).unwrap(), "", "another admin is unaffected");
+        assert!(a.set_news_seen(m, "Dec 3").is_err());
+        let s = a.create_session(m, 0).unwrap();
+        assert_eq!(
+            a.session(&s.secret, 1).unwrap().unwrap().news_seen,
+            "2026-12-03"
+        );
+    }
+
+    #[test]
     fn adopts_accounts_from_before_migrations_and_refuses_newer() {
         // What PR 5 created: the tables at user_version 0.
         let dir = tempfile::tempdir().unwrap();
@@ -729,7 +807,10 @@ mod tests {
         let a = AuthStore::open(&p).unwrap();
         let id = a.create_admin("masen", "correct horse battery", 0).unwrap();
         a.db()
-            .execute_batch("PRAGMA user_version = 0; PRAGMA application_id = 0;")
+            .execute_batch(
+                "ALTER TABLE admins DROP COLUMN news_seen;
+                 PRAGMA user_version = 0; PRAGMA application_id = 0;",
+            )
             .unwrap();
         drop(a);
 

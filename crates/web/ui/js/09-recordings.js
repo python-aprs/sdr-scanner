@@ -27,7 +27,7 @@ function copyLinkControl(name, params, { autoplayOption = false } = {}) {
 }
 
 function viewRecordings(root, params) {
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Recordings'), h('span', { class: 'muted', id: 'rec-count' })));
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Recordings'), helpLink('recordings'), h('span', { class: 'muted', id: 'rec-count' })));
   if (!canRecordings()) {
     root.append(notice('Recordings are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
     return null;

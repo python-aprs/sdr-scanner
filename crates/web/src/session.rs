@@ -24,6 +24,9 @@ pub(crate) struct SessionInfo {
     budget: egress::Level,
     /// When the budget starts again, if there is one.
     budget_resets_ns: Option<i64>,
+    /// For a logged-in browser: the newest What's new date this account
+    /// has seen ("" if none). Null otherwise; visitors keep it locally.
+    news_seen: Option<String>,
     /// Speech to text is set up (an admin can ask for transcripts).
     transcribe: bool,
 }
@@ -98,7 +101,13 @@ pub(crate) async fn login(
     };
     let now = now_ns();
     let a2 = auth.clone();
-    let new = blocking(move || a2.create_session(id, now).map_err(auth_err)).await?;
+    let (new, news_seen) = blocking(move || {
+        Ok::<_, ApiError>((
+            a2.create_session(id, now).map_err(auth_err)?,
+            a2.news_seen(id).map_err(auth_err)?,
+        ))
+    })
+    .await?;
     auth.audit(now, &req.username, "login", "", &client);
     let mut resp = Json(SessionInfo {
         role: Role::Admin,
@@ -110,6 +119,7 @@ pub(crate) async fn login(
         public: s.public,
         budget: egress::Level::Ok,
         budget_resets_ns: None,
+        news_seen: Some(news_seen),
         transcribe: s.transcriber.is_some(),
     })
     .into_response();
@@ -165,6 +175,7 @@ pub(crate) async fn session_info(
             public: s.public,
             budget,
             budget_resets_ns,
+            news_seen: Some(session.news_seen),
             transcribe,
         },
         Via::Token(t) => SessionInfo {
@@ -177,6 +188,7 @@ pub(crate) async fn session_info(
             public: s.public,
             budget,
             budget_resets_ns,
+            news_seen: None,
             transcribe,
         },
         _ => SessionInfo {
@@ -189,9 +201,36 @@ pub(crate) async fn session_info(
             public: s.public,
             budget,
             budget_resets_ns,
+            news_seen: None,
             transcribe,
         },
     }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewsSeen {
+    date: String,
+}
+
+/// Record that this account has read What's new up to `date`, so the
+/// header's dot clears in every browser it logs in from.
+pub(crate) async fn set_news_seen(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<NewsSeen>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let c = s.caller(&headers).await?;
+    let Via::Session { session, .. } = &c.via else {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "only a logged-in browser keeps what's new seen".into(),
+        ));
+    };
+    check_csrf(session, &headers)?;
+    let auth = s.auth()?;
+    let id = session.admin_id;
+    let date = blocking(move || auth.set_news_seen(id, &req.date).map_err(auth_err)).await?;
+    Ok(Json(serde_json::json!({ "news_seen": date })))
 }
 
 #[derive(Deserialize)]
