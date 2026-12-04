@@ -77,6 +77,19 @@ a setting such as `span` may come from only one of the files. `rainier.toml`
 uses it for `rainier-custom.toml`, the hand-kept entries that survive a
 regeneration of the generated repeater lists.
 
+`overload_sources` (a profile list of `freq` and optional `name`) names
+transmitters close enough to overload the radio, such as a repeater on the
+same tower. Their key-ups put phantom copies of the signal across the band:
+on scanner3, NW7RA on 146.90 lit up 144.45, 145.80, 148.00 and others with
+its own 82.5 Hz tone and audio. When a source's slot is on the air and at
+least two other idle slots cross their close threshold at the same time,
+the detector treats it as an overload: until every source is back to idle
+(after its hang time), only source slots may start new transmissions.
+Recordings already open carry on, and the source's own channel is recorded
+as usual (a slot is added for it if no channel or repeater lists it). The
+status line counts these overloads. It works the same on any radio, since
+it needs only the spectrum, not the SDRplay overload callback.
+
 DTMF digits heard in a recording are stored too (`dtmf` in the index and
 API, groups split by a space: `*73 1234#`), from `dtmf::DtmfDecoder`. The
 recorder thread runs it on the audio it writes, so the DSP threads never

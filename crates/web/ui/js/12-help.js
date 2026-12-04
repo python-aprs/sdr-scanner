@@ -304,9 +304,13 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what only admins can use.
 const NEWS = [
-  { date: '2026-12-03', title: 'Conversations: Group by QSO', help: 'qso', prs: [72],
+  { date: '2026-12-04', title: 'Help and What’s new', help: 'start', prs: [75],
+    text: 'These pages. The ? at the top right gets a dot when something new arrives, until you have read it here.' },
+  { date: '2026-12-04', title: 'No more phantom copies of nearby repeaters', help: 'modes', prs: [74],
+    text: 'When a repeater on the scanner’s own tower keys up, it overloads the radio and copies of its signal show up across the band. Those phantoms are no longer recorded; the real call still is.' },
+  { date: '2026-12-04', title: 'Conversations: Group by QSO', help: 'qso', prs: [72],
     text: 'Recordings can show conversations instead of single calls, played straight through with the gaps cut out. Hide orphans leaves out kerchunks and calls nobody answered.' },
-  { date: '2026-12-03', title: 'Transcripts, subtitles and summaries', help: 'qso', prs: [72], admin: true,
+  { date: '2026-12-04', title: 'Transcripts, subtitles and summaries', help: 'qso', prs: [72], admin: true,
     text: 'Speech to text for recordings and whole QSOs, shown as captions while they play and downloadable as SRT subtitles. A transcribed QSO can be summarized in a few lines.' },
   { date: '2026-12-02', title: 'Simpler live listening controls', help: 'listen', prs: [70, 71],
     text: 'Pin a channel with its headphone button and mute it with its own Mute button, just for you in this tab. Locking a channel out for everyone moved to the Channels page.' },

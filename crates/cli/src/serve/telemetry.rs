@@ -137,6 +137,13 @@ impl Telemetry {
             (0, 0) => String::new(),
             (b, s) => format!(", guard held opens in {b} burst and {s} noise-step blocks"),
         };
+        let guards = match d.overload_events() {
+            0 => guards,
+            n => format!(
+                "{guards}, {n} overloads from listed sources held opens in {} blocks",
+                d.overload_blocks()
+            ),
+        };
         let pulses = match d.comb_events() {
             0 => String::new(),
             n => format!(", {n} comb pulses"),

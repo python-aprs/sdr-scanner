@@ -189,8 +189,12 @@ button.danger:hover { border-color: var(--bad); }
 button:disabled { opacity: 0.5; cursor: default; }
 .icon-btn { padding: 4px 9px; line-height: 1; font-size: 15px; }
 button.mini { padding: 2px 9px; font-size: 12px; border-radius: 6px; }
-td.actions button + button { margin-left: 6px; }
-td.actions a + button { margin-left: 10px; }
+td.actions .dl-btn, td.actions button { vertical-align: middle; }
+td.actions > * + * { margin-left: 6px; }
+/* A file to download: a small button with an arrow down to a line. */
+.dl-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 7px; font-size: 12.5px; font-weight: 500; line-height: 1.3; color: var(--text); text-decoration: none; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.dl-btn:hover { border-color: var(--accent); color: var(--accent); }
+.dl-icon { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .star-btn { background: none; border: none; padding: 2px 4px; font-size: 16px; line-height: 1; color: var(--muted); }
 .star-btn:hover { color: var(--warn); }
 .star-btn.on, .star.on { color: var(--warn); }
@@ -227,6 +231,24 @@ tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.is-active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.clickable { cursor: pointer; }
 .num { text-align: right; }
+/* QSOs: a row per conversation, its overs under it when opened. */
+tr.qso-row td { font-weight: 500; }
+/* "Calls (n)": opens the QSO's overs under it. */
+.qso-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.qso-foot .calls-toggle { margin-top: 0; }
+.calls-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 10px 3px 8px; font-size: 12.5px; font-weight: 500; background: transparent; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+.calls-toggle:hover { color: var(--text); }
+.calls-toggle .chev { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 0.15s; }
+.calls-toggle[aria-expanded="true"] { color: var(--text); background: var(--panel-2); }
+.calls-toggle[aria-expanded="true"] .chev { transform: rotate(45deg) translate(-1px, -1px); }
+@media (prefers-reduced-motion: reduce) { .calls-toggle .chev { transition: none; } }
+tr.take-row td { font-size: 0.92em; padding-top: 5px; padding-bottom: 5px; }
+/* A QSO's calls, nested under it: set in, with a line down the left. */
+tr.take-row td:first-child { padding-left: 48px; background-image: linear-gradient(var(--active-edge), var(--active-edge)); background-size: 2px 100%; background-position: 28px 0; background-repeat: no-repeat; }
+tr.take-row td { background-color: color-mix(in srgb, var(--panel-2) 45%, transparent); }
+.copies { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+button.mini.copy { font-family: var(--mono); color: var(--muted); }
+button.mini.copy.on { color: var(--accent); border-color: var(--active-edge); background: var(--active); }
 .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-right: 4px; }
 .badge.prio { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .badge.lock { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
@@ -312,6 +334,19 @@ dl.kv dd { margin: 0; }
 .player audio { display: none; }
 .player-freq { font-weight: 650; font-size: 15px; }
 .player-meta { color: var(--muted); font-size: 12.5px; }
+/* The transcript line being spoken, under the recording's details. */
+.player-caption { font-size: 14px; line-height: 1.35; margin: 2px 0 6px; min-height: 1.35em; }
+.player-caption[hidden] { display: none; }
+td .said { white-space: normal; font-size: 0.92em; margin-top: 3px; max-width: 70ch; }
+td .said.pending { color: var(--muted); font-style: italic; }
+.qso-text { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.qso-text .call { margin-top: 0; }
+.qso-btns { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+/* In line with the calls' line down the left (see tr.take-row). */
+tr.qso-summary td { white-space: normal; padding-top: 0; padding-left: 28px; }
+tr.qso-row:has(+ tr.qso-summary) td { border-bottom: none; }
+.summary-line { font-size: 0.92em; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90ch; }
+.summary-text { white-space: pre-wrap; font-size: 0.92em; line-height: 1.45; max-width: 90ch; padding: 8px 12px; border-left: 3px solid var(--active-edge); background: var(--panel-2); border-radius: 0 6px 6px 0; }
 .player-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .player-source[hidden] { display: none; }
 #player-close { width: 28px; height: 26px; padding: 0; font-size: 12px; flex: none; }
@@ -510,4 +545,92 @@ a.chip:hover { border-color: var(--accent); text-decoration: none; }
   .help-section { scroll-margin-top: 110px; }
   .prose dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .prose dd { margin-bottom: 8px; }
+/* Recordings and QSOs on a phone: each row a taller block that fits the
+   width, no sideways scrolling. A recording's tone, DTMF, SNR and
+   downloads fold away behind its ▸; a QSO's overs behind its own. */
+.c-more { display: none; }
+@media (max-width: 640px) {
+  .recs-table thead, .qso-table thead { display: none; }
+  .recs-table, .recs-table tbody, .qso-table, .qso-table tbody { display: block; }
+  .recs-table tr.day, .qso-table tr.day { display: block; }
+  .recs-table tr.day td, .qso-table tr.day td { display: block; padding: 6px 14px; }
+  .recs-table tr[data-rec], .qso-table tr.qso-row, .qso-table tr.take-row {
+    display: grid; column-gap: 8px; align-items: center;
+    border-bottom: 1px solid var(--line); padding: 10px 14px;
+  }
+  .recs-table tr[data-rec] td, .qso-table tr.qso-row td, .qso-table tr.take-row td {
+    border-bottom: 0; padding: 0; min-width: 0;
+  }
+  /* A recording: time, length, star, more; then the frequency beside
+     the channel and what was said; then, unfolded, the rest. The star
+     stays up top by More. */
+  .recs-table tr[data-rec] {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "time time len star more" "freq chan chan chan chan";
+    row-gap: 2px;
+  }
+  /* No play buttons: tapping the row plays it, the player bar pauses. */
+  :is(.recs-table, .qso-table) .c-play { display: none; }
+  .recs-table .c-time { grid-area: time; }
+  .recs-table .c-freq { grid-area: freq; align-self: start; }
+  .recs-table .c-len { grid-area: len; }
+  .recs-table .c-more { grid-area: more; display: block; }
+  /* The channel cell's parts join the row's grid: the name beside the
+     frequency, the rest under it, what was said from the left edge. */
+  :is(.recs-table, .qso-table tr.take-row) .c-chan { display: contents; }
+  :is(.recs-table, .qso-table tr.take-row) .c-chan > * { grid-column: 1 / -1; }
+  :is(.recs-table, .qso-table tr.take-row) .c-chan > .ch-name { grid-area: chan; align-self: start; }
+  :is(.recs-table, .qso-table tr.take-row) .c-chan > .said { grid-column: 1 / -1; max-width: none; }
+  .recs-table .c-chan .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .recs-table tr.unfolded .c-chan .said { display: block; }
+  .recs-table .c-star { grid-area: star; }
+  .recs-table .c-tone, .recs-table .c-dtmf, .recs-table .c-snr, .recs-table .c-act { display: none; grid-column: 1 / -1; }
+  .recs-table tr.unfolded :is(.c-tone, .c-dtmf, .c-snr, .c-act):not(.blank) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 4px; }
+  .recs-table tr.unfolded [data-label] { justify-content: flex-start; text-align: left; }
+  .recs-table tr.unfolded [data-label]::before { content: attr(data-label); color: var(--muted); font-family: var(--sans, inherit); font-size: 12px; min-width: 6.5em; }
+  .qso-table tr.qso-row .c-chan .no-name { display: none; }
+  .recs-table .c-act .danger { margin-left: auto; }
+  td.dtmf { max-width: none; }
+  /* A QSO: buttons, times, talk; the frequencies and overs; then the
+     channel with its transcript controls, full width. */
+  .qso-table tr.qso-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "time talk" "freq freq" "chan ctl";
+    row-gap: 4px;
+  }
+  .qso-table tr.qso-row .c-time { grid-area: time; }
+  .qso-table tr.qso-row .c-freq { grid-area: freq; }
+  .qso-table tr.qso-row .c-talk { grid-area: talk; }
+  .qso-table tr.qso-row .c-overs { display: none; }
+  /* The channel cell joins the grid: names left, the transcript's
+     buttons right under the talk time, the rest full width below. */
+  .qso-table tr.qso-row .c-chan { display: contents; }
+  .qso-table tr.qso-row .c-chan > * { grid-column: 1 / -1; }
+  .qso-table tr.qso-row .c-chan > .ch-names { grid-area: chan; align-self: center; }
+  .qso-table tr.qso-row .c-chan > .qso-text { display: contents; }
+  .qso-table tr.qso-row .qso-text > * { grid-column: 1 / -1; }
+  .qso-table tr.qso-row .qso-text > .qso-btns { grid-area: ctl; justify-self: end; justify-content: flex-end; }
+  .qso-table tr.qso-row .c-chan > .qso-foot { justify-content: space-between; }
+  .qso-table tr.take-row td { background-color: transparent; }
+  .qso-table tr.qso-row .c-span { display: none; }
+  .qso-table [data-unit]::after { content: attr(data-unit); color: var(--muted); font-weight: 400; }
+  .qso-table tr.qso-row .c-overs, .qso-table tr.qso-row .c-talk { font-size: 0.92em; }
+  .summary-line { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  /* An over in an open QSO: indented under it. */
+  .qso-table tr.take-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "time time len" "freq chan chan";
+    row-gap: 2px; padding-left: 12px; margin-left: 14px; border-left: 2px solid var(--line);
+  }
+  .qso-table tr.take-row td:first-child { padding-left: 0; }
+  .qso-table tr.take-row .c-time { grid-area: time; }
+  .qso-table tr.take-row .c-freq { grid-area: freq; align-self: start; }
+  .qso-table tr.take-row .c-len { grid-area: len; }
+  .qso-table tr.take-row .c-gap, .qso-table tr.take-row .c-snr { display: none; }
+  .qso-table tr.qso-summary { display: block; }
+  .qso-table tr.qso-summary td { display: block; padding: 0 14px 10px; border-bottom: 0; }
+  .qso-table tr.take-row:has(+ tr:not(.take-row)), .qso-table tr.qso-summary { border-bottom: 1px solid var(--line); }
+  :is(.recs-table, .qso-table) :is(tr.selected, tr.playing) { background: var(--active); }
+  :is(.recs-table, .qso-table) :is(tr.selected, tr.playing) td { background: transparent; box-shadow: none; }
+  :is(.recs-table, .qso-table) tr.selected { box-shadow: inset 3px 0 0 var(--accent); }
 }

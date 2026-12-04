@@ -8,18 +8,51 @@ const playsOpus = (() => {
   try { return document.createElement('audio').canPlayType('audio/ogg; codecs=opus') !== ''; } catch (_) { return false; }
 })();
 const playUrl = (r) => (r.opus_path && playsOpus ? r.audio_url : r.wav_url);
+// Transcripts (speech to text), fetched once each and kept for the page.
+// `transcripts.text(r)` is what to show for a recording: its text, or a
+// word on where it stands.
+const transcripts = {
+  got: new Map(),   // id -> { status, text, segments }
+  /** Fetch those of `rows` that are done and not yet here. */
+  async load(rows) {
+    const want = rows.filter((r) => r && r.transcript === 'done' && !this.got.has(r.id)).map((r) => r.id);
+    for (let i = 0; i < want.length; i += 200) {
+      const res = await api(`/transcripts?ids=${want.slice(i, i + 200).join(',')}`);
+      for (const t of res.items) this.got.set(t.id, t);
+    }
+  },
+  /** Ask for these recordings' transcripts; `follow` carries on along
+   * their QSO as new overs come in. */
+  async request(ids, follow = false) {
+    const res = await api('/transcripts', { method: 'POST', body: { ids, follow } });
+    return res.queued;
+  },
+  /** The text to show under a recording, or null. */
+  said(r) {
+    if (!r || !r.transcript) return null;
+    if (r.transcript === 'pending') return h('div', { class: 'said pending' }, 'Transcribing…');
+    if (r.transcript === 'failed') return h('div', { class: 'said pending', title: 'Transcription failed; ask again to retry' }, 'Transcript failed');
+    const t = this.got.get(r.id);
+    return t && t.text ? h('div', { class: 'said' }, t.text) : null;
+  },
+};
+const canTranscribe = () => isAdmin() && !!(state.session && state.session.transcribe);
+
 // The playlist is the list a recording was started from (newest first),
 // with a source saying which filters made it and how to fetch more of
 // it: "next" is newer (index - 1), "previous" older (index + 1).
 const AUTOPLAY_KEY = 'scanner.autoplay';
 const player = {
   list: [], index: -1,
-  source: null,  // { label, title, more?: () => Promise<boolean>, hasMore?: () => bool }
+  // `continuous`: the list is one recording in parts (a QSO's overs): it
+  // plays straight through, and the seek bar and clock span all of it.
+  source: null,  // { label, title, continuous?, more?: () => Promise<boolean>, hasMore?: () => bool }
   open: false,   // a recording is loaded (the bar can also be up for live audio alone)
   listeners: new Set(),   // fn(recording, list) when a recording is loaded
   /** `autoplay: false` loads the call paused (a link without play=1). */
-  play(list, index, source, { autoplay = true } = {}) {
+  play(list, index, source, { autoplay = true, at = 0 } = {}) {
     this.list = list; this.index = index;
+    this.seekTo = at;
     if (source !== undefined) this.source = source || null;
     const r = list[index];
     if (!r) return;
@@ -35,6 +68,10 @@ const player = {
     $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`, r.cw && `CW ${r.cw.text}`]
       .filter(Boolean).join(' · ');
     this.dur = r.audio_secs || 0;
+    this.caption = null;
+    if (r.transcript === 'done') {
+      transcripts.load([r]).then(() => { if (this.list[this.index] === r) { this.caption = transcripts.got.get(r.id) || null; this.renderTime(); } }).catch(() => {});
+    }
     this.renderNav();
     this.renderTime();
     document.querySelectorAll('tr.playing, li.playing').forEach((el) => el.classList.remove('playing'));
@@ -75,15 +112,53 @@ const player = {
       src.title = this.source.title || `Previous and next follow: ${this.source.label}`;
     }
   },
-  renderTime() {
+  /** Where the playing part starts in a continuous list, and the whole
+   * length (s): parts not loaded count their recorded length. */
+  span() {
     const audio = $('#audio');
     const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : this.dur;
-    const t = Math.min(audio.currentTime || 0, dur || Infinity);
+    if (!(this.source && this.source.continuous)) return { before: 0, dur, total: dur };
+    let before = 0, total = 0;
+    this.list.forEach((r, i) => {
+      const d = i === this.index ? dur : r.audio_secs || 0;
+      if (i > this.index) before += d;
+      total += d;
+    });
+    return { before, dur, total };
+  },
+  /** Seek a continuous list to `t` seconds from its start. */
+  seekAll(t) {
+    let at = t;
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const d = i === this.index ? this.span().dur : this.list[i].audio_secs || 0;
+      if (at < d || i === 0) {
+        if (i === this.index) $('#audio').currentTime = Math.max(0, Math.min(at, d));
+        else this.play(this.list, i, undefined, { autoplay: !$('#audio').paused, at: Math.max(0, at) });
+        return;
+      }
+      at -= d;
+    }
+  },
+  renderTime() {
+    const audio = $('#audio');
+    const { before, dur, total } = this.span();
+    const t = before + Math.min(audio.currentTime || 0, dur || Infinity);
     const seek = $('#player-seek');
-    seek.max = String(dur || 0);
+    seek.max = String(total || 0);
     if (!this.seeking) seek.value = String(t);
-    seek.style.setProperty('--pct', `${dur ? (t / dur) * 100 : 0}%`);
-    $('#player-time').textContent = `${clock(t)} / ${clock(dur)}`;
+    seek.style.setProperty('--pct', `${total ? (t / total) * 100 : 0}%`);
+    $('#player-time').textContent = `${clock(t)} / ${clock(total)}`;
+    // The transcript's line at this point: the one being said, or the last
+    // one until the next starts.
+    const cap = $('#player-caption');
+    const segs = this.caption && this.caption.segments;
+    cap.hidden = !(segs && segs.length);
+    if (!cap.hidden) {
+      const at = audio.currentTime || 0;
+      let line = '';
+      for (const s of segs) if (s.start <= at + 0.2) line = s.text;
+      if (cap.textContent !== line) cap.textContent = line;
+    }
     const toggle = $('#player-toggle');
     const playing = !audio.paused && !audio.ended;
     if (toggle.dataset.icon !== (playing ? 'pause' : 'play')) {
@@ -290,7 +365,12 @@ $('#player-toggle').onclick = () => {
 };
 {
   const seek = $('#player-seek');
-  seek.addEventListener('input', () => { player.seeking = true; $('#audio').currentTime = Number(seek.value); player.renderTime(); });
+  seek.addEventListener('input', () => {
+    player.seeking = true;
+    if (player.source && player.source.continuous) player.seekAll(Number(seek.value));
+    else $('#audio').currentTime = Number(seek.value);
+    player.renderTime();
+  });
   seek.addEventListener('change', () => { player.seeking = false; });
   seek.addEventListener('pointerup', () => { player.seeking = false; });
   for (const ev of ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'loadedmetadata']) {
@@ -312,7 +392,14 @@ $('#player-toggle').onclick = () => {
   setVol();
   vol.addEventListener('input', () => { setVol(); try { localStorage.setItem('scanner.playerVolume', vol.value); } catch (_) { /* storage blocked */ } });
 }
-$('#audio').addEventListener('ended', () => { if ($('#player-auto').checked) player.step(1); });
+// A continuous list (a QSO) always runs on to its next part.
+$('#audio').addEventListener('ended', () => {
+  if ($('#player-auto').checked || (player.source && player.source.continuous && player.index > 0)) player.step(1);
+});
+// A seek into a part that wasn't loaded lands once it is.
+$('#audio').addEventListener('loadedmetadata', () => {
+  if (player.seekTo) { $('#audio').currentTime = player.seekTo; player.seekTo = 0; }
+});
 
 function playButton(list, index, source) {
   return h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); player.play(list, index, source); } }, '▶');

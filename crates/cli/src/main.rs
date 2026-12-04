@@ -214,6 +214,14 @@ struct ServeArgs {
     /// LAN. (Browsers treat localhost as secure, so local use doesn't need it.)
     #[arg(long)]
     insecure_cookies: bool,
+    /// Mistral speech-to-text model for transcripts. Transcription is on
+    /// when MISTRAL_API_KEY is set, in the environment or in a `.env` file
+    /// in --out.
+    #[arg(long, default_value = scanner_web::transcribe::DEFAULT_MODEL)]
+    transcribe_model: String,
+    /// Mistral chat model for QSO summaries (the Summarize button).
+    #[arg(long, default_value = scanner_web::transcribe::DEFAULT_SUMMARY_MODEL)]
+    summary_model: String,
 }
 
 /// Radio settings for `serve --source sdrplay|airspy`.
@@ -450,6 +458,7 @@ impl Tuning {
                 dc_notch_hz: self.dc_notch,
                 grid_window_hz: profile.spacing.map(|s| s.0).unwrap_or(0.0),
                 background_secs: self.background_secs,
+                overload_sources: profile.overload_sources.iter().map(|o| o.freq.0).collect(),
                 ..Default::default()
             },
             audio_rate: profile.audio_rate,
@@ -558,6 +567,8 @@ fn main() -> Result<()> {
                     .clone()
                     .unwrap_or_else(|| a.tuning.out.join("auth.sqlite")),
                 insecure_cookies: a.insecure_cookies,
+                transcribe_model: a.transcribe_model.clone(),
+                summary_model: a.summary_model.clone(),
                 scanner: a.tuning.scanner_config(&profile),
                 plan: &plan.slots,
                 span: (profile.span.start.0, profile.span.stop.0),
@@ -1001,6 +1012,17 @@ fn config_check(file: PathBuf, only: Option<String>, list_slots: bool) -> Result
             count(SlotOrigin::Grid),
             plan.slots.iter().filter(|s| !s.record).count(),
         );
+        for o in &p.overload_sources {
+            let slot = plan
+                .slots
+                .iter()
+                .find(|s| scanner_core::config::same_freq(s.freq, o.freq.0));
+            println!(
+                "  overload source {}: {}",
+                o.freq,
+                slot.map_or_else(|| "outside the span".into(), |s| s.label())
+            );
+        }
         for w in &plan.warnings {
             warned = true;
             println!("  warning: {w}");

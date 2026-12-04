@@ -23,3 +23,15 @@ name = "146.415"
 [[profiles.rainier-2m.channels]]
 freq = "146.4425 MHz"
 name = "146.4425 (bad)"
+
+# Repeaters close enough to overload the radio when they key up (see
+# `overload_sources` in docs/DEVELOPMENT.md). Their own channels are still
+# recorded; while one is on the air and putting phantom copies across the
+# band, nothing else starts a new recording.
+[[profiles.rainier-2m.overload_sources]]
+freq = "146.9000 MHz"
+name = "NW7RA (same tower)"
+
+[[profiles.rainier-2m.overload_sources]]
+freq = "145.1300 MHz"
+name = "N7DEM Rainier (400 m away)"

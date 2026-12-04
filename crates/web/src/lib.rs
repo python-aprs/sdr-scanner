@@ -7,6 +7,11 @@
 //! | `GET /api/v1/status` | anonymous if `public.live` (default on), else admin |
 //! | `GET /api/v1/recordings` | anonymous if `public.recordings` (default off), else admin |
 //! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together), and a `cursor` (Unix ms): rows from there on are all a browser that cached these must fetch again (`since`) |
+//! | `GET /api/v1/qsos` | same as the list, same filters: the recordings grouped into QSOs (see [`scanner_store::qso`]) that start in a window (`before` Unix seconds, `hours` default 12), lone overs only with `orphans=true`, `gap` seconds between overs (default 60); `next_before` pages back |
+//! | `GET /api/v1/transcripts?ids=1,2` | same as the list: those recordings' transcripts (`status`, `text`, `segments`) |
+//! | `POST /api/v1/transcripts` | admin (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
+//! | `POST /api/v1/qsos/{id}/summary` | admin (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
+//! | `GET /api/v1/recordings/{id}/srt` | same as the list: the transcript as a SubRip file |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
 //! | `PATCH /api/v1/recordings/{id}` | admin (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | admin (+ CSRF): delete the recording's files and its row |
@@ -55,12 +60,15 @@ pub mod audio;
 pub mod auth;
 pub mod egress;
 pub mod live;
+pub mod transcribe;
 pub mod ui;
 
 mod channels;
 mod packets;
+mod qsos;
 mod recordings;
 mod session;
+mod transcripts;
 mod usage;
 
 use auth::{AuthStore, LoginLimiter, Session, Token, constant_time_eq, now_ns};
@@ -82,8 +90,10 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use channels::*;
 use packets::*;
+use qsos::*;
 use recordings::*;
 use session::*;
+use transcripts::*;
 use usage::*;
 
 pub use live::{ChannelInfo, ChannelsHandle, Spectrum, SpectrumHandle};
@@ -183,6 +193,8 @@ pub struct AppState {
     /// Rows as the recorder stores them, so open Recordings and Packets
     /// pages can fetch what's new (see [`live`]).
     pub stored: StoredFeed,
+    /// Speech to text; `None` when no API key is set up.
+    pub transcriber: Option<Arc<transcribe::Transcriber>>,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -237,6 +249,7 @@ impl AppState {
             egress: None,
             packets: packet_feed(),
             stored: stored_feed(),
+            transcriber: None,
         }
     }
 }
@@ -460,6 +473,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/audio", get(audio::audio_ws))
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
+        .route("/api/v1/qsos", get(list_qsos))
+        .route("/api/v1/qsos/{id}/summary", post(summarize_qso))
+        .route(
+            "/api/v1/transcripts",
+            get(list_transcripts).post(request_transcripts),
+        )
+        .route("/api/v1/recordings/{id}/srt", get(get_srt))
         .route("/api/v1/packets", get(list_packets))
         .route("/api/v1/packets/timeline", get(packets_timeline))
         .route("/api/v1/ft8", get(list_ft8))

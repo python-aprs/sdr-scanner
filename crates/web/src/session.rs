@@ -27,6 +27,8 @@ pub(crate) struct SessionInfo {
     /// For a logged-in browser: the newest What's new date this account
     /// has seen ("" if none). Null otherwise; visitors keep it locally.
     news_seen: Option<String>,
+    /// Speech to text is set up (an admin can ask for transcripts).
+    transcribe: bool,
 }
 
 pub(crate) fn limiter_keys(client: &str, username: &str) -> Vec<String> {
@@ -118,6 +120,7 @@ pub(crate) async fn login(
         budget: egress::Level::Ok,
         budget_resets_ns: None,
         news_seen: Some(news_seen),
+        transcribe: s.transcriber.is_some(),
     })
     .into_response();
     resp.headers_mut().insert(
@@ -153,6 +156,7 @@ pub(crate) async fn session_info(
 ) -> Result<Json<SessionInfo>, ApiError> {
     let c = s.caller(&headers).await?;
     let configured = s.auth.is_some();
+    let transcribe = s.transcriber.is_some();
     let budget = s.egress_level(c.role);
     let budget_resets_ns = s
         .egress
@@ -172,6 +176,7 @@ pub(crate) async fn session_info(
             budget,
             budget_resets_ns,
             news_seen: Some(session.news_seen),
+            transcribe,
         },
         Via::Token(t) => SessionInfo {
             role: c.role,
@@ -184,6 +189,7 @@ pub(crate) async fn session_info(
             budget,
             budget_resets_ns,
             news_seen: None,
+            transcribe,
         },
         _ => SessionInfo {
             role: c.role,
@@ -196,6 +202,7 @@ pub(crate) async fn session_info(
             budget,
             budget_resets_ns,
             news_seen: None,
+            transcribe,
         },
     }))
 }
