@@ -3,7 +3,7 @@ CREATE TABLE admins (
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     created_ns INTEGER NOT NULL
-);
+, news_seen TEXT NOT NULL DEFAULT '');
 CREATE TABLE api_tokens (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,

@@ -530,6 +530,46 @@ async fn password_change_ends_other_sessions() {
 }
 
 #[tokio::test]
+async fn whats_new_seen_follows_the_account() {
+    let (_dir, state, _, _) = setup(Public::default());
+    let a = login(&state, "masen", PASSWORD).await;
+    assert_eq!(a.json()["news_seen"], "");
+    let (ca, csrf) = (
+        a.cookie().unwrap(),
+        a.json()["csrf_token"].as_str().unwrap().to_string(),
+    );
+    let seen = |d: &str| serde_json::json!({ "date": d });
+    let put = |body, cookie: Option<&str>, csrf: Option<&str>| {
+        json_req("PUT", "/api/v1/auth/news-seen", body, cookie, csrf)
+    };
+    // Needs the session and its CSRF token.
+    let r = send(&state, put(seen("2026-12-03"), None, None)).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(&state, put(seen("2026-12-03"), Some(&ca), None)).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(&state, put(seen("yesterday"), Some(&ca), Some(&csrf))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = send(&state, put(seen("2026-12-03"), Some(&ca), Some(&csrf))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["news_seen"], "2026-12-03");
+    // Another browser logged in as the same account sees it.
+    let b = login(&state, "masen", PASSWORD).await;
+    assert_eq!(b.json()["news_seen"], "2026-12-03");
+    let req = Request::get("/api/v1/auth/session")
+        .header(
+            header::COOKIE,
+            format!("{SESSION_COOKIE}={}", b.cookie().unwrap()),
+        )
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&state, req).await.json()["news_seen"], "2026-12-03");
+    // Visitors keep their own, in the browser.
+    let (_, body) = get(&state, "/api/v1/auth/session", None, None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(v["news_seen"].is_null());
+}
+
+#[tokio::test]
 async fn repeated_failed_logins_are_throttled() {
     let (_dir, state, _, _) = setup(Public::default());
     for _ in 0..LoginLimiter::FREE_FAILURES {

@@ -366,12 +366,29 @@ const NEWS = [
     text: 'The first version of these pages: live spectrum and waterfall, recordings, channels with lockouts and priority, and admin logins.' },
 ];
 
+// What's new read up to (the newest date seen) is kept per user: on the
+// account for a logged-in browser, so it follows them to other browsers,
+// and in this browser's storage for visitors.
 const NEWS_KEY = 'scanner.newsSeen';
-const newsSeen = () => { try { return localStorage.getItem(NEWS_KEY) || ''; } catch (_) { return ''; } };
+const accountNews = () => (state.session && typeof state.session.news_seen === 'string' ? state.session : null);
+function newsSeen() {
+  const acct = accountNews();
+  if (acct) return acct.news_seen;
+  try { return localStorage.getItem(NEWS_KEY) || ''; } catch (_) { return ''; }
+}
 /** Whether there are entries newer than the last visit to What's new. */
 const newsUnseen = () => NEWS.length > 0 && NEWS[0].date > newsSeen();
-function markNewsSeen() {
-  try { localStorage.setItem(NEWS_KEY, NEWS[0].date); } catch (_) { /* storage blocked */ }
+async function markNewsSeen() {
+  if (!NEWS.length) return;
+  const acct = accountNews();
+  if (acct) {
+    if (acct.news_seen < NEWS[0].date) {
+      acct.news_seen = NEWS[0].date;
+      try { await api('/auth/news-seen', { method: 'PUT', body: { date: NEWS[0].date } }); } catch (_) { /* shown again next time */ }
+    }
+  } else {
+    try { localStorage.setItem(NEWS_KEY, NEWS[0].date); } catch (_) { /* storage blocked */ }
+  }
   renderHelpDot();
 }
 function renderHelpDot() {
