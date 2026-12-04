@@ -81,4 +81,34 @@ Rules:
   digital-only ones get their digital mode, and `record = false` unless the
   scanner decodes it (DMR does; `--record-digital` records the rest too).
 
+## Quiet repeater pairs
+
+`quiet_pairs.py` lists band-plan repeater pairs that might be free for a new
+repeater: no listed repeater within 7.5 kHz (`--guard`) of either side, and
+little or nothing recorded on either side. It reads the recordings index
+(`index.sqlite`, read-only, so it can run against a live scanner) and the
+config's repeaters (every profile, includes too).
+
+```sh
+python3 tools/channels/quiet_pairs.py ~/out --config config/rainier.toml --days 14
+python3 tools/channels/quiet_pairs.py ~/out --repeaterbook repeaterbook-100mi.json --all --csv > pairs.csv
+```
+
+- The plan is the PNW 2 m one (`--plan pnw-2m`): outputs 145.11-145.49 and
+  146.62-146.98 MHz with -600 kHz inputs, 147.00-147.38 MHz with +600 kHz,
+  every 20 kHz. `--segment FIRST:LAST:STEP_KHZ:OFFSET_KHZ` gives your own.
+- `--wwara`, `--orrc` and `--repeaterbook` add those lists' repeaters at any
+  distance: coordination reaches further than the scanner hears, and the
+  config only holds the ones within 100 km.
+- Each side shows transmissions and airtime within 5 kHz (`--match`),
+  packets, the days it was heard on, and the busiest neighbour one plan step
+  away. Notes flag sides the scanner can't hear (outside the span, in a
+  lockout or a non-FM segment) and listed repeaters on a splinter (10 kHz)
+  next to a side.
+- The header says how many hours of the window had any recording; if the
+  scanner was off much of the time, silence means little.
+
+Quiet at one antenna is a first cut, not a coordination: check with the
+coordinator before using a pair.
+
 Tests: `python3 -m pytest tools/channels/tests`.
