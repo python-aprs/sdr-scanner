@@ -3,7 +3,7 @@
 
 // ----- Channels -----
 function viewChannels(root, params) {
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Channels'), h('span', { class: 'muted', id: 'ch-count' })));
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Channels'), helpLink('channels'), h('span', { class: 'muted', id: 'ch-count' })));
   const filters = [['named', 'Named'], ['repeaters', 'Repeaters'], ['all', 'All'], ['grid', 'Grid'], ['priority', 'Priority'], ['locked', 'Locked out']];
   let filter = 'named';
   // #/channels?freq=146.5200 (from a Live row): show and mark that channel.

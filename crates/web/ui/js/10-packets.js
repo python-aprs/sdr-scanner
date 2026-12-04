@@ -37,7 +37,7 @@ function marked(text, needle) {
 }
 
 function viewPackets(root, params) {
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Packets'), h('span', { class: 'muted', id: 'pk-count' })));
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Packets'), helpLink('packets'), h('span', { class: 'muted', id: 'pk-count' })));
   if (!canRecordings()) {
     root.append(notice('Packets are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
     return null;
@@ -258,7 +258,7 @@ function viewPackets(root, params) {
 
 // ----- FT8 -----
 function viewFt8(root, params) {
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'FT8'), h('span', { class: 'muted', id: 'ft8-count' })));
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'FT8'), helpLink('ft8'), h('span', { class: 'muted', id: 'ft8-count' })));
   if (!canRecordings()) {
     root.append(notice('FT8 messages are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
     return null;

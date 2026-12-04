@@ -67,10 +67,10 @@ function route() {
   }
   if (KEPT.includes(name)) keepQuery(name, query || '');
   const params = new URLSearchParams(query || '');
-  const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, channels: viewChannels, admin: viewAdmin };
+  const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, channels: viewChannels, admin: viewAdmin, help: viewHelp, news: viewNews };
   const fn = views[name] || viewLive;
   state.view = views[name] ? name : 'live';
-  document.querySelectorAll('.tabs a').forEach((a) => {
+  document.querySelectorAll('.top [data-view]').forEach((a) => {
     if (a.dataset.view === state.view) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });

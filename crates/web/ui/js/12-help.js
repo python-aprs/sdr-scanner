@@ -1,0 +1,413 @@
+// The Help and What's new pages.
+// One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
+
+// ----- Help -----
+/** Text with a little markup, as nodes: **bold**, `code` and
+ * [text](href). Only for the fixed text below: nothing from the server
+ * goes through it. Links outside the app open in a new tab. */
+function rich(s) {
+  const out = [];
+  const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)/g;
+  let i = 0;
+  for (let m = re.exec(s); m; m = re.exec(s)) {
+    if (m.index > i) out.push(s.slice(i, m.index));
+    if (m[1]) out.push(h('strong', {}, m[1]));
+    else if (m[2]) out.push(h('code', {}, m[2]));
+    else {
+      const ext = /^https?:/.test(m[4]);
+      out.push(h('a', { href: m[4], target: ext ? '_blank' : null, rel: ext ? 'noopener' : null }, m[3]));
+    }
+    i = m.index + m[0].length;
+  }
+  if (i < s.length) out.push(s.slice(i));
+  return out;
+}
+
+/** One block of help text: a string is a paragraph; {h} a subheading,
+ * {ul} a list, {dl} terms and what they mean, {tip} a call-out. */
+function helpBlock(b) {
+  if (typeof b === 'string') return h('p', {}, rich(b));
+  if (b.h) return h('h3', {}, b.h);
+  if (b.ul) return h('ul', {}, b.ul.map((li) => h('li', {}, rich(li))));
+  if (b.dl) return h('dl', {}, b.dl.flatMap(([t, d]) => [h('dt', {}, rich(t)), h('dd', {}, rich(d))]));
+  if (b.tip) return h('p', { class: 'help-tip' }, rich(b.tip));
+  return null;
+}
+
+/** A small "?" link to a Help section, for page titles. */
+function helpLink(section) {
+  return h('a', { class: 'help-q', href: `#/help?s=${section}`, title: 'Help for this page', 'aria-label': 'Help for this page' }, '?');
+}
+
+const HELP = [
+  {
+    id: 'start', title: 'Getting started',
+    blocks: [
+      'This scanner watches a whole band at once (2 m on this site) with one software-defined radio. Every time someone transmits on a channel it records that transmission as its own file, tags it with what it could decode (tone, DTMF digits, Morse ID, digital radio ids) and puts it on these pages, usually within a second.',
+      { dl: [
+        ['[Live](#/live)', 'The spectrum and waterfall, what is on the air right now, live audio and the newest recordings.'],
+        ['[Recordings](#/recordings)', 'Every transmission recorded, with filters, a timeline, and conversations grouped as QSOs.'],
+        ['[Packets](#/packets)', 'Decoded APRS and other AX.25 packets.'],
+        ['[FT8](#/ft8)', 'FT8 messages decoded on 144.174 MHz.'],
+        ['[Channels](#/channels)', 'Every frequency the scanner watches: repeaters, simplex channels and the grid between them.'],
+        ['[Admin](#/admin)', 'Log in, and for the operator: storage, data use and API tokens.'],
+      ] },
+      { h: 'What visitors can see' },
+      'The operator chooses what is public. Visitors always get the live spectrum and status unless the operator has made those private too; recordings, packets and recording audio may need a login. A page that is private says so and links to the login.',
+      'The scanner sits on a small uplink with a monthly data cap, so visitors share a monthly data allowance. Close to the limit the spectrum slows to one frame a second; once it is used up, live audio, recordings and the spectrum stop for visitors until the date shown in the banner. Logged-in users aren’t counted against it.',
+      { tip: 'Each page has a **?** next to its title that opens its part of this help. [What’s new](#/news) lists features as they arrive.' },
+    ],
+  },
+  {
+    id: 'live', title: 'Live page',
+    blocks: [
+      'The row of numbers at the top is the radio’s health: the source and centre frequency, uptime, how much of one CPU core the signal processing uses (**DSP load**), samples the radio dropped (yellow when any were lost), and how many transmissions it has recorded since it started.',
+      { h: 'Spectrum and waterfall' },
+      'The spectrum is the signal level across the whole band right now; the waterfall under it is the same thing scrolling down over time, brighter where it is stronger. Channels on the air are shaded and labelled on the spectrum.',
+      { ul: [
+        '**Range** sets how many dB the display covers; **Rate** sets frames per second (lower saves data on a phone).',
+        'Hover (or on a phone, press and hold, then drag) for a crosshair that reads out the frequency, the level and the signal’s peak there, and on the waterfall the time that row arrived. Times also run down the waterfall’s edge.',
+        '**Click the spectrum** to open recordings on that frequency. **Click the waterfall** to open recordings on that frequency from ten minutes either side of that moment, with the call nearest the click picked out.',
+        'The waterfall is kept in your browser, so it is still there after a reload or a visit to another page. A gap in its time labels is a stretch when the page wasn’t open.',
+        'Decoded packets pop up under the spectrum for a few seconds. Click one to go to [Packets](#/packets).',
+      ] },
+      { h: 'On the air now' },
+      'One row per channel with a signal. A row stays for 5 seconds after the signal ends (its dot dims and it counts “X s ago”) so short exchanges don’t flicker. Rows are in the order they were first heard.',
+      { ul: [
+        'The **frequency** links to that channel’s recordings; the **name** under it links to the channel on [Channels](#/channels).',
+        'The badge is the mode heard: FM, Packet, DMR, C4FM (System Fusion), D-STAR, USB/LSB, CW. The bar is the signal-to-noise ratio.',
+        'The headphone and **Mute** buttons control live audio: see [Live listening](#/help?s=listen).',
+      ] },
+      'Under it, **Latest recordings** lists the newest calls. Play one and Previous/Next in the player walk through that list.',
+    ],
+  },
+  {
+    id: 'listen', title: 'Live listening',
+    blocks: [
+      'Live audio streams what the scanner is receiving, as it receives it. Choose how much you hear with the buttons above **On the air now**:',
+      { dl: [
+        ['**Selected**', 'Only channels you pinned. Nothing plays until you pin one.'],
+        ['**Best**', 'One transmission at a time: the strongest one on the air that you haven’t muted.'],
+        ['**All**', 'Everything on the air that you haven’t muted, mixed together.'],
+      ] },
+      { ul: [
+        'The **headphone** button on a row cycles **pinned** (always plays, even in Selected) → **muted** (never plays) → back to normal.',
+        'The **Mute** button on a row mutes just that channel. It only affects you, in this tab; it doesn’t stop the scanner recording it. To stop a channel for everyone, an admin locks it out on [Channels](#/channels).',
+        'The **speaker** next to the mode buttons mutes all live audio in this tab; the slider beside it is the live volume.',
+        'Pins, mutes and the mode belong to this browser tab, so two tabs can listen to different things. They survive a reload.',
+        'Packet bursts (the APRS screech) are muted automatically.',
+      ] },
+      { tip: 'Browsers won’t play sound until you have clicked something on the page. If you see **Resume audio**, click it.' },
+    ],
+  },
+  {
+    id: 'player', title: 'Player bar',
+    blocks: [
+      'Playing a recording opens the player bar at the bottom of the window. It stays open as you move between pages.',
+      { ul: [
+        '**Previous** (older) and **Next** (newer) step through the list you started from: the Recordings table as filtered, Latest recordings, or a QSO. The bar says which (“Previous and next follow: …”).',
+        '**Autoplay** plays the next (newer) call when one ends, so you can catch up on a channel hands-free.',
+        'The volume slider is for recordings; live audio has its own.',
+      ] },
+      { h: 'Live calls in the player' },
+      'While live audio plays, the calls on the air show at the top of the player bar with the same headphone, Mute and signal controls as **On the air now**. A live call pauses the recording you were playing (“Playback disabled while streaming”), and the recording picks up again a moment after the live audio stops. **Mute live** silences live audio in this tab so the recording carries on.',
+    ],
+  },
+  {
+    id: 'recordings', title: 'Recordings',
+    blocks: [
+      'Every transmission the scanner heard, newest first, grouped by day. New calls appear at the top as they are recorded. Click a row (or its ▶) to play it.',
+      { h: 'Filters' },
+      { dl: [
+        ['Channel / Frequency / Within', 'A named channel, or any frequency with a tolerance (±5 kHz up to ±1 MHz to see a whole stretch of band).'],
+        ['Since', 'Only calls after this time. The timeline sets an end time too when you zoom it.'],
+        ['Min length', 'Skip kerchunks and short noise: only calls at least this many seconds long.'],
+        ['Tone', 'The CTCSS tone (`100.0`) or DCS code (`D023N`) heard on the call.'],
+        ['DTMF', 'Touch-tone digits heard on the call, or `any` for calls with any DTMF.'],
+        ['CW', 'Morse text heard, such as a repeater’s ID, or `any`.'],
+        ['Talkgroup / Radio ID / Callsign', 'Digital calls: the DMR talkgroup (or the radio a private call went to), the calling DMR radio id, or the calling callsign (System Fusion, D-STAR, or DMR by the ids registered to it).'],
+        ['Starred only', 'Only recordings an admin starred.'],
+      ] },
+      '**Clear** drops every filter. Filters live in the page address, so the browser’s back button and bookmarks work.',
+      { h: 'In each row' },
+      { ul: [
+        'Time, frequency and channel. Under the channel: the mode for SSB, a CW ID, or a digital call’s details (talkgroup, callsign, radio id).',
+        'Tone, DTMF digits, how long the audio is, and the peak signal-to-noise ratio.',
+        '**WAV** downloads the recording. DMR calls also have **AMB**, the raw voice frames, for decoding with other software.',
+        'A ★ marks a starred recording. Starred recordings are never deleted to make room.',
+      ] },
+      { h: 'Admins' },
+      { ul: [
+        'Click ☆ to star a recording and keep it; click ★ again to unstar it.',
+        '**Delete** removes a recording for good. It asks once more first.',
+      ] },
+      'The table loads 100 at a time; **Load older** gets more. When the list was opened around an older call (from the timeline or a link), **Load newer** fills in up to now.',
+    ],
+  },
+  {
+    id: 'timeline', title: 'Timeline',
+    blocks: [
+      'Above the Recordings and Packets tables, the timeline draws every call (or packet) that matches the filters: time runs across, frequency runs up, and each bar is as long as the call. Without a Since filter it shows the past three days.',
+      { ul: [
+        '**Hover** a call to see its frequency, channel, time and length at the top of the panel.',
+        '**Click** a call to play it (on Packets, to show that packet in the table). If it isn’t loaded in the table yet, the table loads the calls around it.',
+        'Where calls are too close to tell apart they merge into one mark. Click it to **zoom in** on that stretch.',
+        '**Drag** across the chart to zoom to that time range. **Show all times** zooms back out.',
+      ] },
+    ],
+  },
+  {
+    id: 'qso', title: 'Conversations (QSOs)',
+    blocks: [
+      'Turn on **Group by QSO** on Recordings to see conversations instead of single calls. A QSO is a run of transmissions (overs) on one frequency, or on linked frequencies such as a repeater’s input and output, each within a minute of the last.',
+      { ul: [
+        'Play a QSO and it plays straight through as one track with the quiet between overs left out. The seek bar covers the whole conversation.',
+        '**Hide orphans** (on by default) leaves out lone transmissions: kerchunks, IDs, tests and calls nobody answered.',
+        '**Calls** expands a QSO to its overs. ▶ on an over plays the QSO from there.',
+        'When the same over was heard on more than one frequency (a repeater’s input and output, say), the strongest copy plays. Pick another frequency on that over to hear its copy instead.',
+      ] },
+      { h: 'Transcripts and summaries' },
+      { ul: [
+        'An admin can **Transcribe** a QSO (or a single recording): speech to text for each over. **Transcribe the rest** also transcribes new overs while the conversation goes on.',
+        'The transcript shows under each over and as captions in the player while the QSO plays.',
+        '**SRT** downloads the transcript as subtitles timed to the QSO played straight through. A transcribed recording has its own SRT download too.',
+        'An admin can **Summarize** a transcribed QSO: a short overview of who was on and what about.',
+      ] },
+      { tip: 'Speech to text is automatic and makes mistakes, especially with callsigns and weak signals. Check the audio before you rely on it.' },
+    ],
+  },
+  {
+    id: 'packets', title: 'Packets',
+    blocks: [
+      'The scanner decodes 1200 baud AX.25 packets on the APRS and packet channels (such as 144.39). Each one is listed as `SOURCE>DEST,PATH:info`, newest first, and new packets appear as they arrive.',
+      { ul: [
+        'Filter by **Channel** or frequency, **Since** and **Until**, and **Contains**: text anywhere in the packet, any case, such as a callsign. Matches are highlighted.',
+        'The timeline above shows each packet as a dot. Hover for the packet, click to pick it out in the table, drag to zoom.',
+        'Click a row to select it; the selection is kept in the address so **Copy link** shares it.',
+      ] },
+    ],
+  },
+  {
+    id: 'ft8', title: 'FT8',
+    blocks: [
+      'FT8 messages decoded on 144.174 MHz, grouped by 15-second slot. CQ calls are green.',
+      { dl: [
+        ['dB', 'Signal-to-noise ratio, as FT8 software reports it.'],
+        ['DT', 'Time offset in seconds.'],
+        ['Hz', 'Audio frequency within the FT8 passband.'],
+        ['Grid', 'The Maidenhead locator, when the message has one.'],
+      ] },
+      'Click a callsign in a message, or type one in the search box, to see only messages from or to that station.',
+      'An admin can switch **Decode FT8** off, which locks the FT8 channel out until it is switched back on.',
+    ],
+  },
+  {
+    id: 'modes', title: 'What gets decoded',
+    blocks: [
+      'Every FM channel is checked for digital and packet signals, so a channel listed as FM can still show a DMR or packet call. What the scanner finds is tagged on the recording and can be searched on [Recordings](#/recordings).',
+      { dl: [
+        ['CTCSS / DCS', 'The sub-audible tone or digital code on an FM call. On a frequency shared by more than one repeater, the tone tells them apart and the recording is named for the right one.'],
+        ['DTMF', 'Touch-tone digits keyed during a call.'],
+        ['CW', 'Morse code in a recording, usually a repeater’s ID.'],
+        ['DMR', 'Calls per timeslot with the calling radio id and talkgroup. Radio ids are looked up to callsigns and talkgroups to names (PNWDigital and BrandMeister).'],
+        ['System Fusion (C4FM), D-STAR', 'Calls with the calling callsign.'],
+        ['SSB', 'Upper and lower sideband on the SSB parts of the band. Its frequency is the suppressed carrier, as on a radio’s dial.'],
+        ['Packet (AX.25)', 'APRS and other 1200 baud packets: see [Packets](#/help?s=packets).'],
+        ['FT8', 'On 144.174: see [FT8](#/help?s=ft8).'],
+      ] },
+      'Steady carriers (birdies, beacons) are found and locked out automatically and show as **Spur** on Channels. Noise, interference bursts and phantom signals from nearby strong transmitters are kept out of the recordings as far as possible.',
+    ],
+  },
+  {
+    id: 'channels', title: 'Channels',
+    blocks: [
+      'Every frequency the scanner watches. Repeaters and simplex channels come from the regional repeater lists; between them a **grid** of slots catches anything else.',
+      { ul: [
+        'The chips filter the list: **Named**, **Repeaters**, **All**, **Grid**, **Priority**, **Locked out**. Search by name, tone or MHz.',
+        'Click a row to see its recordings.',
+        'Where several repeaters share an output frequency, each is listed under it with its tone.',
+        '**Pair** links a repeater’s output to its input and back.',
+        'Badges: **On air** right now, **Priority**, **Locked out**, **Spur** (locked out automatically), **Edited** (changed here rather than in the config file).',
+      ] },
+      { h: 'Admins' },
+      { dl: [
+        ['Lock out', 'Stops the channel being decoded and recorded, for everyone. It asks once more first. To silence a channel only for yourself, use its Mute on the Live page instead.'],
+        ['Priority', 'The channel always opens, even when the scanner is already recording as many channels as it allows at once.'],
+        ['Reset / Remove', 'Undo a change made here and go back to the config file. **Remove** clears a lockout on a frequency that isn’t a listed channel, such as an automatic spur lockout.'],
+      ] },
+    ],
+  },
+  {
+    id: 'links', title: 'Links and sharing',
+    blocks: [
+      { ul: [
+        'A page’s filters and the selected recording or packet are in its address. Copy it from the browser or use **Copy link** next to the filters.',
+        'On Recordings, tick **Autoplay** next to Copy link and the link plays the selected recording when it is opened.',
+        'Recordings and Packets remember their filters in each browser tab: leave the page and come back, and it is as you left it. **Clear** starts fresh.',
+        'Links from the Live page carry over what you clicked: a frequency opens its recordings, a waterfall click opens the minutes around it, a channel name opens it on Channels.',
+      ] },
+    ],
+  },
+  {
+    id: 'admin', title: 'Logging in and Admin',
+    blocks: [
+      'Accounts are made on the scanner itself by its operator. There is no sign-up. Once logged in, you see everything regardless of what is public, and visitor data limits don’t apply to you.',
+      { dl: [
+        ['What visitors can see', 'Which of the live spectrum, recordings and recording audio are public.'],
+        ['Storage', 'Disk used by recordings against the budget. Near the budget, the oldest recordings are deleted (starred ones are kept).'],
+        ['Data sent', 'Data served this month, and how much of the visitor allowance is used.'],
+        ['Password', 'Change it here. Other browsers logged in as you are logged out.'],
+        ['API tokens', 'For scripts: everything the web pages do is in the API at `/api/v1`. A token is shown once, when it is made.'],
+      ] },
+    ],
+  },
+  {
+    id: 'trouble', title: 'If something looks wrong',
+    blocks: [
+      { dl: [
+        ['No sound', 'Click **Resume audio** if it shows. Check the mode isn’t **Selected** with nothing pinned, the speaker isn’t muted, and the channel isn’t muted in this tab.'],
+        ['“Connecting” at the top right', 'The page has lost its live connection to the scanner and keeps retrying. The scanner may be restarting.'],
+        ['Dropped samples', 'The radio lost some data, usually from a busy computer or USB. Calls around then may have short gaps.'],
+        ['A page looks out of date after an update', 'Reload the page.'],
+      ] },
+    ],
+  },
+];
+
+function viewHelp(root, params) {
+  root.append(helpHead('help'));
+  const want = params.get('s');
+  const toc = h('nav', { class: 'help-toc', 'aria-label': 'Help topics' },
+    h('ul', {}, HELP.map((s) => h('li', {}, h('a', { href: `#/help?s=${s.id}`, 'aria-current': s.id === want ? 'true' : null }, s.title)))));
+  const body = h('div', { class: 'help-body' }, HELP.map((s) =>
+    h('section', { class: 'panel help-section', id: `help-${s.id}` },
+      h('div', { class: 'panel-head' }, h('h2', {}, s.title)),
+      h('div', { class: 'panel-body prose' }, s.blocks.map(helpBlock)))));
+  root.append(h('div', { class: 'help-layout' }, toc, body));
+  const target = want && document.getElementById(`help-${want}`);
+  if (target) requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
+  else window.scrollTo(0, 0);
+  return null;
+}
+
+/** The Help / What's new switch at the top of both pages. */
+function helpHead(which) {
+  return h('div', { class: 'page-title' },
+    h('h1', {}, which === 'help' ? 'Help' : 'What’s new'),
+    h('div', { class: 'chips' },
+      h('a', { class: 'chip', href: '#/help', 'aria-pressed': String(which === 'help') }, 'Help'),
+      h('a', { class: 'chip', href: '#/news', 'aria-pressed': String(which === 'news') }, 'What’s new')));
+}
+
+// ----- What's new -----
+// Features as they reached the scanner, newest first, from the merged
+// pull requests (dates are Pacific time). `help` points at the section
+// that explains the feature; `admin` marks what only admins can use.
+const NEWS = [
+  { date: '2026-12-03', title: 'Conversations: Group by QSO', help: 'qso', prs: [72],
+    text: 'Recordings can show conversations instead of single calls, played straight through with the gaps cut out. Hide orphans leaves out kerchunks and calls nobody answered.' },
+  { date: '2026-12-03', title: 'Transcripts, subtitles and summaries', help: 'qso', prs: [72], admin: true,
+    text: 'Speech to text for recordings and whole QSOs, shown as captions while they play and downloadable as SRT subtitles. A transcribed QSO can be summarized in a few lines.' },
+  { date: '2026-12-02', title: 'Simpler live listening controls', help: 'listen', prs: [70, 71],
+    text: 'Pin a channel with its headphone button and mute it with its own Mute button, just for you in this tab. Locking a channel out for everyone moved to the Channels page.' },
+  { date: '2026-12-02', title: 'Timeline clicks find any call', help: 'timeline', prs: [69],
+    text: 'Clicking a call on the timeline (or opening a link to one) that isn’t in the table yet loads the calls around it, with Load newer to fill in up to now.' },
+  { date: '2026-12-02', title: 'DMR callsigns and talkgroup names', help: 'modes', prs: [64, 65],
+    text: 'DMR calls show the caller’s callsign and the talkgroup’s name. Search recordings by callsign. Fewer false DMR calls, and packets decode on 145.01.' },
+  { date: '2026-12-02', title: 'Morse (CW) IDs', help: 'modes', prs: [63],
+    text: 'Repeater IDs and other Morse in recordings are decoded, shown under the channel name, and searchable with the CW filter.' },
+  { date: '2026-12-01', title: 'Copy link and deep links', help: 'links', prs: [61],
+    text: 'The selected recording or packet is kept in the address, Copy link shares it (optionally playing on open), and each tab remembers its filters.' },
+  { date: '2026-12-01', title: 'Live calls in the player bar', help: 'player', prs: [58],
+    text: 'Live calls show in the player bar on every page, pausing the recording you were playing and resuming it after.' },
+  { date: '2026-12-01', title: 'Recordings and Packets update live', help: 'recordings', prs: [60],
+    text: 'New calls and packets appear at the top of the list and on the timeline as they come in, and timelines load faster.' },
+  { date: '2026-12-01', title: 'Waterfall times and crosshairs', help: 'live', prs: [59, 62],
+    text: 'Times run down the waterfall’s edge, a crosshair reads out frequency, level and time, and the waterfall survives a reload.' },
+  { date: '2026-12-01', title: 'Packets timeline and filters', help: 'packets', prs: [55, 56],
+    text: 'The Packets page has a timeline and filters for channel, time and text. Timelines show more history.' },
+  { date: '2026-12-01', title: 'Selected, Best and All', help: 'listen', prs: [54],
+    text: 'Choose which live audio you hear: only pinned channels, the strongest signal, or everything mixed. On the air now keeps a channel listed for 5 seconds after it goes quiet.' },
+  { date: '2026-12-01', title: 'FT8 decoding', help: 'ft8', prs: [53],
+    text: 'A new FT8 page lists messages decoded on 144.174 MHz. Click a callsign to follow that station.' },
+  { date: '2026-11-30', title: 'SSB', help: 'modes', prs: [51],
+    text: 'Upper and lower sideband signals are detected and recorded on the SSB parts of the band.' },
+  { date: '2026-11-30', title: 'Smoother audio with many channels open', prs: [52],
+    text: 'The scanner keeps up when several channels are on the air at once, which fixes garbled audio during busy nets.' },
+  { date: '2026-11-27', title: 'No more APRS screech in live audio', help: 'listen', prs: [49],
+    text: 'Packet bursts are muted in live audio from their first moments.' },
+  { date: '2026-11-27', title: 'Airspy radios', prs: [48],
+    text: 'The scanner runs on Airspy R2 and Mini receivers as well as SDRplay.' },
+  { date: '2026-11-26', title: 'Digital and packet on every channel', help: 'modes', prs: [45],
+    text: 'Every FM channel is checked for digital voice and packet signals, not just the ones listed for them.' },
+  { date: '2026-11-25', title: 'Shared repeaters told apart by tone', help: 'channels', prs: [44, 47],
+    text: 'Where repeaters share an output frequency, each recording is named for the one whose tone it carries. Channels lists each site with its tone.' },
+  { date: '2026-11-25', title: 'System Fusion and D-STAR', help: 'modes', prs: [42],
+    text: 'C4FM and D-STAR calls are decoded with the caller’s callsign.' },
+  { date: '2026-11-25', title: 'Simplex between the repeaters', help: 'channels', prs: [46],
+    text: 'A finer grid catches simplex calls that fell between repeater channels.' },
+  { date: '2026-11-24', title: 'DMR', help: 'modes', prs: [40],
+    text: 'DMR calls are decoded per timeslot with radio ids and talkgroups, and the voice frames can be downloaded.' },
+  { date: '2026-11-24', title: 'Star and delete recordings', help: 'recordings', prs: [39], admin: true,
+    text: 'Star a recording to keep it when old ones are cleared for space, or delete it by hand.' },
+  { date: '2026-11-24', title: 'Recordings timeline', help: 'timeline', prs: [38],
+    text: 'A chart of traffic over time and frequency above the recordings. Hover, click to play, drag to zoom.' },
+  { date: '2026-11-24', title: 'DTMF digits', help: 'modes', prs: [37],
+    text: 'Touch-tone digits keyed on a call are decoded and searchable.' },
+  { date: '2026-11-23', title: 'Packets under the spectrum', help: 'live', prs: [34],
+    text: 'Decoded packets pop up under the Live spectrum as they arrive.' },
+  { date: '2026-11-22', title: 'Packet decoding', help: 'packets', prs: [24],
+    text: 'APRS and AX.25 packets are decoded on the packet channels and listed on the Packets page.' },
+  { date: '2026-11-22', title: 'Tones, spurs and quieter recordings', help: 'modes', prs: [20, 21, 22, 25, 27],
+    text: 'Recordings are tagged with their CTCSS tone or DCS code. Steady carriers are locked out automatically, and noise and switching-supply hash no longer hold recordings open.' },
+  { date: '2026-11-22', title: 'Live listening, retention and visitor data allowance', help: 'listen', prs: [10, 11, 14, 17],
+    text: 'Listen to the scanner live in the browser. Recordings stream as small Opus files, old ones are cleared to stay within a disk budget, and visitors share a monthly data allowance.' },
+  { date: '2026-11-22', title: 'The web interface', help: 'start', prs: [7, 8],
+    text: 'The first version of these pages: live spectrum and waterfall, recordings, channels with lockouts and priority, and admin logins.' },
+];
+
+const NEWS_KEY = 'scanner.newsSeen';
+const newsSeen = () => { try { return localStorage.getItem(NEWS_KEY) || ''; } catch (_) { return ''; } };
+/** Whether there are entries newer than the last visit to What's new. */
+const newsUnseen = () => NEWS.length > 0 && NEWS[0].date > newsSeen();
+function markNewsSeen() {
+  try { localStorage.setItem(NEWS_KEY, NEWS[0].date); } catch (_) { /* storage blocked */ }
+  renderHelpDot();
+}
+function renderHelpDot() {
+  const a = $('#help-link');
+  if (!a) return;
+  const unseen = newsUnseen();
+  a.classList.toggle('unseen', unseen);
+  a.title = unseen ? 'Help · something new since your last visit' : 'Help and what’s new';
+}
+
+const newsDayFmt = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+const PR_URL = 'https://github.com/python-aprs/sdr-scanner/pull/';
+
+function viewNews(root) {
+  root.append(helpHead('news'));
+  const seen = newsSeen();
+  const days = [];
+  for (const n of NEWS) {
+    if (!days.length || days[days.length - 1].date !== n.date) days.push({ date: n.date, items: [] });
+    days[days.length - 1].items.push(n);
+  }
+  root.append(h('div', { class: 'news' }, days.map((d) => {
+    const [y, m, dd] = d.date.split('-').map(Number);
+    return h('section', { class: 'panel news-day' },
+      h('div', { class: 'panel-head' }, h('h2', {}, newsDayFmt.format(new Date(y, m - 1, dd)))),
+      h('ul', { class: 'news-list' }, d.items.map((n) => h('li', {},
+        h('div', { class: 'news-title' },
+          h('strong', {}, n.title),
+          seen && n.date > seen ? h('span', { class: 'badge live' }, 'New') : null,
+          n.admin ? h('span', { class: 'badge', title: 'Only logged-in users can use this' }, 'Admins') : null),
+        h('p', {}, n.text),
+        h('div', { class: 'news-links muted' },
+          n.help ? h('a', { href: `#/help?s=${n.help}` }, 'How to use it') : null,
+          n.prs.map((p) => h('a', { href: PR_URL + p, target: '_blank', rel: 'noopener', title: 'The change on GitHub' }, `#${p}`)))))));
+  })));
+  window.scrollTo(0, 0);
+  markNewsSeen();
+  return null;
+}

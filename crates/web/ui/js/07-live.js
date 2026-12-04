@@ -83,7 +83,7 @@ function viewLive(root) {
     h('div', { class: 'grid live-grid' },
       h('section', { class: 'panel' },
         h('div', { class: 'panel-head' },
-          h('h2', {}, 'Spectrum'), h('span', { class: 'muted', id: 'span-label' }), h('span', { class: 'spacer' }),
+          h('h2', {}, 'Spectrum'), helpLink('live'), h('span', { class: 'muted', id: 'span-label' }), h('span', { class: 'spacer' }),
           h('div', { class: 'controls' }, h('label', {}, 'Range', rangeSel), h('label', {}, 'Rate', rateSel))),
         scope),
       h('div', { class: 'grid' },
