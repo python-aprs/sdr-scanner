@@ -1,0 +1,14 @@
+# Lets the node (asterisk) ask for the scanner's counts without access to the
+# recordings: each connection gets one `scanner stats` report.
+[Unit]
+Description=sdr-scanner stats for the AllStarLink node
+
+[Socket]
+ListenStream=/run/scanner-stats.sock
+SocketGroup=asterisk
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

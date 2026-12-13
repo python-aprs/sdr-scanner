@@ -42,3 +42,32 @@ Restart Asterisk. The scanner logs `node feed connected`.
 
 The audio choice relies on `duplex = 0` or `1` (a simplex radio): with a
 repeater's duplex, app_rpt streams only the transmit side.
+
+## Spoken reports
+
+`node-report network` speaks the host's addresses, whether the internet and
+the public page are up, and its uptime. `node-report scanner` speaks the
+busiest frequencies of the last 3 hours by talk time with their QSOs, the
+calls and packets heard, and how long the scanner has been running. Add
+`--text` to print one instead.
+
+The counts come from `scanner stats`, run as the scanner's user by a socket
+unit, so Asterisk needs no access to the recordings. Set the paths, the node's
+frequency and the config in `scanner-stats@.service`, then:
+
+```sh
+sudo apt install --no-install-recommends libttspico-utils sox
+sudo install -m 755 node-report /usr/local/bin/
+sudo install -m 644 scanner-stats.socket scanner-stats@.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now scanner-stats.socket
+```
+
+and in the node's `[functions]`:
+
+```ini
+81 = cmd,/usr/local/bin/node-report network
+82 = cmd,/usr/local/bin/node-report scanner
+```
+
+Don't use Piper (`asl3-tts`) for speech on a Pi 4 that is also scanning: one
+report took 36 s of CPU and the scanner dropped samples.
