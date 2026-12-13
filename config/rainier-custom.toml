@@ -46,6 +46,17 @@ freq     = "446.0000 MHz"
 name     = "National simplex calling"
 priority = true
 
+# Not in the coordinator lists on this frequency (they have AB7F on 442.375).
+# Identifies as AB7F in CW, about 43 dB over the noise here; the input was
+# heard on 445.375 with the same tone.
+[[profiles.rainier-70cm.repeaters]]
+name   = "AB7F 440.375"
+call   = "AB7F"
+output = "440.3750 MHz"
+offset = "+5 MHz"
+tone   = 123.0
+modes  = ["FM"]
+
 # DMR repeater on or next to the site (2026-12-13): color code 1, both
 # timeslots, the same calls at the same moments as WA7DMR on 146.500. About
 # 45 dB over the noise here; it overloads an Airspy R2 at linearity:14. Not
