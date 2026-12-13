@@ -207,6 +207,12 @@ struct ServeArgs {
     /// receive-only TNC. Off by default.
     #[arg(long)]
     kiss: Option<std::net::SocketAddr>,
+    /// Let a radio next to the scanner's antenna, such as an AllStarLink
+    /// node, connect here (e.g. 127.0.0.1:8002) to pause the scanner while
+    /// it transmits and to send its own channel's audio. There is no login:
+    /// keep it on loopback. Off by default.
+    #[arg(long)]
+    feed: Option<std::net::SocketAddr>,
     /// Accounts database (default: auth.sqlite in --out).
     #[arg(long)]
     auth_db: Option<PathBuf>,
@@ -580,6 +586,7 @@ fn main() -> Result<()> {
                 anon_egress_bytes: (a.anon_egress_gb.max(0.0) * 1e9) as u64,
                 status_every: std::time::Duration::from_secs_f64(a.status_every.max(0.5)),
                 kiss: a.kiss,
+                feed: a.feed,
             })
         }
         Cmd::Config {

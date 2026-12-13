@@ -255,6 +255,11 @@ pub struct Scanner {
     last_block: Option<u64>,
     /// Frequency ranges (Hz) never recorded, whichever slot hears them.
     lockouts: Vec<(f64, f64)>,
+    /// A range that comes from somewhere else for now (see
+    /// [`Scanner::set_elsewhere`]).
+    elsewhere: Option<(f64, f64)>,
+    /// Ignoring the input (see [`Scanner::set_paused`]).
+    paused: bool,
     /// Live audio for listeners, when someone is listening.
     live: Option<Vec<LiveAudio>>,
     /// Spurs found since the last `take_spurs` (frequencies, Hz).
@@ -312,6 +317,8 @@ impl Scanner {
             stats: ScannerStats::default(),
             last_block: None,
             lockouts: Vec::new(),
+            elsewhere: None,
+            paused: false,
             live: None,
             new_spurs: Vec::new(),
             ft8,
@@ -497,10 +504,72 @@ impl Scanner {
         std::mem::take(&mut self.new_spurs)
     }
 
-    fn locked_out(&self, freq: f64) -> bool {
+    /// Whether `freq` falls in a lockout range (a slot's own record flag
+    /// is apart from these).
+    pub fn is_locked_out(&self, freq: f64) -> bool {
         self.lockouts
             .iter()
             .any(|&(lo, hi)| freq >= lo && freq <= hi)
+    }
+
+    fn locked_out(&self, freq: f64) -> bool {
+        self.is_locked_out(freq) || self.is_elsewhere(freq)
+    }
+
+    /// Whether `freq` comes from somewhere else (see
+    /// [`Scanner::set_elsewhere`]).
+    pub fn is_elsewhere(&self, freq: f64) -> bool {
+        self.elsewhere
+            .is_some_and(|(lo, hi)| freq >= lo && freq <= hi)
+    }
+
+    /// A frequency range (Hz) another receiver is recording: don't record it
+    /// here too. A recording in progress inside it is closed now.
+    pub fn set_elsewhere(&mut self, range: Option<(f64, f64)>, out: &mut Vec<Output>) {
+        if self.elsewhere == range {
+            return;
+        }
+        self.elsewhere = range;
+        if let Some((lo, hi)) = range {
+            self.close_where(|c| c.tuned.freq >= lo && c.tuned.freq <= hi, out);
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Ignore the input until resumed, because a transmitter next to the
+    /// antenna is overloading the receiver. Time goes on, but nothing opens,
+    /// and the noise floor and the interference guards learn nothing.
+    /// Recordings in progress end here, and those not yet past the minimum
+    /// length are dropped: they are most likely the overload itself.
+    pub fn set_paused(&mut self, on: bool, out: &mut Vec<Output>) {
+        if on == self.paused {
+            return;
+        }
+        self.paused = on;
+        if !on {
+            return;
+        }
+        for mut c in std::mem::take(&mut self.chains) {
+            if c.records_audio() && !c.confirmed {
+                end_live(&mut self.live, &mut c);
+            } else {
+                self.chains.push(c);
+            }
+        }
+        if let Some(last) = self.last_block {
+            let mut events = std::mem::take(&mut self.events);
+            events.clear();
+            self.detector.finish(last, &mut events);
+            for e in events.drain(..) {
+                self.on_event(e, out);
+            }
+            self.events = events;
+        }
+        // Nothing that opens later may reach back into the overload.
+        self.history.clear();
     }
 
     /// Set the record and priority flags of the watched slot at `freq` (Hz,
@@ -613,8 +682,15 @@ impl Scanner {
 
     fn on_block(&mut self, block: Block, out: &mut Vec<Output>) {
         self.stats.blocks += 1;
-        let block = Arc::new(block);
         self.last_block = Some(block.index);
+        if self.paused {
+            self.spare.push(block.bins);
+            for m in &mut self.ft8 {
+                m.pause();
+            }
+            return;
+        }
+        let block = Arc::new(block);
 
         let mut events = std::mem::take(&mut self.events);
         events.clear();
@@ -1140,6 +1216,46 @@ mod tests {
         }
         s.finish(&mut out);
         (out, s.stats())
+    }
+
+    #[test]
+    fn a_pause_ignores_what_is_on_the_air_and_resumes() {
+        // On the air from 0.5 s to 5 s; paused from 2 s to 3 s. A second
+        // signal is there only while paused.
+        let x = scene(6.0, &[(200e3, 1000.0, 0.5, 5.0), (-300e3, 700.0, 2.1, 2.9)]);
+        let plan = [slot(200e3), slot(-300e3)];
+        let mut s = Scanner::with_params(
+            ScannerConfig::default(),
+            params(),
+            0.0,
+            SystemTime::UNIX_EPOCH,
+            &plan,
+        );
+        let mut out = Vec::new();
+        for (i, c) in x.chunks(50_000).enumerate() {
+            let t = i as f64 * 50_000.0 / params().sample_rate;
+            s.set_paused((2.0..3.0).contains(&t), &mut out);
+            s.push(c, &mut out);
+        }
+        s.finish(&mut out);
+        let starts: Vec<(f64, f64)> = out
+            .iter()
+            .filter_map(|o| match o {
+                Output::Open(t) => Some((
+                    t.slot.freq,
+                    t.start_time
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs_f64(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 2, "{starts:?}");
+        assert!(starts.iter().all(|&(f, _)| f == 200e3), "{starts:?}");
+        assert!(starts[1].1 > 2.95, "{starts:?}");
+        let closed = out.iter().filter(|o| matches!(o, Output::Close(_)));
+        assert_eq!(closed.count(), 2);
     }
 
     fn audio_of(out: &[Output], id: u64) -> Vec<f32> {

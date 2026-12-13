@@ -1,0 +1,3 @@
+#!/bin/bash
+# Tell scanner-feed.py the node's key state: r1/r0 receiving, t1/t0 transmitting.
+printf %s "$1" > "/dev/udp/127.0.0.1/${2:-8003}"

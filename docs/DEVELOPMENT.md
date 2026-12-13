@@ -171,6 +171,13 @@ lists them, through `GET /api/v1/packets`. `serve --kiss 127.0.0.1:8001`
 also serves them as KISS over TCP, so APRS software can treat the scanner
 as a receive-only TNC. No APRS field parsing happens here.
 
+`serve --feed 127.0.0.1:8002` lets a radio next to the scanner's antenna,
+such as an AllStarLink node, pause the scanner while it transmits and send
+its own channel's audio (`crates/cli/src/serve/feed.rs` has the wire format,
+[tools/allstar](../tools/allstar/README.md) the node's side). The pause is
+`Scanner::set_paused`: blocks are still cut and timed, but the detector
+doesn't see them.
+
 `scanner serve --source loop:<recording> --config ... --profile ...` is the
 long-running mode: a radio thread pushes samples into a lock-free ring
 (`scanner_sources::ring`, drops counted and zero-filled so timestamps never

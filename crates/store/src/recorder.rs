@@ -552,6 +552,48 @@ mod tests {
     }
 
     #[test]
+    fn an_snr_nobody_measured_is_stored_as_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Recorder::new(dir.path()).unwrap();
+        r.handle(Output::Open(TxStart {
+            id: 1,
+            slot: Slot {
+                freq: 144.96e6,
+                bandwidth: 16e3,
+                deviation: 5e3,
+                mode: Mode::Nbfm,
+                priority: false,
+                record: true,
+                name: None,
+                origin: SlotOrigin::Listed,
+                pair: None,
+                sites: Vec::new(),
+            },
+            start_sample: 0,
+            start_time: UNIX_EPOCH + Duration::from_secs(1_795_330_443),
+            audio_rate: 8000,
+        }))
+        .unwrap();
+        r.handle(Output::Audio {
+            id: 1,
+            samples: vec![0.1; 800],
+        })
+        .unwrap();
+        r.handle(Output::Close(TxEnd {
+            id: 1,
+            end_sample: 0,
+            signal_secs: 0.1,
+            peak_snr_db: f32::NAN,
+            mean_snr_db: f32::NAN,
+            tone: None,
+            digital: None,
+        }))
+        .unwrap();
+        let row = &r.index().recent(1).unwrap()[0];
+        assert_eq!((row.peak_snr_db, row.mean_snr_db), (None, None));
+    }
+
+    #[test]
     fn writes_file_and_row() {
         let dir = tempfile::tempdir().unwrap();
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

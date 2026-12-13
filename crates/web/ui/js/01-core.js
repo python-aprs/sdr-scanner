@@ -66,7 +66,7 @@ const fmtBytes = (n) => {
   while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
   return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
 };
-const fmtDb = (v) => `${Math.round(v) || 0} dB`;
+const fmtDb = (v) => (v === null ? '–' : `${Math.round(v) || 0} dB`);
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const hmFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });

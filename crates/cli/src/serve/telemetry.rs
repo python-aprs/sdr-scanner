@@ -71,6 +71,7 @@ impl Telemetry {
         scanner: &Scanner,
         session: &Session,
         profile: &str,
+        node: Option<(f64, f64)>,
     ) -> scanner_web::LiveStatus {
         let wall = self.started.elapsed().as_secs_f64().max(1e-9);
         let info = &session.info;
@@ -93,7 +94,15 @@ impl Telemetry {
                     secs,
                     mode: mode.as_str().to_owned(),
                 })
+                .chain(node.map(|(freq_hz, secs)| scanner_web::ActiveChannel {
+                    freq_hz,
+                    // Not measured; null in the JSON.
+                    snr_db: f32::NAN,
+                    secs,
+                    mode: "nbfm".into(),
+                }))
                 .collect(),
+            paused: scanner.paused(),
             noise_floor_db: scanner.detector().floor_db(),
         }
     }

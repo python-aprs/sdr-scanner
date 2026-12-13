@@ -134,6 +134,7 @@ impl Default for Public {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ActiveChannel {
     pub freq_hz: f64,
+    /// NaN (null in the JSON) for a channel a node sends.
     pub snr_db: f32,
     pub secs: f64,
     /// `nbfm`, `dmr`, `usb`, ... (see `scanner_core::config::Mode`).
@@ -154,6 +155,8 @@ pub struct LiveStatus {
     pub samples_dropped: u64,
     pub recorded: u64,
     pub active: Vec<ActiveChannel>,
+    /// Not scanning while a node next to the antenna transmits.
+    pub paused: bool,
     /// Noise floor per segment across the band (dB per bin).
     pub noise_floor_db: Vec<f32>,
 }
