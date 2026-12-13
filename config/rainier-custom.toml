@@ -35,3 +35,54 @@ name = "NW7RA (same tower)"
 [[profiles.rainier-2m.overload_sources]]
 freq = "145.1300 MHz"
 name = "N7DEM Rainier (400 m away)"
+
+# ----------------------------------------------------------------- 70 cm
+# scanner2 (Airspy R2) runs this profile with
+#   --profile rainier-70cm --center-mhz 444.5125 --airspy-gain linearity:13
+# At 10 MS/s the detector watches the middle 9 MHz, 440.0-449.0, which holds
+# every listed repeater output; inputs above 449.0 are not watched.
+[[profiles.rainier-70cm.channels]]
+freq     = "446.0000 MHz"
+name     = "National simplex calling"
+priority = true
+
+# DMR repeater on or next to the site (2026-12-13): color code 1, both
+# timeslots, the same calls at the same moments as WA7DMR on 146.500. About
+# 45 dB over the noise here; it overloads an Airspy R2 at linearity:14. Not
+# in the WWARA, ORRC or RepeaterBook lists; the +5 MHz input is assumed.
+[[profiles.rainier-70cm.repeaters]]
+name   = "441.700 DMR (on site)"
+output = "441.7000 MHz"
+offset = "+5 MHz"
+modes  = ["DMR"]
+
+[[profiles.rainier-70cm.overload_sources]]
+freq = "441.7000 MHz"
+name = "441.700 DMR (on site)"
+
+# Receiver artefact: a mirror of the carrier on 442.364. It moves when the
+# radio is retuned, so this holds for --center-mhz 444.5125 only.
+[[profiles.rainier-70cm.lockouts]]
+start  = "446.655 MHz"
+stop   = "446.667 MHz"
+reason = "Airspy image of 442.364 (centre 444.5125)"
+
+[[profiles.rainier-70cm.lockouts]]
+start  = "441.1460 MHz"
+stop   = "441.1540 MHz"
+reason = "Periodic data burst every 64 s, CW ID WQCK653"
+
+[[profiles.rainier-70cm.lockouts]]
+start  = "441.3335 MHz"
+stop   = "441.3415 MHz"
+reason = "Periodic data burst every 64 s, CW ID WQCK653"
+
+[[profiles.rainier-70cm.lockouts]]
+start  = "446.8460 MHz"
+stop   = "446.8540 MHz"
+reason = "Periodic data burst every 64 s, CW ID WQCK653"
+
+[[profiles.rainier-70cm.lockouts]]
+start  = "446.4785 MHz"
+stop   = "446.4865 MHz"
+reason = "Pulse every 21 s, as on 2 m"
