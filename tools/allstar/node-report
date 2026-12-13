@@ -3,11 +3,13 @@
 
     node-report network          addresses, internet, public page, uptime
     node-report scanner          what the scanner heard in the last hours
-    node-report <either> --text  print the words instead
+    node-report phone            the tethered phone's battery and signal
+    node-report <any> --text     print the words instead
 
 Meant for DTMF functions in rpt.conf (`cmd`), so it runs as asterisk. The
 scanner's counts come from `scanner stats` over a socket, as asterisk can't
-read the recordings (see scanner-stats.socket). Speech is pico2wave: it
+read the recordings (see scanner-stats.socket), and the phone's state likewise comes
+from `phone-status`, as asterisk has no login on the router. Speech is pico2wave: it
 takes half a second of CPU. Piper took 36 s of it and starved the scanner.
 """
 
@@ -24,6 +26,7 @@ import urllib.request
 
 NODE = os.environ.get("NODE", "1999")
 STATS = "/run/scanner-stats.sock"
+PHONE = "/run/phone-status.sock"
 STATUS = "http://127.0.0.1:8080/api/v1/status"
 SITE = "https://sdr.python-aprs.org/"
 PING = "1.1.1.1"
@@ -62,6 +65,15 @@ def call_sign(name):
     return m and spell(m.group())
 
 
+def ask(path):
+    """The JSON report a socket unit gives."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(20)
+        s.connect(path)
+        with s.makefile() as f:
+            return json.load(f)
+
+
 def network():
     words = ["Network report."]
     for link in json.loads(run("ip", "-j", "-4", "addr", "show", "up")):
@@ -95,11 +107,7 @@ def network():
 def scanner():
     words = []
     try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(20)
-            s.connect(STATS)
-            with s.makefile() as f:
-                st = json.load(f)
+        st = ask(STATS)
         words.append(f"Scanner report, last {st['hours']:g} hours.")
         for b in st["top"]:
             name = call_sign(b["name"])
@@ -119,6 +127,29 @@ def scanner():
     return " ".join(words)
 
 
+def phone():
+    try:
+        st = ask(PHONE)
+        if "error" in st:
+            what = {
+                "router": "Router not answering",
+                "phone": "Phone not answering",
+                "approval": "Phone has not approved the router",
+            }[st["error"]]
+            return f"Phone report. {what}."
+        power = (
+            "full" if st["full"] else "charging" if st["charging"]
+            else "not charging" if st["powered"] else "on battery power"
+        )
+        words = [f"Phone report. Battery {st['battery']} percent, {power}, {st['temp_c']:.0f} degrees."]
+        if "lte_dbm" in st:
+            words.append(f"L T E signal minus {abs(st['lte_dbm'])}.")
+        words.append(f"Phone up {duration(st['uptime_s'])}.")
+        return " ".join(words)
+    except (OSError, ValueError, KeyError):
+        return "Phone report not available."
+
+
 def speak(text):
     with tempfile.TemporaryDirectory(prefix="node-report-") as d:
         subprocess.run(["pico2wave", "-l", "en-US", "-w", f"{d}/speech.wav", text], check=True)
@@ -132,7 +163,7 @@ def speak(text):
 
 
 def main():
-    report = {"network": network, "scanner": scanner}[sys.argv[1]]
+    report = {"network": network, "scanner": scanner, "phone": phone}[sys.argv[1]]
     if "--text" in sys.argv:
         print(report())
         return
