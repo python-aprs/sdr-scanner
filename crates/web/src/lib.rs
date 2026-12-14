@@ -18,6 +18,8 @@
 //! | `GET /api/v1/recordings/{id}/audio` | anonymous if `public.audio` (default off), else admin: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
 //! | `GET /api/v1/packets` | same as the recordings list: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `after_id`, `limit`) |
 //! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
+//! | `GET /api/v1/winlink` | same as the packets list: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
+//! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
 //! | `GET /api/v1/ft8` | same as the recordings list: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | same as status |
 //! | `GET /api/v1/storage` | admin: disk usage, budget, free space and what retention deleted |
@@ -70,6 +72,7 @@ mod recordings;
 mod session;
 mod transcripts;
 mod usage;
+mod winlink;
 
 use auth::{AuthStore, LoginLimiter, Session, Token, constant_time_eq, now_ns};
 use axum::extract::{
@@ -95,6 +98,7 @@ use recordings::*;
 use session::*;
 use transcripts::*;
 use usage::*;
+use winlink::*;
 
 pub use live::{ChannelInfo, ChannelsHandle, Spectrum, SpectrumHandle};
 
@@ -482,6 +486,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recordings/{id}/srt", get(get_srt))
         .route("/api/v1/packets", get(list_packets))
         .route("/api/v1/packets/timeline", get(packets_timeline))
+        .route("/api/v1/winlink", get(list_winlink))
+        .route("/api/v1/winlink/messages/{mid}", get(winlink_message))
         .route("/api/v1/ft8", get(list_ft8))
         .route(
             "/api/v1/recordings/{id}",

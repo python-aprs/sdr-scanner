@@ -256,7 +256,13 @@ load can only use what earlier files declare.
   dots, drawn faint so busy hours look brighter. Click a merged bar to zoom
   in; drag to narrow the page to a time range.
 - **Packets**: decoded AX.25 frames, filtered by channel or frequency,
-  Since and Until, and text anywhere in the `SRC>DEST,PATH:info` line.
+  Since and Until, and text anywhere in the `SRC>DEST,PATH:info` line. Its
+  Winlink view (`#/packets?view=winlink`, `GET /api/v1/winlink`) shows the
+  mail stations passed in AX.25 connections. `scanner_core::winlink` works it
+  out from the stored frames at each request, so it covers packets from
+  before the feature: it puts the numbered frames in order (filling holes
+  from repeats), reads the B2F proposals and blocks, joins transfers resumed
+  in a later session and unpacks the LZHUF data up to the first missing byte.
 - **Channels**: every watched slot with its name, type, mode and lockout or
   priority flag; repeaters link their input and output.
 - **Admin**: log in and out, change your password, and create or revoke API

@@ -20,6 +20,7 @@ pub mod psd;
 pub mod scanner;
 pub mod tone;
 pub mod units;
+pub mod winlink;
 pub mod ysf;
 
 pub use num_complex::Complex32;

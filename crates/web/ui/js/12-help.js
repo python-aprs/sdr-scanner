@@ -184,6 +184,19 @@ const HELP = [
         'Filter by **Channel** or frequency, **Since** and **Until**, and **Contains**: text anywhere in the packet, any case, such as a callsign. Matches are highlighted.',
         'The timeline above shows each packet as a dot. Hover for the packet, click to pick it out in the table, drag to zoom.',
         'Click a row to select it; the selection is kept in the address so **Copy link** shares it.',
+        'Stations in a connection also send packets without text. Those say what they are: connect, ack, disconnect.',
+      ] },
+    ],
+  },
+  {
+    id: 'winlink', title: 'Winlink mail',
+    blocks: [
+      'Winlink carries email over radio. Stations pass it to a gateway in numbered packets, compressed but not encrypted, so the packet list shows it as gibberish. **Winlink mail** on [Packets](#/packets?view=winlink) puts each session back together and shows the messages: who they are from and to, the subject, the text and any attachments.',
+      { ul: [
+        '**Complete** means every byte was received and the checksum is right.',
+        '**First 70%** means the scanner missed a packet. The compression builds on everything before it, so a message can only be read up to the first gap. If the stations carry on with the message in a later session, what was heard there is added.',
+        '**Contains** looks through callsigns, subjects and the text of the mail.',
+        'Most sessions are a station checking for mail and finding none. Tick **Show sessions without mail** to list those too.',
       ] },
     ],
   },
@@ -304,6 +317,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what only admins can use.
 const NEWS = [
+  { date: '2026-12-13', title: 'Winlink mail', help: 'winlink', prs: [79],
+    text: 'The Packets page can show the email stations pass over Winlink: sender, recipients, subject, text and attachments, as far as the scanner heard them. Packets that carry no text now say what they are, such as connect or ack.' },
   { date: '2026-12-04', title: 'Help and What’s new', help: 'start', prs: [75],
     text: 'These pages. The ? at the top right gets a dot when something new arrives, until you have read it here.' },
   { date: '2026-12-04', title: 'No more phantom copies of nearby repeaters', help: 'modes', prs: [74],

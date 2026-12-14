@@ -3,6 +3,8 @@
 
 use crate::migrate::{self, MigrateError, Migration, Schema, Up};
 use rusqlite::{Connection, OptionalExtension, params};
+use scanner_core::afsk::Frame;
+use scanner_core::winlink::{Heard, Kind};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -650,6 +652,8 @@ pub struct PacketRow {
     pub path: String,
     /// `SRC>DEST,PATH:info` (non-printable bytes as `<0xNN>`).
     pub text: String,
+    /// What a frame without any info is for (connect, ack...).
+    pub frame: Option<String>,
     /// The frame without its FCS, as KISS carries it.
     #[serde(skip)]
     pub raw: Vec<u8>,
@@ -667,6 +671,7 @@ impl PacketRow {
             dest: p.frame.dest.clone(),
             path: p.frame.path.join(","),
             text: p.frame.tnc2(),
+            frame: Kind::of(p.frame.control).label(),
             raw: p.frame.raw.clone(),
         }
     }
@@ -834,6 +839,7 @@ impl Index {
         let limit = q.limit.clamp(1, 1000) as i64;
         let mut rows: Vec<PacketRow> = st
             .query_map(packet_params(q, &limit), |r| {
+                let raw: Vec<u8> = r.get("raw")?;
                 Ok(PacketRow {
                     id: r.get("id")?,
                     time_ns: r.get("time_ns")?,
@@ -843,7 +849,8 @@ impl Index {
                     dest: r.get("dest")?,
                     path: r.get("path")?,
                     text: r.get("text")?,
-                    raw: r.get("raw")?,
+                    frame: Frame::parse(&raw).and_then(|f| Kind::of(f.control).label()),
+                    raw,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -851,6 +858,33 @@ impl Index {
             rows.reverse();
         }
         Ok(rows)
+    }
+
+    /// The packets between stations that have said they speak Winlink
+    /// (`[RMS Express-1.8.6.0-B2FHM$]`), in the order heard, for
+    /// [`scanner_core::winlink::sessions`]. At most the newest
+    /// [`Self::WINLINK_MAX`].
+    pub fn winlink_packets(&self) -> Result<Vec<Heard>, IndexError> {
+        let mut st = self.db.prepare(
+            "WITH pairs AS (
+                 SELECT DISTINCT source AS a, dest AS b FROM packets
+                 WHERE text LIKE '%[%-B2F%$]%')
+             SELECT id, time_ns, freq_hz, raw FROM packets
+             WHERE (source, dest) IN (SELECT a, b FROM pairs UNION SELECT b, a FROM pairs)
+             ORDER BY id DESC LIMIT ?1",
+        )?;
+        let mut heard: Vec<Heard> = st
+            .query_map([Self::WINLINK_MAX as i64], |r| {
+                Ok(Heard {
+                    id: r.get(0)?,
+                    time_ns: r.get(1)?,
+                    freq_hz: r.get(2)?,
+                    raw: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        heard.reverse();
+        Ok(heard)
     }
 
     /// When and where each packet matching `q` was heard, newest first, as
@@ -1172,6 +1206,10 @@ impl Index {
             .query_map([format!("[{}]", list.join(","))], row)?
             .collect::<rusqlite::Result<_>>()?)
     }
+
+    /// The most packets [`Self::winlink_packets`] reads: weeks of a busy
+    /// channel.
+    pub const WINLINK_MAX: usize = 50_000;
 
     /// The most rows [`Self::timeline`] returns at once.
     pub const TIMELINE_MAX: usize = 20_000;
@@ -1915,6 +1953,7 @@ mod tests {
             dest: "APRS".into(),
             path: String::new(),
             text: text.into(),
+            frame: None,
             raw: vec![1, 2, 3],
         }
     }
