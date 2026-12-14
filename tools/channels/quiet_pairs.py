@@ -37,11 +37,10 @@ import re
 import sqlite3
 import sys
 import time
+import tomllib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-import tomllib
 
 # (first output, last output, step, input offset), all in MHz. The Pacific
 # Northwest (WWARA/ORRC) 2 m repeater sub-bands on a 20 kHz raster.

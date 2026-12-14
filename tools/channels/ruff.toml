@@ -1,1 +1,4 @@
 line-length = 120
+# tomllib needs Python 3.11; without this, ruff versions disagree on
+# whether it is standard library under the synth package's >=3.10.
+target-version = "py311"

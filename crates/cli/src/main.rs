@@ -32,6 +32,8 @@ mod admin;
 mod dmr_ids;
 mod kiss;
 mod outputs;
+#[cfg_attr(not(feature = "sdrplay"), allow(dead_code))]
+mod pulse;
 mod serve;
 
 #[derive(Parser)]
@@ -76,6 +78,12 @@ enum Cmd {
     /// Sweep the SDRplay radio's gain over the profile's band and suggest
     /// gain and detection thresholds for `serve`.
     Calibrate(CalibrateArgs),
+    /// Watch an SDRplay radio's noise floor over time to find short
+    /// wideband jumps (front-end overload) and where they come from: one
+    /// line per window, then the pulses found, their spacing, and which part
+    /// of the span rose most. Steps through `--centers` and `--gains`. Stop
+    /// `serve` first: it holds the radio.
+    Pulse(PulseArgs),
     /// Decode DTMF digits in WAV files. A recordings folder (one with an
     /// `index.sqlite`) has every complete recording scanned and its index
     /// rows tagged, for recordings made before DTMF tagging.
@@ -167,6 +175,39 @@ struct CalibrateArgs {
     /// Print JSON (every step and the suggestion) instead of a table.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(clap::Args)]
+struct PulseArgs {
+    /// `sdrplay` or `sdrplay:<serial>`.
+    #[arg(long, default_value = "sdrplay")]
+    source: serve::SourceSpec,
+    /// Radio settings. --center-mhz (default 146.0125) and --lna/--gr are
+    /// used when --centers or --gains is not given.
+    #[command(flatten)]
+    radio: RadioArgs,
+    /// Centre frequencies to visit, in MHz (each one reopens the radio).
+    #[arg(long, value_delimiter = ',')]
+    centers: Vec<f64>,
+    /// Gain steps to try at each centre, as LNA:GR (e.g. 5:40,7:40,5:52).
+    #[arg(long, value_delimiter = ',')]
+    gains: Vec<String>,
+    /// Seconds at each step.
+    #[arg(long, default_value_t = 60.0)]
+    secs: f64,
+    /// Window length in seconds.
+    #[arg(long, default_value_t = 0.1)]
+    window: f64,
+    /// FFT size for the floor estimate.
+    #[arg(long, default_value_t = 2048)]
+    fft: usize,
+    /// A window is in a pulse when its floor is this many dB over the
+    /// step's median.
+    #[arg(long, default_value_t = 3.0)]
+    rise: f32,
+    /// Print only the summaries, not every window.
+    #[arg(long, short)]
+    quiet: bool,
 }
 
 #[derive(clap::Args)]
@@ -521,6 +562,7 @@ fn main() -> Result<()> {
         Cmd::Admin(a) => admin::run(a),
         Cmd::DmrIds(a) => dmr_ids::run(a),
         Cmd::Calibrate(a) => calibrate(a),
+        Cmd::Pulse(a) => pulse_watch(a),
         Cmd::Serve(a) => {
             let (profile, plan) = a.tuning.load()?;
             let sdrplay = a.radio.sdrplay(&profile);
@@ -782,6 +824,241 @@ fn calibrate(a: CalibrateArgs) -> Result<()> {
     drop(device);
     report_calibration(&steps, a.json);
     Ok(())
+}
+
+#[cfg(feature = "sdrplay")]
+fn pulse_watch(a: PulseArgs) -> Result<()> {
+    use scanner_sources::sdrplay::Sdrplay;
+    use std::sync::atomic::Ordering;
+    let serve::SourceSpec::Sdrplay { serial } = &a.source else {
+        bail!("pulse needs a radio: --source sdrplay");
+    };
+    let centers: Vec<f64> = if a.centers.is_empty() {
+        vec![a.radio.center_mhz.unwrap_or(146.0125)]
+    } else {
+        a.centers.clone()
+    };
+    let gains: Vec<(u8, u8)> = if a.gains.is_empty() {
+        vec![(a.radio.lna, a.radio.gr)]
+    } else {
+        a.gains
+            .iter()
+            .map(|g| {
+                let (l, r) = g
+                    .split_once(':')
+                    .with_context(|| format!("gain step {g:?} is not LNA:GR"))?;
+                Ok((l.trim().parse()?, r.trim().parse()?))
+            })
+            .collect::<Result<_>>()?
+    };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        ctrlc::set_handler(move || stop.store(true, Ordering::Relaxed)).ok();
+    }
+    let mut results = Vec::new();
+    'outer: for &mhz in &centers {
+        let cfg = scanner_sources::sdrplay::SdrplayConfig {
+            serial: serial.clone(),
+            sample_rate: a.radio.rate.unwrap_or(6e6),
+            center_hz: mhz * 1e6,
+            bandwidth_khz: a.radio.if_bw_khz,
+            lna_state: gains[0].0,
+            gr_db: gains[0].1,
+            agc_setpoint_dbfs: a.radio.agc,
+            ppm: a.radio.ppm,
+            bias_t: a.radio.bias_t,
+            rf_notch: a.radio.fm_notch,
+            dab_notch: a.radio.dab_notch,
+            usb_bulk: a.radio.usb_bulk,
+        };
+        cfg.validate()
+            .map_err(|e| anyhow::anyhow!("radio settings: {e}"))?;
+        let (mut device, mut source) = Sdrplay::start(&cfg, 64, 1 << 16)?;
+        let rate = cfg.sample_rate;
+        eprintln!(
+            "{} at {mhz:.4} MHz, {:.2} MS/s, IF {} kHz{}{}",
+            source.info().description,
+            rate / 1e6,
+            cfg.effective_bandwidth_khz(),
+            if cfg.rf_notch { ", FM notch" } else { "" },
+            if cfg.dab_notch { ", DAB notch" } else { "" },
+        );
+        let events = device.events().clone();
+        let mut buf = vec![Complex32::default(); 1 << 16];
+        for (gi, &(lna, gr)) in gains.iter().enumerate() {
+            if gi > 0 {
+                device.set_gain(lna, gr)?;
+            }
+            // Let the gain settle.
+            let mut settle = (0.3 * rate) as usize;
+            while settle > 0 {
+                let k = source.read(&mut buf[..settle.min(1 << 16)])?;
+                if k == 0 {
+                    bail!("the radio stopped streaming");
+                }
+                settle -= k;
+            }
+            let dropped0 = source.stats().samples_dropped;
+            let t0 = std::time::SystemTime::now();
+            println!(
+                "# {mhz:.4} MHz LNA {lna} GR {gr} from {}",
+                scanner_core::clock::compact_utc(t0)
+            );
+            if !a.quiet {
+                println!(
+                    "# utc                  t_s    floor   rms_dBFS peak_dBFS clip_ppm ovl top_MHz   top_dB  parts(low..high)"
+                );
+            }
+            let per = (a.window * rate).round() as usize;
+            let total = (a.secs / a.window).round() as usize;
+            let mut meter = pulse::Meter::new(a.fft, rate);
+            let mut ws = Vec::with_capacity(total);
+            for w in 0..total {
+                let ov0 = events.overloads.load(Ordering::Relaxed);
+                let mut left = per;
+                while left > 0 {
+                    let k = source.read(&mut buf[..left.min(1 << 16)])?;
+                    if k == 0 {
+                        bail!("the radio stopped streaming");
+                    }
+                    meter.push(&buf[..k]);
+                    left -= k;
+                }
+                let t = w as f64 * a.window;
+                let win = meter.take(
+                    t,
+                    events.overloads.load(Ordering::Relaxed) - ov0,
+                    events.overloaded.load(Ordering::Relaxed),
+                );
+                if !a.quiet {
+                    let at = t0 + std::time::Duration::from_secs_f64(t);
+                    let parts: Vec<String> =
+                        win.parts_db.iter().map(|p| format!("{p:.1}")).collect();
+                    println!(
+                        "{} {t:7.1} {:7.1} {:8.1} {:9.1} {:8.1} {:>3} {:9.4} {:7.1}  {}",
+                        scanner_core::clock::compact_utc(at),
+                        win.floor_db,
+                        win.rms_dbfs,
+                        win.peak_dbfs,
+                        win.clip_ppm,
+                        if win.overloaded {
+                            format!("{}*", win.overloads)
+                        } else {
+                            win.overloads.to_string()
+                        },
+                        mhz + win.top_hz / 1e6,
+                        win.top_db,
+                        parts.join(" ")
+                    );
+                }
+                ws.push(win);
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            let dropped = source.stats().samples_dropped - dropped0;
+            let s = pulse::summarize(&ws, a.rise);
+            print_pulse_summary(mhz, lna, gr, rate, &s, dropped, a.rise);
+            results.push((mhz, lna, gr, s));
+            if stop.load(Ordering::Relaxed) {
+                break 'outer;
+            }
+        }
+        drop(device);
+    }
+    if results.len() > 1 {
+        println!("\n# all steps");
+        println!("# MHz       LNA GR  floor  rms_dBFS pulses period_s mean_rise ovl(in pulses)");
+        for (mhz, lna, gr, s) in &results {
+            let mean_rise = if s.pulses.is_empty() {
+                0.0
+            } else {
+                s.pulses.iter().map(|p| p.rise_db).sum::<f32>() / s.pulses.len() as f32
+            };
+            println!(
+                "{mhz:10.4} {lna:>3} {gr:>2} {:6.1} {:8.1} {:>6} {:>8} {:9.1} {}({})",
+                s.floor_db,
+                s.rms_dbfs,
+                s.pulses.len(),
+                s.period().map(|p| format!("{p:.1}")).unwrap_or("-".into()),
+                mean_rise,
+                s.overloads,
+                s.overloads_in_pulses
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sdrplay")]
+fn print_pulse_summary(
+    mhz: f64,
+    lna: u8,
+    gr: u8,
+    rate: f64,
+    s: &pulse::Summary,
+    dropped: u64,
+    rise: f32,
+) {
+    println!(
+        "# summary {mhz:.4} MHz LNA {lna} GR {gr}: floor {:.1} dB, rms {:.1} dBFS, {} pulses (floor +{rise} dB), period {}, {} overload events ({} in pulses){}",
+        s.floor_db,
+        s.rms_dbfs,
+        s.pulses.len(),
+        s.period()
+            .map(|p| format!("{p:.1} s"))
+            .unwrap_or("-".into()),
+        s.overloads,
+        s.overloads_in_pulses,
+        if dropped > 0 {
+            format!(", {dropped} samples dropped (too slow)")
+        } else {
+            String::new()
+        }
+    );
+    let edge = |i: usize| {
+        let lo = -rate / 2.0 * 0.9;
+        mhz + (lo + i as f64 * rate * 0.9 / pulse::PARTS as f64) / 1e6
+    };
+    println!(
+        "#   parts {}",
+        (0..pulse::PARTS)
+            .map(|i| format!("{:.2}-{:.2}", edge(i), edge(i + 1)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    println!(
+        "#   floor {}",
+        s.parts_db
+            .iter()
+            .map(|p| format!("{p:9.1}"))
+            .collect::<String>()
+    );
+    if let Some(r) = s.parts_rise_db() {
+        println!(
+            "#   rise  {}",
+            r.iter().map(|p| format!("{p:+9.1}")).collect::<String>()
+        );
+    }
+    for p in &s.pulses {
+        println!(
+            "#   pulse at {:7.1} s for {:.1} s: floor +{:.1} dB, level {:+.1} dB, peak {:.1} dBFS, {} overloads, top {:.4} MHz {:.1} dB",
+            p.start,
+            p.secs,
+            p.rise_db,
+            p.rms_rise_db,
+            p.peak_dbfs,
+            p.overloads,
+            mhz + p.top_hz / 1e6,
+            p.top_db
+        );
+    }
+}
+
+#[cfg(not(feature = "sdrplay"))]
+fn pulse_watch(_: PulseArgs) -> Result<()> {
+    bail!("this scanner was built without SDRplay support; rebuild with `--features sdrplay`")
 }
 
 #[cfg(not(feature = "sdrplay"))]
