@@ -124,10 +124,10 @@ impl Web {
         self.live_tx.is_some() && self.audio.wanted()
     }
 
-    /// Pass the scanner's live audio to the encoder.
-    pub fn send_live(&self, scanner: &mut Scanner) {
+    /// Pass live audio to the encoder: the scanner's, and `more` from a node.
+    pub fn send_live(&self, scanner: &mut Scanner, more: Vec<LiveAudio>) {
         if let Some(tx) = &self.live_tx {
-            let mut live = Vec::new();
+            let mut live = more;
             scanner.take_live(&mut live);
             if !live.is_empty() {
                 let _ = tx.send(live);

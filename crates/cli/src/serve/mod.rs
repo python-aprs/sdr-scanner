@@ -8,10 +8,13 @@
 //! closed and written.
 //!
 //! - `channels`: config flags plus lockout/priority overrides, spurs.
+//! - `feed`: a nearby transmitter (an AllStarLink node) pausing the scanner
+//!   and sending its own channel's audio.
 //! - `web`: the web server and the handles it reads.
 //! - `telemetry`: the status line and status snapshot.
 
 mod channels;
+mod feed;
 mod telemetry;
 mod web;
 
@@ -159,6 +162,8 @@ pub struct ServeOptions<'a> {
     pub status_every: Duration,
     /// Serve decoded AX.25 frames as KISS over TCP on this address.
     pub kiss: Option<std::net::SocketAddr>,
+    /// Take a node's key state and audio on this address (see [`feed`]).
+    pub feed: Option<std::net::SocketAddr>,
 }
 
 pub fn serve(o: ServeOptions) -> Result<()> {
@@ -212,6 +217,8 @@ pub fn serve(o: ServeOptions) -> Result<()> {
     let mut channels = Channels::open(o.out, &mut scanner)?;
     let web = web::Web::start(&o, &session.info, &channels, disk_usage, stored)?;
     let outputs = Outputs::new(tx, kiss, true).with_packets(web.packets.clone());
+
+    let mut feed = feed::Feed::start(o.feed)?;
 
     let mut tel = telemetry::Telemetry::new();
     let mut next_publish = Instant::now();
@@ -280,17 +287,18 @@ pub fn serve(o: ServeOptions) -> Result<()> {
         // that never happened).
         scanner.discipline_clock(k, read_at, max_lag(&session));
         scanner.set_live(web.live_wanted());
+        feed.run(&mut scanner, o.scanner.min_len, web.live_wanted(), &mut out);
         scanner.push(&buf[..k], &mut out);
         tel.busy += t.elapsed();
         let spurs = scanner.take_spurs();
         if !spurs.is_empty() {
             channels.add_spurs(&spurs, o.scanner.spur_secs, &mut scanner, &mut out);
         }
-        web.send_live(&mut scanner);
+        web.send_live(&mut scanner, feed.take_live());
         outputs.send(&mut out)?;
         let now = Instant::now();
         if now >= next_publish {
-            web.publish_status(tel.live_status(&scanner, &session, &o.profile_name));
+            web.publish_status(tel.live_status(&scanner, &session, &o.profile_name, feed.active()));
             next_publish += Duration::from_millis(500);
         }
         if web.on && now >= next_spectrum {
@@ -302,6 +310,7 @@ pub fn serve(o: ServeOptions) -> Result<()> {
             next_status += o.status_every;
         }
     }
+    feed.end_over(&mut out);
     scanner.finish(&mut out);
     let _ = outputs.send(&mut out);
     drop(outputs);

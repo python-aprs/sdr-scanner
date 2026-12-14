@@ -68,7 +68,7 @@ function decodeSpectrum(buf) {
 function onStatus(st) {
   onAir.update(st.active || []);
   const n = st.active ? st.active.length : 0;
-  if (live.ws && live.ws.readyState === WebSocket.OPEN) setLink('up', n ? `${n} active` : 'Live');
+  if (live.ws && live.ws.readyState === WebSocket.OPEN) setLink('up', st.paused ? 'Node transmitting' : n ? `${n} active` : 'Live');
   $('#brand-sub').textContent = st.profile || '';
 }
 

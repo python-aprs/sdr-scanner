@@ -14,6 +14,7 @@
 //!   tag a folder's index rows with them
 //! - `scanner cw <wav or recordings folder>...`: decode CW (Morse) such as
 //!   repeater IDs, and tag a folder's index rows with the text
+//! - `scanner stats`: the busiest frequencies and counts of the last hours
 //! - `scanner ft8 <wav>...`: decode FT8 from 15 s slots of USB audio
 //! - `scanner ambe <file.amb>...`: turn a digital call's raw voice frames into
 //!   WAV (needs the `mbelib` build)
@@ -35,6 +36,7 @@ mod outputs;
 #[cfg_attr(not(feature = "sdrplay"), allow(dead_code))]
 mod pulse;
 mod serve;
+mod stats;
 
 #[derive(Parser)]
 #[command(name = "scanner", version, about = "Multi-channel NBFM scanner")]
@@ -75,6 +77,10 @@ enum Cmd {
     /// Import and look up the DMR id names the web UI shows (radio ids to
     /// callsigns, talkgroup numbers to names).
     DmrIds(dmr_ids::DmrIdsArgs),
+    /// Print what a recordings folder heard in the last few hours, as JSON:
+    /// the busiest frequencies with their QSOs, and how many calls and
+    /// packets.
+    Stats(stats::StatsArgs),
     /// Sweep the SDRplay radio's gain over the profile's band and suggest
     /// gain and detection thresholds for `serve`.
     Calibrate(CalibrateArgs),
@@ -248,6 +254,12 @@ struct ServeArgs {
     /// receive-only TNC. Off by default.
     #[arg(long)]
     kiss: Option<std::net::SocketAddr>,
+    /// Let a radio next to the scanner's antenna, such as an AllStarLink
+    /// node, connect here (e.g. 127.0.0.1:8002) to pause the scanner while
+    /// it transmits and to send its own channel's audio. There is no login:
+    /// keep it on loopback. Off by default.
+    #[arg(long)]
+    feed: Option<std::net::SocketAddr>,
     /// Accounts database (default: auth.sqlite in --out).
     #[arg(long)]
     auth_db: Option<PathBuf>,
@@ -561,6 +573,7 @@ fn main() -> Result<()> {
         Cmd::Devices => devices(),
         Cmd::Admin(a) => admin::run(a),
         Cmd::DmrIds(a) => dmr_ids::run(a),
+        Cmd::Stats(a) => stats::run(a),
         Cmd::Calibrate(a) => calibrate(a),
         Cmd::Pulse(a) => pulse_watch(a),
         Cmd::Serve(a) => {
@@ -622,6 +635,7 @@ fn main() -> Result<()> {
                 anon_egress_bytes: (a.anon_egress_gb.max(0.0) * 1e9) as u64,
                 status_every: std::time::Duration::from_secs_f64(a.status_every.max(0.5)),
                 kiss: a.kiss,
+                feed: a.feed,
             })
         }
         Cmd::Config {
