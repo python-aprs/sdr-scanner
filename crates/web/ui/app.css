@@ -466,6 +466,23 @@ table.compact th, table.compact td { padding: 4px 8px; }
 .budget-banner[hidden] { display: none; }
 
 td.packet { white-space: pre-wrap; word-break: break-all; }
+.frame-kind { color: var(--muted); font-style: italic; }
+
+/* Winlink sessions, a panel each, with their messages. */
+.wl-list { display: grid; gap: 16px; margin-top: 16px; }
+.wl-empty { margin-top: 10px; }
+.wl-session .panel-head { flex-wrap: wrap; }
+.wl-session .panel-head h2 { text-transform: none; color: var(--text); font-size: 14px; }
+.wl-msg, .wl-none { padding: 14px 16px; margin: 0; min-width: 0; }
+.wl-msg + .wl-msg { border-top: 1px solid var(--line); }
+.wl-subject { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; overflow-wrap: anywhere; }
+.wl-head { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0; font-size: 13px; }
+.wl-head dt { color: var(--muted); }
+.wl-head dd { margin: 0; overflow-wrap: anywhere; }
+pre.wl-body { margin: 8px 0; padding: 10px 12px; max-height: 26rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12.5px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.wl-file { font-size: 13px; margin: 6px 0; overflow-wrap: anywhere; }
+.wl-file summary { cursor: pointer; }
+.wl-note { margin: 8px 0 0; font-size: 13px; }
 
 /* FT8 messages: a rule between slots, CQ calls picked out. */
 table.ft8 th.num, table.ft8 td.num { text-align: right; }

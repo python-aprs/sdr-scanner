@@ -162,6 +162,7 @@ async fn route_role_matrix() {
         ("/api/v1/live", 0),
         ("/api/v1/recordings", 1),
         ("/api/v1/packets", 1),
+        ("/api/v1/winlink", 1),
         ("/api/v1/qsos", 1),
         ("/api/v1/transcripts?ids=1", 1),
         ("/api/v1/ft8", 1),
@@ -780,6 +781,7 @@ async fn packets_filter_and_chart() {
             dest: "APRS".into(),
             path: String::new(),
             text: text.into(),
+            frame: None,
             raw: vec![0],
         };
         ids.push(ix.insert_packet(&p).unwrap());
@@ -824,6 +826,70 @@ async fn packets_filter_and_chart() {
     assert_eq!(v["truncated"], false);
     let (st, _) = get(&state, "/api/v1/packets/timeline", None, None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn winlink_sessions_and_messages() {
+    let (dir, state, _, token) = setup(Public::default());
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    for line in include_str!("../../core/testdata/winlink.txt").lines() {
+        let (t, hex) = line.split_once(' ').unwrap();
+        let raw: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        let f = scanner_core::afsk::Frame::parse(&raw).unwrap();
+        ix.insert_packet(&scanner_store::index::PacketRow {
+            id: 0,
+            time_ns: t.parse().unwrap(),
+            freq_hz: 144.92e6,
+            channel: None,
+            source: f.source.clone(),
+            dest: f.dest.clone(),
+            path: String::new(),
+            text: f.tnc2(),
+            frame: None,
+            raw,
+        })
+        .unwrap();
+    }
+    let fetch = |path: &'static str| {
+        let state = state.clone();
+        let token = token.clone();
+        async move {
+            let (st, body) = get(&state, path, Some(&token), None).await;
+            assert_eq!(st, StatusCode::OK, "{path}");
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        }
+    };
+    let v = fetch("/api/v1/winlink").await;
+    assert_eq!(v["next_before_id"], serde_json::Value::Null);
+    let s = &v["items"][0];
+    assert_eq!(s["caller"], "W1AW");
+    let m = &s["transfers"][0]["message"];
+    assert_eq!(m["subject"], "Hello");
+    assert_eq!(m["complete"], true);
+    // The list has the start of the body; the message has the rest.
+    assert_eq!(m["more"], true);
+    assert_eq!(m["body"].as_str().unwrap().len(), 600);
+    let whole = fetch("/api/v1/winlink/messages/AAAABBBBCCCC").await;
+    assert!(whole["body"].as_str().unwrap().len() > 600);
+    assert_eq!(whole["attachments"][0]["name"], "form.xml");
+    let count = |v: serde_json::Value| v["items"].as_array().unwrap().len();
+    assert_eq!(count(fetch("/api/v1/winlink?q=k1abc").await), 1);
+    assert_eq!(count(fetch("/api/v1/winlink?q=nobody").await), 0);
+    assert_eq!(count(fetch("/api/v1/winlink?freq_max=144.5e6").await), 0);
+    assert_eq!(count(fetch("/api/v1/winlink?since=100000").await), 0);
+    // Frames without text say what they are.
+    let v = fetch("/api/v1/packets?limit=1000").await;
+    let rows = v["items"].as_array().unwrap();
+    assert_eq!(rows.last().unwrap()["frame"], "connect");
+    assert_eq!(rows[0]["frame"].as_str().unwrap()[..3], *"ack");
+
+    let path = "/api/v1/winlink/messages/AAAABBBBCCCC";
+    let (st, _) = get(&state, path, None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _) = get(&state, "/api/v1/winlink/messages/NOPE", Some(&token), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

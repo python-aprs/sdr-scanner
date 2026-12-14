@@ -1,4 +1,4 @@
-// The Packets and FT8 pages.
+// The Packets page (with its Winlink view) and the FT8 page.
 // One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
 
 // ----- Packets -----
@@ -36,12 +36,23 @@ function marked(text, needle) {
   return out;
 }
 
-function viewPackets(root, params) {
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Packets'), helpLink('packets'), h('span', { class: 'muted', id: 'pk-count' })));
-  if (!canRecordings()) {
-    root.append(notice('Packets are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
-    return null;
-  }
+/** The All packets / Winlink mail switch; the filters carry over. */
+function packetViews(params) {
+  const link = (view, label) => {
+    const p = new URLSearchParams(params);
+    for (const k of ['view', 'id', 'empty']) p.delete(k);
+    if (view) p.set('view', view);
+    return h('a', { class: 'chip', href: `#/packets?${p}`, 'aria-pressed': String((params.get('view') || '') === view) }, label);
+  };
+  return h('div', { class: 'chips' }, link('', 'All packets'), link('winlink', 'Winlink mail'));
+}
+
+/** A packet's text; one without any says what it is for. */
+const packetText = (p, needle) => [...marked(p.text, needle), p.frame ? h('span', { class: 'frame-kind' }, p.frame) : null];
+
+/** The filter form of the Packets page's views. `hint` says what Contains
+ * looks through. */
+function packetFilters(params, hint) {
   const packetChans = state.channels.filter((c) => c.mode === 'afsk1200').sort((a, b) => a.freq_hz - b.freq_hz);
   const freq = h('input', { type: 'number', step: '0.0025', min: '0', placeholder: '144.3900', value: params.get('freq') || '' });
   const tol = h('select', {}, [['0.005', '±5 kHz'], ['0.0125', '±12.5 kHz'], ['0.1', '±100 kHz'], ['1', '±1 MHz']]
@@ -60,18 +71,36 @@ function viewPackets(root, params) {
     h('label', {}, 'Within', tol),
     h('label', {}, 'Since', since),
     h('label', {}, 'Until', until),
-    h('label', { title: 'Matches anywhere in SRC>DEST,PATH:info, any case' }, 'Contains', text),
+    h('label', { title: hint }, 'Contains', text),
     h('button', { type: 'submit', class: 'primary' }, 'Search'),
-    h('button', { type: 'button', onclick: () => clearQuery('packets') }, 'Clear'),
+    h('button', { type: 'button', onclick: clear }, 'Clear'),
     copy.el);
+  function clear() {
+    if (!params.get('view')) { clearQuery('packets'); return; }
+    // Nothing to clear is no change of address: load the page anyway.
+    const bare = `#/packets?view=${params.get('view')}`;
+    if (location.hash === bare) route(); else location.hash = bare;
+  }
   function apply() {
     const p = new URLSearchParams();
+    for (const k of ['view', 'empty']) if (params.get(k)) p.set(k, params.get(k));
     if (freq.value) { p.set('freq', freq.value); p.set('tol', tol.value); }
     if (since.value) p.set('since', since.value);
     if (until.value) p.set('until', until.value);
     if (text.value.trim()) p.set('q', text.value.trim());
     location.hash = `#/packets${p.toString() ? '?' + p : ''}`;
   }
+  return { form, copy };
+}
+
+function viewPackets(root, params) {
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Packets'), helpLink(params.get('view') === 'winlink' ? 'winlink' : 'packets'), packetViews(params), h('span', { class: 'muted', id: 'pk-count' })));
+  if (!canRecordings()) {
+    root.append(notice('Packets are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
+    return null;
+  }
+  if (params.get('view') === 'winlink') return viewWinlink(root, params);
+  const { form, copy } = packetFilters(params, 'Matches anywhere in SRC>DEST,PATH:info, any case');
 
   const needle = params.get('q') || '';
   const known = new Map();     // id -> packet, for the timeline's details
@@ -87,7 +116,7 @@ function viewPackets(root, params) {
     selectedId: () => picked,
     describe: (sp) => {
       const p = known.get(sp[0]);
-      return p ? [h('span', { class: 'mono packet' }, marked(p.text, needle))] : [];
+      return p ? [h('span', { class: 'mono packet' }, packetText(p, needle))] : [];
     },
   });
   const tbody = h('tbody');
@@ -119,7 +148,7 @@ function viewPackets(root, params) {
     return h('tr', { dataset: { pk: p.id }, class: `clickable${p.id === picked ? ' selected' : ''}`, onclick: () => pickPacket(p.id) },
       h('td', { class: 'mono' }, `${dayLabel(when)} ${timeFmt.format(when)}`),
       h('td', { class: 'mono' }, MHZ(p.freq_hz, 4)),
-      h('td', { class: 'grow mono packet' }, marked(p.text, needle)));
+      h('td', { class: 'grow mono packet' }, packetText(p, needle)));
   };
   const filtered = [...packetQuery(params).keys()].length > 0;
   async function load(older) {
@@ -254,6 +283,144 @@ function viewPackets(root, params) {
     if (!atPresent || await load(false)) timeline.load();
   });
   return () => { if (stopLive) stopLive(); timeline.dispose(); };
+}
+
+// ----- Winlink -----
+/** Winlink sessions and the mail they passed: the same page as Packets,
+ * with `view=winlink`. */
+function viewWinlink(root, params) {
+  const { form } = packetFilters(params, 'Matches callsigns, subjects and the text of the mail, any case');
+  const empty = h('input', { type: 'checkbox', checked: params.get('empty') === '1' });
+  empty.onchange = () => {
+    if (empty.checked) params.set('empty', '1'); else params.delete('empty');
+    location.hash = `#/packets?${params}`;
+  };
+  const list = h('div', { class: 'wl-list' });
+  const status = h('div', { class: 'empty', hidden: true });
+  const more = h('button', { type: 'button', hidden: true }, 'Load older');
+  root.append(
+    h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form,
+      h('label', { class: 'check wl-empty', title: 'Most are a station checking for mail and finding none' }, empty, 'Show sessions without mail'))),
+    list, status, h('div', { class: 'more' }, more));
+
+  const needle = params.get('q') || '';
+  const shown = new Map();   // session id -> { json, el }
+  const whole = new Map();   // message id -> the whole message, once asked for
+  let next = null, loaded = false;
+
+  const names = (list) => (list.length > 4
+    ? [...marked(list.slice(0, 3).join(', '), needle), h('span', { class: 'muted', title: list.join(', ') }, ` and ${fmtCount(list.length - 3)} more`)]
+    : marked(list.join(', '), needle));
+
+  /** How much of a message there is, as a badge and (if not all) a note. */
+  function received(t, m) {
+    if (m.complete) return { badge: h('span', { class: 'badge live', title: 'All of it was received and its checksum is right' }, 'Complete') };
+    if (t.declined && !m.have) return { badge: h('span', { class: 'badge' }, 'Not sent'), note: 'The other station didn’t want it, most likely because it has it already.' };
+    if (!m.unpacked) return { badge: h('span', { class: 'badge prio' }, 'Not readable'), note: 'The scanner missed the start of it, and the rest can’t be unpacked without that.' };
+    const pct = Math.min(99, Math.floor((100 * m.unpacked) / m.size));
+    return {
+      badge: h('span', { class: 'badge prio' }, `First ${pct}%`),
+      note: `The scanner missed a packet after ${fmtBytes(m.unpacked)} of ${fmtBytes(m.size)}. Nothing past it can be read.`,
+    };
+  }
+
+  function messageEl(t) {
+    const m = whole.get(t.mid) || t.message;
+    const got = received(t, m);
+    const el = h('article', { class: 'wl-msg' },
+      h('div', { class: 'wl-subject' }, h('strong', {}, m.subject || m.title ? marked(m.subject || m.title, needle) : h('span', { class: 'muted' }, 'No subject received')), got.badge),
+      h('dl', { class: 'wl-head' },
+        m.from ? [h('dt', {}, 'From'), h('dd', {}, marked(m.from, needle))] : null,
+        m.to.length ? [h('dt', {}, 'To'), h('dd', {}, names(m.to))] : null,
+        m.cc.length ? [h('dt', {}, 'Cc'), h('dd', {}, names(m.cc))] : null,
+        m.date ? [h('dt', {}, 'Written'), h('dd', {}, `${m.date} UTC`)] : null,
+        h('dt', {}, 'Passed'), h('dd', {}, `${timeFmt.format(nsDate(t.time_ns))}, ${t.sender} to ${t.receiver}${t.offset ? `, carrying on from an earlier session at ${fmtBytes(t.offset)}` : ''}`),
+        h('dt', {}, 'Message id'), h('dd', { class: 'mono' }, marked(m.mid, needle))),
+      m.body ? h('pre', { class: 'wl-body' }, marked(m.body, needle), m.more ? '…' : null) : null,
+      m.attachments.map((a) => attachmentEl(m, a)),
+      got.note ? h('p', { class: 'muted wl-note' }, got.note) : null);
+    if (m.more) {
+      const b = h('button', { type: 'button', class: 'mini' }, 'Show all of it');
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          whole.set(t.mid, await api(`/winlink/messages/${encodeURIComponent(t.mid)}`));
+          el.replaceWith(messageEl(t));
+        } catch (e) { b.disabled = false; b.textContent = `${e.message}. Try again`; }
+      };
+      el.append(b);
+    }
+    return el;
+  }
+  function attachmentEl(m, a) {
+    const size = a.have >= a.size ? fmtBytes(a.size) : `${a.have ? `${fmtBytes(a.have)} of ${fmtBytes(a.size)}` : `${fmtBytes(a.size)}, not`} received`;
+    const label = ['Attachment: ', ...marked(a.name, needle), ` (${size})`];
+    return a.text
+      ? h('details', { class: 'wl-file' }, h('summary', {}, label), h('pre', { class: 'wl-body' }, marked(a.text, needle)))
+      : h('div', { class: 'wl-file' }, label);
+  }
+
+  function sessionEl(s) {
+    const start = nsDate(s.start_ns), end = nsDate(s.end_ns);
+    const name = channelName(s.freq_hz);
+    const facts = [
+      `${fmtCount(s.packets)} data packet${s.packets === 1 ? '' : 's'}`,
+      s.missed ? `${fmtCount(s.missed)} missed` : null,
+      fmtSecs((s.end_ns - s.start_ns) / 1e9),
+    ].filter(Boolean).join(' · ');
+    const q = new URLSearchParams({ freq: MHZ(s.freq_hz, 4), tol: '0.005', id: String(s.id) });
+    return h('section', { class: 'panel wl-session', dataset: { wl: s.id } },
+      h('div', { class: 'panel-head' },
+        h('h2', {}, marked(s.caller, needle), ' → ', marked(s.called, needle)),
+        h('span', { class: 'mono' }, `${dayLabel(start)} ${hmFmt.format(start)}${hmFmt.format(end) === hmFmt.format(start) ? '' : `–${hmFmt.format(end)}`}`),
+        h('span', { class: 'muted' }, `${MHZ(s.freq_hz, 4)}${name ? ` ${name}` : ''}`),
+        h('span', { class: 'spacer' }),
+        h('span', { class: 'muted' }, facts),
+        h('a', { href: `#/packets?${q}`, title: 'Where this session starts in the packet list' }, 'Packets')),
+      s.transfers.length
+        ? s.transfers.map(messageEl)
+        : h('p', { class: 'muted wl-none' }, s.refused ? 'The gateway turned the call away.' : 'No mail passed.'));
+  }
+
+  /** Show sessions as they are now, leaving the unchanged ones alone (an
+   * opened attachment stays open). */
+  function show(items) {
+    for (const s of items) {
+      const json = JSON.stringify(s);
+      const old = shown.get(s.id);
+      if (old && old.json === json) continue;
+      // More of a message may have come in since it was opened.
+      if (old) s.transfers.forEach((t) => whole.delete(t.mid));
+      const el = sessionEl(s);
+      shown.set(s.id, { json, el });
+      if (old) { old.el.replaceWith(el); continue; }
+      const after = [...shown].filter(([id, x]) => id < s.id && x.el.isConnected).sort((a, b) => b[0] - a[0])[0];
+      list.insertBefore(el, after ? after[1].el : null);
+    }
+    $('#pk-count').textContent = shown.size ? `${fmtCount(shown.size)}${next === null ? '' : '+'} session${shown.size === 1 ? '' : 's'}` : '';
+    status.hidden = shown.size > 0;
+    status.textContent = [...packetQuery(params).keys()].length
+      ? 'No Winlink sessions match.'
+      : 'No Winlink mail heard yet. Sessions show up here when stations pass mail on a packet channel.';
+    more.hidden = next === null;
+  }
+  async function load(older) {
+    const q = packetQuery(params);
+    q.set('limit', '30');
+    if (params.get('empty') === '1') q.set('empty', 'true');
+    if (older && next !== null) q.set('before_id', String(next));
+    try {
+      const res = await api(`/winlink?${q}`);
+      if (older || !loaded) next = res.next_before_id;
+      loaded = true;
+      show(res.items);
+    } catch (e) {
+      status.hidden = false; status.textContent = e.message;
+    }
+  }
+  more.onclick = async () => { more.disabled = true; await load(true); more.disabled = false; };
+  load(false);
+  return params.get('until') ? null : whenStored('packets', () => load(false));
 }
 
 // ----- FT8 -----
