@@ -24,7 +24,7 @@ import tempfile
 import time
 import urllib.request
 
-NODE = os.environ.get("NODE", "1999")
+NODE = os.environ.get("NODE", "41759")
 STATS = "/run/scanner-stats.sock"
 PHONE = "/run/phone-status.sock"
 STATUS = "http://127.0.0.1:8080/api/v1/status"

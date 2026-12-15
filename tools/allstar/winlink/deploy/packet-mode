@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 
-NODE = os.environ.get("NODE", "1999")
+NODE = os.environ.get("NODE", "41759")
 PACKET_NODE = os.environ.get("PACKET_NODE", "1998")
 TARGET = "winlink-gw.target"
 ASTERISK = "/usr/sbin/asterisk"
