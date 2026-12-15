@@ -69,8 +69,10 @@ def on():
 
 
 def off(from_service=False):
-    if from_service and not active():
-        return 0  # `packet-mode off` is already taking it down
+    if from_service and (os.environ.get("SERVICE_RESULT") != "success" or not active()):
+        # A crash (systemd restarts it) mustn't key the radio, and when
+        # `packet-mode off` is already taking it down there's nothing to do.
+        return 0
     rpt(f"ilink 1 {PACKET_NODE}")
     if from_service:
         # The gateway exited by itself (idle): take the modem down too.
