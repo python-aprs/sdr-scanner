@@ -53,6 +53,10 @@ def challenge_response(challenge: str, password: str, variant: str = "rmsgw") ->
     return text[-8:]
 
 
+class Unreachable(Exception):
+    """No CMS could be reached at all (as opposed to one refusing us)."""
+
+
 class LoginError(Exception):
     pass
 
@@ -191,6 +195,7 @@ async def login(
     global _working_variant
     variants = [_working_variant] if _working_variant else list(VARIANTS)
     errors = []
+    refused = False
     for server in servers:
         for variant in variants:
             try:
@@ -198,6 +203,7 @@ async def login(
             except LoginError as e:
                 log.warning("%s login as %s (%s): %s", server, usercall, variant, e)
                 errors.append(f"{server}: {e}")
+                refused = True
                 continue
             except (TimeoutError, OSError, asyncio.IncompleteReadError) as e:
                 log.warning("%s: %r", server, e)
@@ -207,4 +213,7 @@ async def login(
                 log.info("CMS accepted the %s login response", variant)
                 _working_variant = variant
             return session
-    raise LoginError("; ".join(errors) or "no CMS servers")
+    message = "; ".join(errors) or "no CMS servers"
+    if refused:
+        raise LoginError(message)
+    raise Unreachable(message)
