@@ -67,6 +67,26 @@ and in the node's `[functions]`:
 ```ini
 81 = cmd,/usr/local/bin/node-report network
 82 = cmd,/usr/local/bin/node-report scanner
+83 = cmd,/usr/local/bin/node-report phone
+```
+
+`node-report phone` is for a site whose internet is an Android phone tethered
+by USB to an OpenWrt router. It speaks the phone's battery, charging state,
+temperature (Celsius), LTE signal and uptime. `phone-status` gets them with adb
+on the router, over ssh, so it needs:
+
+- `adb` on the router (`opkg install adb`), and USB debugging on the phone.
+- `Host router` in the ssh config of the user in `phone-status@.service`.
+- The phone's approval ("Always allow from this computer"). On a big-endian
+  router (MIPS, such as ath79), adb 5.0.2 writes `/root/.android/adbkey.pub`
+  byte-swapped, and the approval is then lost at every reconnect. The file must
+  start with `QAAAA`; if it starts with `AAAAQ`, swap the bytes of each 32-bit
+  word of the decoded key, and approve again.
+
+```sh
+sudo install -m 755 phone-status /usr/local/bin/
+sudo install -m 644 phone-status.socket phone-status@.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now phone-status.socket
 ```
 
 Don't use Piper (`asl3-tts`) for speech on a Pi 4 that is also scanning: one

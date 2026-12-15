@@ -1,0 +1,12 @@
+[Unit]
+Description=Tethered phone status report
+
+[Service]
+# The user whose ssh config has "router".
+User=scanner
+Nice=19
+ExecStart=/usr/local/bin/phone-status
+StandardInput=null
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=20

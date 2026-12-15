@@ -1,0 +1,14 @@
+# Lets the node (asterisk) ask for the phone's state without a login on the
+# router: each connection gets one `phone-status` report.
+[Unit]
+Description=Tethered phone status for the AllStarLink node
+
+[Socket]
+ListenStream=/run/phone-status.sock
+SocketGroup=asterisk
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target
