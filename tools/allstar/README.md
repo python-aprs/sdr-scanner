@@ -43,6 +43,19 @@ Restart Asterisk. The scanner logs `node feed connected`.
 The audio choice relies on `duplex = 0` or `1` (a simplex radio): with a
 repeater's duplex, app_rpt streams only the transmit side.
 
+## Node number and registration
+
+The node is public AllStarLink node 41759. The scripts here default to it.
+Set `NODE` in their environment for another node. It registers over HTTP:
+`register => 41759:<password>@register.allstarlink.org` in
+`/etc/asterisk/rpt_http_registrations.conf`, with `bindaddr = 0.0.0.0` in
+`iax.conf`.
+
+The site's internet is a phone on a carrier NAT (CGNAT), so no port can be
+forwarded to it. Registration and links that the node places out (`*3<node>`)
+work, but other nodes can't connect in. To allow that, the node needs a tunnel
+to a host that has a public address.
+
 ## Node page
 
 With `--allstar-node`, the web UI gets a **Node** page: whether the node is
@@ -73,7 +86,7 @@ scanner's `--out` folder, `~/out/.env`:
 SCANNER_AMI_SECRET=<the same string>
 ```
 
-and add `--allstar-node <node number>` to `scanner serve` (`--ami` and
+and add `--allstar-node 41759` (the node number) to `scanner serve` (`--ami` and
 `--ami-user` default to `127.0.0.1:5038` and `scanner`). For callsigns and
 locations of linked nodes, give it the AllStarLink node list with
 `--node-names`; it is read again when it changes, so a daily timer can

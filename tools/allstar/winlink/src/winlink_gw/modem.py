@@ -155,7 +155,7 @@ class Modem:
 
     def read_feed(self) -> None:
         """Receive audio from scanner-feed.py (the node's outstream: raw
-        8 kHz s16le, all the time). Unlike audio over the 1999-1998 link, it
+        8 kHz s16le, all the time). Unlike audio over the 41759-1998 link, it
         isn't cut off when the node's squelch closes. It also carries our
         own transmissions, which are dropped here."""
         while True:
