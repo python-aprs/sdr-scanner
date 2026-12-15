@@ -158,6 +158,6 @@ def test_session_through_gateway(tmp_path):
     print(f"room: {room.packets} packets, {room.dropped} dropped")
     assert banner.startswith(f"{GW} - Winlink RMS gateway (CN87)\r".encode())
     assert b"[WL2K-5.0-B2FWIHJM$]" in banner and b";;;;;;" not in banner
-    assert fake.refused == 1  # rmsgw's byte order first, then wl2k's
+    assert fake.refused == 0  # wl2k-go's byte order is tried first
     assert fake.logins == [f"{USER} {GW}"]
     assert echoed == payload

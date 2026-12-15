@@ -21,8 +21,7 @@ radio ── node 1999 ══ link ══ node 1998 (chan_usrp) ── UDP ─�
 - **winlink-gw** (`gateway.py`) answers AX.25 connections to the gateway
   callsign. It logs each caller in to the CMS with Secure Gateway Login
   (`cms.py`, after the Linux RMS Gateway) and passes bytes both ways. The
-  AX.25 connected mode is `ax253.link` over `kiss3`. That's in ax253 PR 40,
-  which isn't released yet, so `pyproject.toml` pins its commit.
+  AX.25 connected mode is `ax253.link` over `kiss3`. That's new in ax253 0.3.0.
 
 ## Install (scanner3)
 
