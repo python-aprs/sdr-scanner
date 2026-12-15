@@ -1,2 +1,5 @@
 # Lets DTMF commands (run by Asterisk) turn packet mode on and off.
 asterisk ALL=(root) NOPASSWD: /usr/bin/systemctl start winlink-gw.target, /usr/bin/systemctl --no-block stop winlink-gw.target
+# packet-mode on/off retune the radio and restart Asterisk in their own unit,
+# so the restart doesn't kill them (Asterisk runs them for DTMF).
+asterisk ALL=(root) NOPASSWD: /usr/bin/systemd-run --no-block --collect --unit=packet-mode-switch /usr/local/bin/packet-mode switch on, /usr/bin/systemd-run --no-block --collect --unit=packet-mode-switch /usr/local/bin/packet-mode switch off
