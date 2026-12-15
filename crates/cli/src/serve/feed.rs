@@ -27,10 +27,20 @@
 //! second: after [`SILENCE`] without one the connection is closed, so a node
 //! that hangs can't leave the scanner paused. There is no login, so keep the
 //! address on loopback.
+//!
+//! The node's audio also goes through the AFSK1200 decoder, so packets on
+//! the node's channel are stored like those decoded off the air. A packet
+//! burst is muted from its preamble, as [`AutoDetect`] does for the
+//! scanner's own channels, and an over that is only packet is not recorded
+//! as audio.
+//!
+//! [`AutoDetect`]: scanner_core::demod::AutoDetect
 
 use anyhow::{Context, Result};
+use scanner_core::afsk::AfskDecoder;
 use scanner_core::config::{Mode, Slot, SlotOrigin};
-use scanner_core::scanner::{LiveAudio, Output, Scanner, TxEnd, TxStart};
+use scanner_core::demod::KEEP_FM_SECS;
+use scanner_core::scanner::{LiveAudio, Output, Packet, Scanner, TxEnd, TxStart};
 use scanner_core::units::Hz;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -50,6 +60,14 @@ const RECEIVING: u8 = 1;
 const TRANSMITTING: u8 = 2;
 /// Half-width of the range not recorded off the air while a node sends it.
 const OWN_HALF_HZ: f64 = 7.5e3;
+/// Audio muted back from a packet preamble: the flags heard before it was
+/// recognized.
+const PREAMBLE_LEAD_IN_SECS: f64 = 0.1;
+/// A packet burst stays muted this long after its last preamble or frame,
+/// unless the over ends first. A full-length AX.25 frame at 1200 baud is
+/// about 2.5 s; should voice ever pass for a preamble, this is all of it
+/// that is lost.
+const BURST_MAX_SECS: f64 = 3.0;
 
 #[derive(Debug)]
 enum Msg {
@@ -74,6 +92,13 @@ struct Over {
     /// Audio held until the over reaches the minimum length.
     pending: Vec<f32>,
     samples: u64,
+    /// Samples not muted as packet.
+    heard: u64,
+    /// Packet with too little else to keep as audio: no longer recorded or
+    /// played.
+    packet: bool,
+    /// In a packet burst.
+    muting: bool,
     open: bool,
     /// Announced to live listeners.
     live: bool,
@@ -88,6 +113,17 @@ pub struct Feed {
     hold_until: Option<SystemTime>,
     over: Option<Over>,
     live: Vec<LiveAudio>,
+    packets: Packets,
+}
+
+/// Packet decoding of the node's audio.
+struct Packets {
+    afsk: AfskDecoder,
+    /// Samples given to `afsk`, and its preambles seen so far.
+    n: u64,
+    preambles: u64,
+    /// While a packet burst is muted: `n` at its last preamble or frame.
+    burst: Option<u64>,
 }
 
 impl Feed {
@@ -113,6 +149,12 @@ impl Feed {
             hold_until: None,
             over: None,
             live: Vec::new(),
+            packets: Packets {
+                afsk: AfskDecoder::new(RATE as f64),
+                n: 0,
+                preambles: 0,
+                burst: None,
+            },
         }
     }
 
@@ -193,15 +235,31 @@ impl Feed {
                 start_sample: scanner.stats().samples,
                 pending: Vec::new(),
                 samples: 0,
+                heard: 0,
+                packet: false,
+                muting: false,
                 open: false,
                 live: false,
                 record: slot.record && !scanner.is_locked_out(freq),
             }
         });
+        // Packets come out whether or not the channel is recorded, as on an
+        // afsk1200 slot (which never records audio).
+        let burst = self.packets.decode(&slot, at, &samples, out);
         if !over.record || samples.is_empty() {
             return;
         }
         over.samples += samples.len() as u64;
+        let mut samples = samples;
+        if burst {
+            over.mute(&mut samples, &mut self.live, out);
+        } else {
+            over.muting = false;
+            over.heard += samples.len() as u64;
+        }
+        if over.packet {
+            return;
+        }
         if live {
             if !over.live {
                 over.live = true;
@@ -218,7 +276,7 @@ impl Feed {
             });
         }
         over.pending.extend(samples);
-        if !over.open && over.samples as f64 >= min_len * RATE as f64 {
+        if !over.open && over.heard as f64 >= min_len * RATE as f64 {
             over.open = true;
             out.push(Output::Open(TxStart {
                 id: over.id,
@@ -238,6 +296,7 @@ impl Feed {
 
     /// End the over in progress, if there is one.
     pub fn end_over(&mut self, out: &mut Vec<Output>) {
+        self.packets.burst = None;
         let Some(o) = self.over.take() else { return };
         if o.live {
             self.live.push(LiveAudio::End { id: o.id });
@@ -266,6 +325,73 @@ impl Feed {
     pub fn active(&self) -> Option<(f64, f64)> {
         let o = self.over.as_ref().filter(|o| o.record)?;
         Some((self.freq?, o.samples as f64 / RATE as f64))
+    }
+}
+
+impl Packets {
+    /// Decode `samples` (received at `at`) for packets, put the frames into
+    /// `out`, and say whether they are part of a packet burst.
+    fn decode(
+        &mut self,
+        slot: &Slot,
+        at: SystemTime,
+        samples: &[f32],
+        out: &mut Vec<Output>,
+    ) -> bool {
+        self.afsk.push(samples);
+        self.n += samples.len() as u64;
+        if self.afsk.preambles > self.preambles {
+            self.preambles = self.afsk.preambles;
+            self.burst = Some(self.n);
+        }
+        for d in self.afsk.take() {
+            self.burst = Some(self.n);
+            let ago =
+                Duration::from_secs_f64(self.n.saturating_sub(d.at_sample) as f64 / RATE as f64);
+            out.push(Output::Packet(Packet {
+                slot: Slot {
+                    mode: Mode::Afsk1200,
+                    ..slot.clone()
+                },
+                time: at.checked_sub(ago).unwrap_or(at),
+                frame: d.frame,
+            }));
+        }
+        if self
+            .burst
+            .is_some_and(|b| self.n - b >= (BURST_MAX_SECS * RATE as f64) as u64)
+        {
+            self.burst = None;
+        }
+        self.burst.is_some()
+    }
+}
+
+impl Over {
+    /// Mute `samples`, part of a packet burst. On the burst's first block,
+    /// also mute the lead-in still held back; if there is too little else
+    /// in the over to keep, stop recording and playing it.
+    fn mute(&mut self, samples: &mut [f32], live: &mut Vec<LiveAudio>, out: &mut Vec<Output>) {
+        samples.fill(0.0);
+        if self.packet || std::mem::replace(&mut self.muting, true) {
+            return;
+        }
+        let lead = (PREAMBLE_LEAD_IN_SECS * RATE as f64) as usize;
+        let from = self.pending.len().saturating_sub(lead);
+        self.heard = self
+            .heard
+            .saturating_sub((self.pending.len() - from) as u64);
+        self.pending[from..].fill(0.0);
+        if (self.heard as f64) < KEEP_FM_SECS * RATE as f64 {
+            self.packet = true;
+            self.pending.clear();
+            if std::mem::take(&mut self.live) {
+                live.push(LiveAudio::End { id: self.id });
+            }
+            if std::mem::take(&mut self.open) {
+                out.push(Output::Discard { id: self.id });
+            }
+        }
     }
 }
 
@@ -453,6 +579,138 @@ mod tests {
         f.run(&mut s, 0.3, false, &mut out);
         assert!(out.is_empty() && f.active().is_none());
         assert!(s.paused(), "still pauses for the transmitter");
+    }
+
+    fn addr(call: &str, ssid: u8, last: bool) -> Vec<u8> {
+        let mut v: Vec<u8> = format!("{call:<6}").bytes().map(|c| c << 1).collect();
+        v.push(0x60 | (ssid << 1) | last as u8);
+        v
+    }
+
+    /// A UI frame as 8 kHz AFSK1200 audio: 30 flags of preamble, then the
+    /// frame, stuffed, with its FCS, NRZI coded.
+    fn afsk(info: &str) -> Vec<f32> {
+        let mut frame = addr("WLNK", 0, false);
+        frame.extend(addr("KF7HVM", 9, true));
+        frame.extend([0x03, 0xf0]);
+        frame.extend(info.bytes());
+        frame.extend(scanner_core::afsk::fcs(&frame).to_le_bytes());
+        let flag = |bits: &mut Vec<bool>| (0..8).for_each(|i| bits.push((0x7e >> i) & 1 == 1));
+        let mut bits = Vec::new();
+        (0..30).for_each(|_| flag(&mut bits));
+        let mut ones = 0;
+        for b in frame {
+            for i in 0..8 {
+                let bit = (b >> i) & 1 == 1;
+                bits.push(bit);
+                ones = if bit { ones + 1 } else { 0 };
+                if ones == 5 {
+                    bits.push(false);
+                    ones = 0;
+                }
+            }
+        }
+        (0..3).for_each(|_| flag(&mut bits));
+        let (mut mark, mut ph, mut out) = (true, 0.0f64, Vec::new());
+        let spb = RATE as f64 / 1200.0;
+        for (k, b) in bits.into_iter().enumerate() {
+            mark ^= !b;
+            let f = if mark { 1200.0 } else { 2200.0 };
+            while (out.len() as f64) < (k + 1) as f64 * spb {
+                ph += std::f64::consts::TAU * f / RATE as f64;
+                out.push(0.5 * ph.sin() as f32);
+            }
+        }
+        out
+    }
+
+    /// Send `audio` in 100 ms frames, as scanner-feed.py does.
+    fn send_audio(tx: &Sender<Msg>, flags: u8, audio: &[f32]) {
+        for c in audio.chunks(800) {
+            tx.send(Msg::Frame {
+                at: SystemTime::now(),
+                flags,
+                samples: c.to_vec(),
+            })
+            .unwrap();
+        }
+    }
+
+    fn packets(out: &[Output]) -> Vec<String> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Packet(p) => {
+                    assert_eq!((p.slot.freq, p.slot.mode), (FREQ, Mode::Afsk1200));
+                    Some(p.frame.tnc2())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn live_audio(live: &[LiveAudio]) -> Vec<f32> {
+        live.iter()
+            .flat_map(|l| match l {
+                LiveAudio::Audio { samples, .. } => samples.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn decodes_packets_and_does_not_record_or_play_them() {
+        let (tx, mut f) = feed();
+        let (mut s, mut out) = (scanner(), Vec::new());
+        let mut audio = vec![0.0; 1600];
+        audio.extend(afsk("hello"));
+        audio.extend(vec![0.0; 800]);
+        send_audio(&tx, RECEIVING, &audio);
+        send(&tx, 0, 0);
+        // And what the node sends.
+        send_audio(&tx, TRANSMITTING, &afsk("there"));
+        send(&tx, 0, 0);
+        f.run(&mut s, 0.3, true, &mut out);
+        assert_eq!(
+            packets(&out),
+            ["KF7HVM-9>WLNK:hello", "KF7HVM-9>WLNK:there"]
+        );
+        assert!(
+            !out.iter()
+                .any(|o| matches!(o, Output::Open(_) | Output::Close(_))),
+            "not recorded as audio"
+        );
+        let live = f.take_live();
+        let tones = live_audio(&live).iter().filter(|x| **x != 0.0).count();
+        assert!(tones <= 800, "{tones} samples of packet played");
+        assert!(matches!(live.last(), Some(LiveAudio::End { .. })));
+    }
+
+    #[test]
+    fn mutes_a_packet_after_voice_and_keeps_the_voice() {
+        let (tx, mut f) = feed();
+        let (mut s, mut out) = (scanner(), Vec::new());
+        let voice: Vec<f32> = (0..16000).map(|i| 0.3 * (i as f32 * 0.3).sin()).collect();
+        let mut audio = voice.clone();
+        let packet_at = audio.len();
+        audio.extend(afsk("after voice"));
+        send_audio(&tx, RECEIVING, &audio);
+        send(&tx, 0, 0);
+        f.run(&mut s, 0.3, true, &mut out);
+        assert_eq!(packets(&out), ["KF7HVM-9>WLNK:after voice"]);
+        assert_eq!(secs_of(&out), [audio.len() as f64 / RATE as f64]);
+        let recorded: Vec<f32> = out
+            .iter()
+            .flat_map(|o| match o {
+                Output::Audio { samples, .. } => samples.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(recorded.len(), audio.len());
+        assert_eq!(recorded[..1000], voice[..1000]);
+        // The preamble is recognized within a frame or two of audio.
+        let tail = &recorded[packet_at + 1600..];
+        assert!(tail.iter().all(|x| *x == 0.0), "packet muted");
+        assert_eq!(live_audio(&f.take_live()), recorded);
     }
 
     #[test]

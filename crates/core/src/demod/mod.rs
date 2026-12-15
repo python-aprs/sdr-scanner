@@ -25,7 +25,7 @@ mod ysf;
 
 pub use afsk::AfskPacket;
 pub use audio::{Levels, SquelchGate};
-pub use auto::AutoDetect;
+pub use auto::{AutoDetect, KEEP_FM_SECS};
 pub use dmr::DmrVoice;
 pub use dstar::DstarVoice;
 pub use nbfm::NbfmVoice;

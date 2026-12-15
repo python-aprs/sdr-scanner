@@ -317,6 +317,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what only admins can use.
 const NEWS = [
+  { date: '2026-12-15', title: 'Packets on the AllStar node’s channel', help: 'modes', prs: [82],
+    text: 'Packets on 144.960, which the scanner takes from the AllStar node, are now decoded and listed on the Packets page, sent and received. Live listening no longer plays them as screech, and they are not saved as recordings.' },
   { date: '2026-12-13', title: 'Winlink mail', help: 'winlink', prs: [79],
     text: 'The Packets page can show the email stations pass over Winlink: sender, recipients, subject, text and attachments, as far as the scanner heard them. Packets that carry no text now say what they are, such as connect or ack.' },
   { date: '2026-12-04', title: 'Help and What’s new', help: 'start', prs: [75],
