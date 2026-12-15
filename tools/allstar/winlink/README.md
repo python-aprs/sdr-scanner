@@ -49,6 +49,31 @@ In `/etc/asterisk/modules.conf`, change `noload = chan_usrp.so` to
 `/etc/winlink-gw/env` holds the gateway callsign, the grid square, and the
 gateway callsign's Winlink password (`WINLINK_GW_PASSWORD`).
 
+## Tones
+
+The node normally wants a CTCSS tone (114.8 Hz) to receive and sends it when
+it transmits. In packet mode it hears everything (carrier squelch, since
+Winlink clients rarely send a tone) and transmits with 167.9 Hz instead, so
+people who use the node can set their tone squelch to 114.8 and not hear the
+packet bursts. Set the normal tones in the node's stanza of
+`/etc/asterisk/usbradio.conf`:
+
+```ini
+ctcssfrom = dsp               ; decode CTCSS from the receive audio
+rxctcssfreqs = 114.8
+txctcssfreqs = 114.8          ; one per rxctcssfreqs entry
+txctcssdefault = 114.8
+txctcssadj = 200              ; tone level (tune setting); 0 sends no tone
+```
+
+chan_usbradio can't change a running channel's transmit tone, so
+`packet-mode` writes `rxctcssoverride`, `txctcssdefault`, `txctcssfreqs` and
+`txoffdelay` into that stanza and restarts Asterisk, both on the way in and on
+the way out (a few seconds off the air each time). The normal values are kept
+in `/var/lib/packet-mode/usbradio-normal` until packet mode ends. The tones
+and the stanza come from `PACKET_TONE` and `NODE` (or `RADIO_DEVICE`) in the
+environment of `packet-mode`.
+
 ## Receive audio
 
 Audio that crosses the 1999 to 1998 link is cut off when 1999's squelch
@@ -66,7 +91,7 @@ IAX user (`jitterbuffer = no`) helps but isn't enough by itself.
 - **TXDELAY** in `direwolf.conf` has to cover app_rpt keying the radio.
 - **`txoffdelay`** in usbradio.conf makes the node deaf for that many 20 ms
   frames after it transmits. At 60 that's 1.2 s, long enough to miss a
-  quick reply.
+  quick reply, so packet mode uses `PACKET_TXOFFDELAY` (15).
 - **The TX guard** has to allow many short keyups a minute while packet mode
   is on.
 
