@@ -136,7 +136,12 @@ def test_session_through_gateway(tmp_path):
         fake = FakeCms()
         port = await fake.start()
         args = argparse.Namespace(
-            call=GW, cms=[f"127.0.0.1:{port}"], grid="CN87", banner=None, idle_exit=0
+            call=GW,
+            cms=[f"127.0.0.1:{port}"],
+            grid="CN87",
+            banner=None,
+            idle_exit=0,
+            post_office="off",
         )
         gw = Gateway(args, PASSWORD)
         gw.servers = [cms.CmsServer("127.0.0.1", port)]

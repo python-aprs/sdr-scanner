@@ -17,6 +17,7 @@ test = ["pytest>=8"]
 [project.scripts]
 winlink-gw = "winlink_gw.gateway:main"
 winlink-modem = "winlink_gw.modem:main"
+winlink-po = "winlink_gw.postoffice:cli"
 
 [build-system]
 requires = ["hatchling"]

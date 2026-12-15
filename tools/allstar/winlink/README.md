@@ -49,6 +49,26 @@ In `/etc/asterisk/modules.conf`, change `noload = chan_usrp.so` to
 `/etc/winlink-gw/env` holds the gateway callsign, the grid square, and the
 gateway callsign's Winlink password (`WINLINK_GW_PASSWORD`).
 
+## Post office mode
+
+When no CMS can be reached (the site's only uplink is a phone), the gateway
+answers B2F itself instead of hanging up, like RMS Relay's post office:
+
+- Every message a station sends is accepted and kept in
+  `/var/lib/winlink-gw/postoffice.sqlite`.
+- Mail for a callsign (`W7DG`, `W7DG@winlink.org`) is handed over when that
+  station connects to the gateway, as itself or by asking for the account
+  with `;FW` (Winlink Express and Pat do this for extra accounts).
+- Mail for anything else (email addresses, stations that never connect
+  here) stays on the Pi and expires after `--keep-days` (30). It is not
+  sent on to the CMS later. `winlink-po --store ... [--waiting]` lists it.
+
+`--post-office fallback` (the default) does this only when every CMS is
+unreachable; a CMS that refuses the login still gets the "Sorry" and a hang
+up. `--post-office always` answers every connection locally (no password
+needed), and `off` turns it off. The B2F side (`postoffice.py`, `lzhuf.py`)
+follows wl2k-go, and the tests run wl2k-go's own client against it.
+
 ## Receive audio
 
 Audio that crosses the 1999 to 1998 link is cut off when 1999's squelch
@@ -73,7 +93,7 @@ IAX user (`jitterbuffer = no`) helps but isn't enough by itself.
 ## Tests
 
 ```sh
-uv run --extra test pytest            # unit tests; test_e2e skips without direwolf
+uv run --extra test pytest            # test_e2e skips without direwolf, the wl2k-go tests without Go
 WINLINK_E2E_LOSS=0.002 uv run --extra test pytest -s tests/test_e2e.py
 ```
 

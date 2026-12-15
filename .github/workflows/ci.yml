@@ -90,6 +90,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      # test_postoffice builds wl2k-go's B2F client (what Pat uses) from tests/b2fclient.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/allstar/winlink/tests/b2fclient/go.mod
+          cache-dependency-path: tools/allstar/winlink/tests/b2fclient/go.sum
       - run: uvx ruff check src tests
       - run: uvx ruff format --check src tests
       # test_e2e needs direwolf and takes minutes; it's skipped here.

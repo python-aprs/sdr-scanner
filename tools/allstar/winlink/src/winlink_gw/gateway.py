@@ -7,6 +7,11 @@ under its own callsign, then bytes are passed both ways untouched, as the
 Linux RMS Gateway does. The gateway's Winlink password comes from the
 WINLINK_GW_PASSWORD environment variable (an EnvironmentFile in systemd).
 
+When no CMS can be reached, it answers B2F itself instead (post office
+mode, see postoffice.py): mail is kept on the gateway and handed to each
+addressed callsign when that station connects. --post-office always does
+that for every connection; off hangs up as before.
+
 With --idle-exit, it exits after that many minutes without a connection,
 which stops packet mode (see packet-mode).
 """
@@ -23,7 +28,7 @@ import time
 import kiss
 from ax253.link import LinkConfig, LinkEndpoint
 
-from . import cms
+from . import cms, postoffice
 
 log = logging.getLogger("winlink_gw")
 
@@ -39,6 +44,12 @@ class Gateway:
         self.servers = [cms.CmsServer.parse(s) for s in args.cms]
         self.last_activity = time.monotonic()
         self.sessions = 0
+        self.store: postoffice.Store | None = None
+        if args.post_office != "off":
+            os.makedirs(os.path.dirname(os.path.abspath(args.store)), exist_ok=True)
+            self.store = postoffice.Store(args.store)
+            if n := self.store.expire(args.keep_days):
+                log.info("post office: expired %d messages", n)
 
     def greeting(self) -> bytes:
         text = f"{self.gwcall} - Winlink RMS gateway"
@@ -59,11 +70,24 @@ class Gateway:
         self.last_activity = started
         log.info("%s connected", user)
         writer.write(self.greeting())
+        if self.args.post_office == "always":
+            await self.post_office(reader, writer, user, started)
+            return
         try:
             session = await cms.login(self.servers, user, self.gwcall, self.password)
+        except cms.Unreachable as e:
+            log.error("%s: no CMS: %s", user, e)
+            if self.store is not None:
+                writer.write(b"The Winlink CMS can't be reached: this is the post office.\r")
+                await self.post_office(reader, writer, user, started)
+                return
+            writer.write(b"*** Sorry, no connection to the Winlink CMS. Try later.\r")
+            await self._hang_up(writer)
+            self.sessions -= 1
+            return
         except cms.LoginError as e:
             log.error("%s: no CMS login: %s", user, e)
-            writer.write(b"*** Sorry, no connection to the Winlink CMS. Try later.\r")
+            writer.write(b"*** Sorry, the Winlink CMS refused the login. Try later.\r")
             await self._hang_up(writer)
             self.sessions -= 1
             return
@@ -112,6 +136,22 @@ class Gateway:
                 cms_out,
             )
 
+    async def post_office(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        user: str,
+        started: float,
+    ) -> None:
+        assert self.store is not None
+        try:
+            await postoffice.serve(reader, writer, self.store, self.gwcall, user)
+        finally:
+            await self._hang_up(writer)
+            self.sessions -= 1
+            self.last_activity = time.monotonic()
+            log.info("%s done after %.0f s (post office)", user, time.monotonic() - started)
+
     async def _hang_up(self, writer: asyncio.StreamWriter) -> None:
         """DISC once everything written is acknowledged, or give up waiting."""
         writer.close()
@@ -141,6 +181,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--grid", default="", help="grid square for the greeting")
     p.add_argument("--banner", help="file of extra lines for the greeting")
+    p.add_argument(
+        "--post-office",
+        choices=["off", "fallback", "always"],
+        default="fallback",
+        help="answer B2F locally: when no CMS can be reached (default), always, or never",
+    )
+    p.add_argument(
+        "--store",
+        default="/var/lib/winlink-gw/postoffice.sqlite",
+        help="post office mail file",
+    )
+    p.add_argument("--keep-days", type=float, default=30, help="post office mail expiry")
     p.add_argument("--paclen", type=int, default=128, help="bytes per I frame")
     p.add_argument("--window", type=int, default=4, help="I frames outstanding (1-7)")
     p.add_argument("--t1", type=float, default=6.0, help="base retry time, seconds")
@@ -199,7 +251,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.verbose:
         logging.getLogger("ax253.link").setLevel(logging.DEBUG)
     password = os.environ.get("WINLINK_GW_PASSWORD", "")
-    if not password:
+    if not password and args.post_office != "always":
         sys.exit("set WINLINK_GW_PASSWORD to the gateway callsign's Winlink password")
     try:
         asyncio.run(amain(args, password))
