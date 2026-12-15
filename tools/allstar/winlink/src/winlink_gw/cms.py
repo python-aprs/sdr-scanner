@@ -30,7 +30,9 @@ SALT = bytes(
 )  # fmt: skip
 
 KEEPALIVE = b";;;;;;\r\n"
-VARIANTS = ("rmsgw", "wl2k")
+# wl2k-go's byte order is the one the CMS accepted on air (2026-12-15);
+# rmsgw's reading was refused "Incorrect password". It stays as a fallback.
+VARIANTS = ("wl2k", "rmsgw")
 
 
 def challenge_response(challenge: str, password: str, variant: str = "rmsgw") -> str:
