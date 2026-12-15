@@ -62,27 +62,54 @@ def active():
     return run("systemctl", "is-active", "--quiet", TARGET).returncode == 0
 
 
-def speak(text):
+def beeps(path, freqs):
+    """Write short beeps to an 8 kHz WAV: the announcement when there's no TTS."""
+    import math
+    import struct
+    import wave
+
+    rate, samples = 8000, []
+    for f in freqs:
+        n = int(rate * 0.15)
+        samples += [int(8000 * math.sin(2 * math.pi * f * i / rate)) for i in range(n)]
+        samples += [0] * int(rate * 0.08)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return len(samples) / rate
+
+
+def speak(text, freqs):
+    """Say `text` on the radio with pico2wave, or play `freqs` as beeps if
+    there's no pico2wave/sox (pico is in Debian non-free: libttspico-utils)."""
     with tempfile.TemporaryDirectory(prefix="packet-mode-") as d:
+        os.chmod(d, 0o755)  # Asterisk reads the file
         try:
-            subprocess.run(["pico2wave", "-l", "en-US", "-w", f"{d}/s.wav", text], check=True)
+            subprocess.run(["pico2wave", "-l", "en-US", "-w", f"{d}/t.wav", text], check=True)
             subprocess.run(
-                ["sox", f"{d}/s.wav", "-r", "8000", "-c", "1", "-t", "ul", f"{d}/s.ulaw", "gain", "-n", "-4"],
-                check=True, stderr=subprocess.DEVNULL,
+                ["sox", f"{d}/t.wav", "-r", "8000", "-c", "1", "-b", "16", f"{d}/s.wav"]
+                + ["gain", "-n", "-4"],
+                check=True,
+                stderr=subprocess.DEVNULL,
             )
-        except (OSError, subprocess.CalledProcessError):
-            return
+            secs = os.path.getsize(f"{d}/s.wav") / 16000
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(f"packet-mode: no TTS ({e}), beeping instead", file=sys.stderr)
+            secs = beeps(f"{d}/s.wav", freqs)
+        os.chmod(f"{d}/s.wav", 0o644)
         run(ASTERISK, "-rx", f"rpt localplay {NODE} {d}/s")
-        time.sleep(os.path.getsize(f"{d}/s.ulaw") / 8000 + 1)
+        time.sleep(secs + 1)
 
 
 def on():
     r = systemctl("start", TARGET)
     if r.returncode != 0:
         print(r.stderr, file=sys.stderr)
-        speak("Packet gateway failed to start.")
+        speak("Packet gateway failed to start.", [400, 400, 400])
         return 1
-    speak("Packet gateway on.")
+    speak("Packet gateway on.", [600, 900, 1200])
     if not os.path.exists(SAVED_TXOFFDELAY):
         normal = txoffdelay()
         if normal is not None:
@@ -110,7 +137,7 @@ def off(from_service=False):
         run("systemctl", "--no-block", "stop", TARGET)
     else:
         systemctl("--no-block", "stop", TARGET)
-    speak("Packet gateway off.")
+    speak("Packet gateway off.", [1200, 900, 600])
     return 0
 
 
