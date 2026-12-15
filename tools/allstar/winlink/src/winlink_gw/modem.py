@@ -118,6 +118,9 @@ class Modem:
         self.fifo_lock = threading.Lock()
         self.fifo_data: list[bytes] = []
         self.rx_packets = self.tx_packets = 0
+        self.burst_frames = 0  # the burst being heard now, for the log
+        self.burst_peak = 0
+        self.burst_sq = 0.0
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         host, _, port = args.listen.rpartition(":")
         self.sock.bind((host or "127.0.0.1", int(port)))
@@ -141,9 +144,29 @@ class Modem:
                 continue  # an unkey, or text
             self.rx_packets += 1
             self.last_heard = time.monotonic()
+            x = np.frombuffer(audio, "<i2").astype(np.float64)
+            self.burst_frames += 1
+            self.burst_peak = max(self.burst_peak, int(np.abs(x).max()))
+            self.burst_sq += float(np.dot(x, x))
             self.rx.append(audio)
             while len(self.rx) > MAX_RX_QUEUE:
                 self.rx.popleft()
+
+    def log_burst(self, now: float) -> None:
+        """Log each burst heard from the node once it ends: whether audio
+        arrives at all, and at what level, is the first question on air."""
+        if not self.burst_frames or now - self.last_heard < 0.5:
+            return
+        rms = (self.burst_sq / (self.burst_frames * FRAME)) ** 0.5
+        log.info(
+            "heard %d ms from the node: peak %d, rms %d (of 32767, before --rx-gain %g)",
+            self.burst_frames * 20,
+            self.burst_peak,
+            rms,
+            self.args.rx_gain,
+        )
+        self.burst_frames = self.burst_peak = 0
+        self.burst_sq = 0.0
 
     def feed_direwolf(self, stdin) -> None:
         if self.rx:
@@ -280,6 +303,7 @@ class Modem:
             if now - next_tick > 5 * TICK:
                 next_tick = now
             next_tick += TICK
+            self.log_burst(now)
             self.take_tx_audio()
             self.send_node()
             try:
