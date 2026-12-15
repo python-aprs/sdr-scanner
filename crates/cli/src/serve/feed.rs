@@ -27,10 +27,17 @@
 //! second: after [`SILENCE`] without one the connection is closed, so a node
 //! that hangs can't leave the scanner paused. There is no login, so keep the
 //! address on loopback.
+//!
+//! The node's audio also goes through an AFSK1200 decoder, as a packet
+//! slot's would: AX.25 frames heard or sent on the node's channel (a
+//! Winlink gateway on the node, say) come out as packets. An over in which
+//! a frame decoded is packet traffic, so its audio recording is thrown away
+//! rather than kept as FM, as on an `auto` slot.
 
 use anyhow::{Context, Result};
+use scanner_core::afsk::AfskDecoder;
 use scanner_core::config::{Mode, Slot, SlotOrigin};
-use scanner_core::scanner::{LiveAudio, Output, Scanner, TxEnd, TxStart};
+use scanner_core::scanner::{LiveAudio, Output, Packet, Scanner, TxEnd, TxStart};
 use scanner_core::units::Hz;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -78,6 +85,8 @@ struct Over {
     /// Announced to live listeners.
     live: bool,
     record: bool,
+    /// AX.25 frames decoded in it: packet traffic, not kept as audio.
+    packets: u32,
 }
 
 pub struct Feed {
@@ -88,6 +97,8 @@ pub struct Feed {
     hold_until: Option<SystemTime>,
     over: Option<Over>,
     live: Vec<LiveAudio>,
+    /// Packets in the node's audio, received and sent.
+    afsk: AfskDecoder,
 }
 
 impl Feed {
@@ -113,6 +124,7 @@ impl Feed {
             hold_until: None,
             over: None,
             live: Vec::new(),
+            afsk: AfskDecoder::new(RATE as f64),
         }
     }
 
@@ -196,8 +208,23 @@ impl Feed {
                 open: false,
                 live: false,
                 record: slot.record && !scanner.is_locked_out(freq),
+                packets: 0,
             }
         });
+        // Packets come out whether or not the channel is recorded, as on an
+        // afsk1200 slot (which never records audio).
+        self.afsk.push(&samples);
+        for d in self.afsk.take() {
+            over.packets += 1;
+            out.push(Output::Packet(Packet {
+                slot: Slot {
+                    mode: Mode::Afsk1200,
+                    ..slot.clone()
+                },
+                time: at,
+                frame: d.frame,
+            }));
+        }
         if !over.record || samples.is_empty() {
             return;
         }
@@ -242,7 +269,9 @@ impl Feed {
         if o.live {
             self.live.push(LiveAudio::End { id: o.id });
         }
-        if o.open {
+        if o.open && o.packets > 0 {
+            out.push(Output::Discard { id: o.id });
+        } else if o.open {
             let secs = o.samples as f64 / RATE as f64;
             out.push(Output::Close(TxEnd {
                 id: o.id,
@@ -453,6 +482,99 @@ mod tests {
         f.run(&mut s, 0.3, false, &mut out);
         assert!(out.is_empty() && f.active().is_none());
         assert!(s.paused(), "still pauses for the transmitter");
+    }
+
+    /// An AX.25 UI frame from N0CALL to APRS as 8 kHz AFSK1200 audio,
+    /// with a flag preamble and tail.
+    fn packet_audio(info: &[u8]) -> Vec<f32> {
+        let mut frame: Vec<u8> = Vec::new();
+        for (call, last) in [("APRS", false), ("N0CALL", true)] {
+            frame.extend(format!("{call:<6}").bytes().map(|c| c << 1));
+            frame.push(0x60 | last as u8);
+        }
+        frame.extend([0x03, 0xf0]);
+        frame.extend_from_slice(info);
+        frame.extend(scanner_core::afsk::fcs(&frame).to_le_bytes());
+        let flag = |bits: &mut Vec<bool>| (0..8).for_each(|i| bits.push((0x7e >> i) & 1 == 1));
+        let mut bits = Vec::new();
+        (0..30).for_each(|_| flag(&mut bits));
+        let mut ones = 0;
+        for b in frame {
+            for i in 0..8 {
+                let bit = (b >> i) & 1 == 1;
+                bits.push(bit);
+                ones = if bit { ones + 1 } else { 0 };
+                if ones == 5 {
+                    bits.push(false);
+                    ones = 0;
+                }
+            }
+        }
+        (0..10).for_each(|_| flag(&mut bits));
+        // NRZI: a 0 changes tone. Phase-continuous 1200 / 2200 Hz.
+        let (mut mark, mut ph, mut out) = (true, 0.0f64, Vec::new());
+        let spb = RATE as f64 / 1200.0;
+        for (k, b) in bits.into_iter().enumerate() {
+            mark ^= !b;
+            let f = if mark { 1200.0 } else { 2200.0 };
+            let end = ((k + 1) as f64 * spb).round() as usize;
+            while out.len() < end {
+                ph += std::f64::consts::TAU * f / RATE as f64;
+                out.push(0.3 * ph.sin() as f32);
+            }
+        }
+        out
+    }
+
+    fn send_audio(tx: &Sender<Msg>, flags: u8, audio: &[f32]) {
+        for chunk in audio.chunks(800) {
+            tx.send(Msg::Frame {
+                at: SystemTime::now(),
+                flags,
+                samples: chunk.to_vec(),
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn decodes_packets_and_drops_their_audio() {
+        let (tx, mut f) = feed();
+        let (mut s, mut out) = (scanner(), Vec::new());
+        // A packet heard, then one sent: each is its own over.
+        for (flags, info) in [(RECEIVING, b">heard"), (TRANSMITTING, b">sent!")] {
+            send_audio(&tx, flags, &packet_audio(info));
+            send(&tx, 0, 0);
+            f.run(&mut s, 0.3, false, &mut out);
+        }
+        let packets: Vec<_> = out
+            .iter()
+            .filter_map(|o| match o {
+                Output::Packet(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(packets.len(), 2, "{packets:?}");
+        assert_eq!(packets[0].frame.tnc2(), "N0CALL>APRS:>heard");
+        assert_eq!(packets[1].frame.tnc2(), "N0CALL>APRS:>sent!");
+        assert_eq!(packets[0].slot.mode, Mode::Afsk1200);
+        assert_eq!(packets[0].slot.freq, FREQ);
+        let opened = out.iter().filter(|o| matches!(o, Output::Open(_))).count();
+        let discarded = out
+            .iter()
+            .filter(|o| matches!(o, Output::Discard { .. }))
+            .count();
+        assert_eq!(
+            (opened, discarded),
+            (2, 2),
+            "packet overs are not kept as audio"
+        );
+        assert!(secs_of(&out).is_empty());
+        // Voice after them is still recorded.
+        send(&tx, RECEIVING, 8000);
+        send(&tx, 0, 0);
+        f.run(&mut s, 0.3, false, &mut out);
+        assert_eq!(secs_of(&out), [1.0]);
     }
 
     #[test]
