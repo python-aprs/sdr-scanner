@@ -331,7 +331,7 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what only admins can use.
 const NEWS = [
-  { date: '2026-12-14', title: 'AllStar node page', help: 'node', prs: [],
+  { date: '2026-12-14', title: 'AllStar node page', help: 'node', prs: [86],
     text: 'A new Node page shows when the AllStar node is transmitting or receiving and who is talking, the nodes it is linked to, and how often it has been on the air over the last hour, day and two weeks.' },
   { date: '2026-12-15', title: 'Packets on the AllStar node’s channel', help: 'modes', prs: [82],
     text: 'Packets on 144.960, which the scanner takes from the AllStar node, are now decoded and listed on the Packets page, sent and received. Live listening no longer plays them as screech, and they are not saved as recordings.' },
