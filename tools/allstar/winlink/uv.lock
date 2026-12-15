@@ -17,15 +17,11 @@ wheels = [
 
 [[package]]
 name = "ax253"
-version = "0.2.1"
-source = { registry = "https://pypi.org/simple" }
+version = "0.2.2.dev20+ge74237a86"
+source = { git = "https://github.com/python-aprs/ax253?rev=e74237a86943e405fae80d4d3f48edbb79019b30#e74237a86943e405fae80d4d3f48edbb79019b30" }
 dependencies = [
     { name = "attrs" },
     { name = "bitarray" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/62/d52843be213eadac14c0a4266d19470cb7f4f56480db7d2252d670c46e8a/ax253-0.2.1.tar.gz", hash = "sha256:8be6bcab9b8a9cc9d333d06ab4b09adfbf836ccc0d88c54682303de5f168c81a", size = 75473, upload-time = "2026-11-23T02:25:32.205Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/57/24/15fe0e02cc8d1bbcbc64ef30a0542e91f0c6f6cca6976c24bbe293568cf8/ax253-0.2.1-py3-none-any.whl", hash = "sha256:55f73b0053a9ba635788864427cf01f7105cb5ad25f8d745c2baaf395b8ec57a", size = 25472, upload-time = "2026-11-23T02:25:31.453Z" },
 ]
 
 [[package]]
@@ -426,7 +422,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ax253", specifier = ">=0.2.1" },
+    { name = "ax253", git = "https://github.com/python-aprs/ax253?rev=e74237a86943e405fae80d4d3f48edbb79019b30" },
     { name = "kiss3", specifier = ">=8.1" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },

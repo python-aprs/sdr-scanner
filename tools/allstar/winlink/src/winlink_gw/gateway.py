@@ -20,15 +20,13 @@ import os
 import sys
 import time
 
-from ax253 import Address
+import kiss
+from ax253.link import LinkConfig, LinkEndpoint
 
 from . import cms
-from .ax25link import Connection, Link, LinkParams, run_kiss, station
 
 log = logging.getLogger("winlink_gw")
 
-# Stop reading the CMS while this much waits to go over the air.
-MAX_PENDING = 8192
 # Give the last bytes this long to be acknowledged before hanging up anyway.
 CLOSE_WAIT = 180.0
 
@@ -52,19 +50,21 @@ class Gateway:
                 lines += f.read().splitlines()
         return ("\r".join(lines) + "\r\r").encode("latin1", "replace")
 
-    async def serve(self, conn: Connection) -> None:
-        user = station(conn.remote)
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """One station's session: log it in to the CMS and relay both ways."""
+        user = str(writer.get_extra_info("peername"))
+        user = user.removesuffix("-0")
         started = time.monotonic()
         self.sessions += 1
         self.last_activity = started
         log.info("%s connected", user)
-        conn.write(self.greeting())
+        writer.write(self.greeting())
         try:
             session = await cms.login(self.servers, user, self.gwcall, self.password)
         except cms.LoginError as e:
             log.error("%s: no CMS login: %s", user, e)
-            conn.write(b"*** Sorry, no connection to the Winlink CMS. Try later.\r")
-            await self._hang_up(conn)
+            writer.write(b"*** Sorry, no connection to the Winlink CMS. Try later.\r")
+            await self._hang_up(writer)
             self.sessions -= 1
             return
         log.info("%s logged in to CMS", user)
@@ -75,18 +75,15 @@ class Gateway:
             data = session.early
             while data:
                 cms_in += len(data)
-                conn.write(data)
+                writer.write(data)
                 self.last_activity = time.monotonic()
-                while conn.pending > MAX_PENDING and not conn.closed.is_set():
-                    await asyncio.sleep(0.5)
-                if conn.closed.is_set():
-                    return
+                await writer.drain()  # waits while a window's worth is unacknowledged
                 data = await session.read()
             log.info("%s: CMS closed the session", user)
 
         async def rf_to_cms() -> None:
             nonlocal cms_out
-            while data := await conn.read():
+            while data := await reader.read(4096):
                 cms_out += len(data)
                 session.write(data)
                 self.last_activity = time.monotonic()
@@ -96,34 +93,32 @@ class Gateway:
         tasks = [asyncio.ensure_future(cms_to_rf()), asyncio.ensure_future(rf_to_cms())]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        except Exception:
-            log.exception("%s: relay failed", user)
         finally:
             for t in tasks:
                 if t.done() and not t.cancelled() and t.exception() is not None:
-                    log.error("%s: relay failed", user, exc_info=t.exception())
+                    log.warning("%s: relay ended: %r", user, t.exception())
             session.close()
-            await self._hang_up(conn)
+            await self._hang_up(writer)
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             self.sessions -= 1
             self.last_activity = time.monotonic()
             log.info(
-                "%s done after %.0f s: %d bytes from CMS, %d to CMS, %d retries",
+                "%s done after %.0f s: %d bytes from CMS, %d to CMS",
                 user,
                 time.monotonic() - started,
                 cms_in,
                 cms_out,
-                conn.retries,
             )
 
-    async def _hang_up(self, conn: Connection) -> None:
-        conn.close()
+    async def _hang_up(self, writer: asyncio.StreamWriter) -> None:
+        """DISC once everything written is acknowledged, or give up waiting."""
+        writer.close()
         try:
-            await asyncio.wait_for(conn.closed.wait(), CLOSE_WAIT)
-        except TimeoutError:
-            conn.abort()
+            await asyncio.wait_for(writer.wait_closed(), CLOSE_WAIT)
+        except (TimeoutError, ConnectionError):
+            writer.transport.abort()
 
     async def watch_idle(self) -> None:
         limit = self.args.idle_exit * 60
@@ -159,12 +154,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def link_config(args: argparse.Namespace) -> LinkConfig:
+    return LinkConfig(n1=args.paclen, k=args.window, t1=args.t1, n2=args.retries)
+
+
+async def run_kiss(gw: Gateway, host: str, port: int, config: LinkConfig, retry: float = 5.0):
+    """Answer calls to the gateway over a KISS TCP port, reconnecting."""
+    while True:
+        try:
+            _, protocol = await kiss.create_tcp_connection(host, port)
+        except OSError as e:
+            log.warning("KISS %s:%d: %s; retrying in %.0f s", host, port, e, retry)
+            await asyncio.sleep(retry)
+            continue
+        log.info("KISS connected to %s:%d", host, port)
+        endpoint = LinkEndpoint(protocol, gw.gwcall, config=config)
+        endpoint.serve(gw.serve)
+        async for _frame in protocol.read():
+            pass  # not for the gateway (UI frames, other stations)
+        log.warning("KISS connection lost")
+        endpoint.close()
+        await asyncio.sleep(retry)
+
+
 async def amain(args: argparse.Namespace, password: str) -> None:
     gw = Gateway(args, password)
-    params = LinkParams(paclen=args.paclen, window=args.window, t1_base=args.t1, n2=args.retries)
-    link = Link(None, [Address.from_str(gw.gwcall)], gw.serve, params)
     host, _, port = args.kiss.rpartition(":")
-    kiss_task = asyncio.ensure_future(run_kiss(host or "127.0.0.1", int(port), link))
+    kiss_task = asyncio.ensure_future(
+        run_kiss(gw, host or "127.0.0.1", int(port), link_config(args))
+    )
     if args.idle_exit > 0:
         await gw.watch_idle()
         kiss_task.cancel()
@@ -178,10 +196,8 @@ def main(argv: list[str] | None = None) -> None:
         level=logging.DEBUG if args.verbose > 1 else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    if args.verbose < 2:
-        logging.getLogger("winlink_gw.ax25link").setLevel(
-            logging.DEBUG if args.verbose else logging.INFO
-        )
+    if args.verbose:
+        logging.getLogger("ax253.link").setLevel(logging.DEBUG)
     password = os.environ.get("WINLINK_GW_PASSWORD", "")
     if not password:
         sys.exit("set WINLINK_GW_PASSWORD to the gateway callsign's Winlink password")

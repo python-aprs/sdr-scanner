@@ -17,12 +17,11 @@ import subprocess
 import sys
 
 import pytest
-from ax253 import Address
+from ax253.link import LinkConfig
 from sim import PASSWORD, AgwClient, FakeCms, Room
 
 from winlink_gw import cms
-from winlink_gw.ax25link import Link, LinkParams, run_kiss
-from winlink_gw.gateway import Gateway
+from winlink_gw.gateway import Gateway, run_kiss
 
 pytestmark = pytest.mark.skipif(shutil.which("direwolf") is None, reason="needs direwolf")
 
@@ -119,9 +118,9 @@ def test_session_through_gateway(tmp_path):
     loss = float(os.environ.get("WINLINK_E2E_LOSS", "0.002"))
     handler = logging.FileHandler(tmp_path / "gateway.log")
     handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
-    gw_log = logging.getLogger("winlink_gw")
-    gw_log.addHandler(handler)
-    gw_log.setLevel(logging.DEBUG)
+    for name in ("winlink_gw", "ax253.link"):
+        logging.getLogger(name).addHandler(handler)
+        logging.getLogger(name).setLevel(logging.DEBUG)
     kiss, agw = free_port(), free_port()
     room = Room([(32101, 34101), (32102, 34102)], loss=loss)
     room.start()
@@ -141,8 +140,8 @@ def test_session_through_gateway(tmp_path):
         )
         gw = Gateway(args, PASSWORD)
         gw.servers = [cms.CmsServer("127.0.0.1", port)]
-        link = Link(None, [Address.from_str(GW)], gw.serve, LinkParams(n2=15))
-        kiss_task = asyncio.ensure_future(run_kiss("127.0.0.1", kiss, link, retry=0.5))
+        config = LinkConfig(t1=6.0, n2=15)
+        kiss_task = asyncio.ensure_future(run_kiss(gw, "127.0.0.1", kiss, config, retry=0.5))
         try:
             banner, echoed = await call_gateway(agw, payload)
         finally:

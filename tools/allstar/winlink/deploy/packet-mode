@@ -10,6 +10,13 @@ starts the services with sudo (see sudoers). Node 1998 is the private node
 whose USRP channel winlink-modem sits on; linking it to the radio node puts
 Dire Wolf on the air. The gateway stops itself after a while with no
 connections, which runs `packet-mode off --from-service`.
+
+In packet mode the radio channel's txoffdelay (how long chan_usbradio stays
+deaf after its own transmission, in 20 ms frames) is cut to
+PACKET_TXOFFDELAY so replies right after our frames aren't lost; the old
+value is put back on the way out. This uses chan_usbradio's
+`radio tune menu-support r<frames>`, which changes only the running value
+(nothing is saved), so a restart of Asterisk also restores the configured one.
 """
 
 import os
@@ -22,6 +29,9 @@ NODE = os.environ.get("NODE", "1999")
 PACKET_NODE = os.environ.get("PACKET_NODE", "1998")
 TARGET = "winlink-gw.target"
 ASTERISK = "/usr/sbin/asterisk"
+RADIO = os.environ.get("RADIO_DEVICE", NODE)  # usbradio.conf stanza
+PACKET_TXOFFDELAY = os.environ.get("PACKET_TXOFFDELAY", "15")  # frames: 0.3 s
+SAVED_TXOFFDELAY = "/tmp/packet-mode-txoffdelay"
 
 
 def run(*cmd, check=False):
@@ -37,6 +47,15 @@ def systemctl(*args):
 
 def rpt(command):
     return run(ASTERISK, "-rx", f"rpt cmd {NODE} {command}").stdout
+
+
+def txoffdelay(frames=None):
+    """Read, or set, the radio channel's txoffdelay. Returns the value now in force."""
+    run(ASTERISK, "-rx", f"radio active {RADIO}")
+    arg = "r" if frames is None else f"r{int(frames)}"
+    out = run(ASTERISK, "-rx", f"radio tune menu-support {arg}").stdout
+    words = out.split()
+    return int(words[-1]) if words and words[-1].isdigit() else None
 
 
 def active():
@@ -64,6 +83,12 @@ def on():
         speak("Packet gateway failed to start.")
         return 1
     speak("Packet gateway on.")
+    if not os.path.exists(SAVED_TXOFFDELAY):
+        normal = txoffdelay()
+        if normal is not None:
+            with open(SAVED_TXOFFDELAY, "w") as f:
+                f.write(f"{normal}\n")
+    txoffdelay(PACKET_TXOFFDELAY)
     rpt(f"ilink 3 {PACKET_NODE}")
     return 0
 
@@ -74,6 +99,12 @@ def off(from_service=False):
         # `packet-mode off` is already taking it down there's nothing to do.
         return 0
     rpt(f"ilink 1 {PACKET_NODE}")
+    try:
+        with open(SAVED_TXOFFDELAY) as f:
+            txoffdelay(f.read().strip())
+        os.unlink(SAVED_TXOFFDELAY)
+    except (OSError, ValueError):
+        pass
     if from_service:
         # The gateway exited by itself (idle): take the modem down too.
         run("systemctl", "--no-block", "stop", TARGET)

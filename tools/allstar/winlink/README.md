@@ -21,9 +21,8 @@ radio ── node 1999 ══ link ══ node 1998 (chan_usrp) ── UDP ─�
 - **winlink-gw** (`gateway.py`) answers AX.25 connections to the gateway
   callsign. It logs each caller in to the CMS with Secure Gateway Login
   (`cms.py`, after the Linux RMS Gateway) and passes bytes both ways. The
-  AX.25 connected mode (`ax25link.py`) is built on `ax253` frames and
-  `kiss3`. It is v2.0, modulo 8, answering only. SABME gets an FRMR, which
-  makes v2.2 stations fall back to SABM.
+  AX.25 connected mode is `ax253.link` over `kiss3`. That's in ax253 PR 40,
+  which isn't released yet, so `pyproject.toml` pins its commit.
 
 ## Install (scanner3)
 

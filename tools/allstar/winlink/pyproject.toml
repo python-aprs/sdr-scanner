@@ -3,7 +3,15 @@ name = "winlink-gw"
 version = "0.1.0"
 description = "Winlink RMS gateway for an AllStarLink node: Dire Wolf over chan_usrp, AX.25 connected mode on ax253"
 requires-python = ">=3.11"
-dependencies = ["ax253>=0.2.1", "kiss3>=8.1", "numpy>=1.24"]
+# ax253.link (connected mode) is in python-aprs/ax253 PR 40, not yet released.
+dependencies = [
+    "ax253 @ git+https://github.com/python-aprs/ax253@e74237a86943e405fae80d4d3f48edbb79019b30",
+    "kiss3>=8.1",
+    "numpy>=1.24",
+]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
