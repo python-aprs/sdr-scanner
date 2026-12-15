@@ -1,0 +1,15 @@
+[Unit]
+Description=Winlink RMS gateway (AX.25 over Dire Wolf KISS, to the CMS)
+PartOf=winlink-gw.target
+After=winlink-modem.service
+
+[Service]
+User=winlink
+# WINLINK_GW_PASSWORD=..., GW_CALL=KF7HVM-10, GW_GRID=CN87xx, IDLE_MIN=30
+EnvironmentFile=/etc/winlink-gw/env
+ExecStart=/opt/winlink-gw/venv/bin/winlink-gw --call ${GW_CALL} --grid ${GW_GRID} --idle-exit ${IDLE_MIN}
+# Exiting when idle (status 0) ends packet mode: unlink the node and stop
+# the modem. packet-mode ignores a crash, which Restart= handles.
+ExecStopPost=+/usr/local/bin/packet-mode off --from-service
+Restart=on-failure
+RestartSec=5
