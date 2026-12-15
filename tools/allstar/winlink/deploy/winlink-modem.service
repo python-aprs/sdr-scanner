@@ -8,6 +8,6 @@ After=asterisk.service
 # control-group mode Dire Wolf died first and the modem exited "failed".
 KillMode=mixed
 User=winlink
-ExecStart=/opt/winlink-gw/venv/bin/winlink-modem --direwolf-conf /etc/winlink-gw/direwolf.conf
+ExecStart=/opt/winlink-gw/venv/bin/winlink-modem --direwolf-conf /etc/winlink-gw/direwolf.conf --rx-feed 127.0.0.1:34002
 Restart=on-failure
 RestartSec=5

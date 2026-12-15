@@ -7,6 +7,11 @@ in, else what it transmits. `scanner-key` sends the key state here over UDP,
 from the node's [events]. The wire format is in
 crates/cli/src/serve/feed.rs.
 
+It also copies the raw audio, as it comes, to UDP 127.0.0.1:34002 (set
+WINLINK_FEED to change it, or to "" to stop): winlink-modem's --rx-feed, so
+the packet gateway hears whole frames rather than what crosses a link, whose
+end is cut off when the squelch closes. Nothing listening there costs nothing.
+
 Usage: scanner-feed.py <frequency in Hz> [scanner host:port] [key UDP port]
 """
 
@@ -33,6 +38,12 @@ def main():
     key_port = int(sys.argv[3]) if len(sys.argv) > 3 else 8003
     keys = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     keys.bind(("127.0.0.1", key_port))
+    tee_to = os.environ.get("WINLINK_FEED", "127.0.0.1:34002")
+    tee = None
+    if tee_to:
+        tee_host, tee_port = tee_to.rsplit(":", 1)
+        tee_addr = (tee_host, int(tee_port))
+        tee = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     conn, next_try, last_sent, flags = None, 0.0, 0.0, 0
     # The key state arrives a little after the audio it belongs to.
     recent = collections.deque(maxlen=5)
@@ -77,6 +88,11 @@ def main():
             data = odd + data
             cut = len(data) & ~1
             data, odd = data[:cut], data[cut:]
+            if tee is not None and data:
+                try:
+                    tee.sendto(data, tee_addr)
+                except OSError:
+                    pass
             if flags:
                 send(data)
             else:

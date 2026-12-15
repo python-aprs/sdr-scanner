@@ -50,6 +50,16 @@ In `/etc/asterisk/modules.conf`, change `noload = chan_usrp.so` to
 `/etc/winlink-gw/env` holds the gateway callsign, the grid square, and the
 gateway callsign's Winlink password (`WINLINK_GW_PASSWORD`).
 
+## Receive audio
+
+Audio that crosses the 1999 to 1998 link is cut off when 1999's squelch
+closes, which loses the end of each frame (its FCS). So the modem takes
+receive audio from the node's outstream instead: `scanner-feed.py` copies it
+to UDP 127.0.0.1:34002, and `winlink-modem --rx-feed 127.0.0.1:34002` reads
+it, dropping it while we transmit and for `--echo` seconds after. The link
+still carries the transmit side. Turning the jitter buffer off on the `[radio]`
+IAX user (`jitterbuffer = no`) helps but isn't enough by itself.
+
 ## Tuning on the air
 
 - **Audio levels:** use `--rx-gain` and `--tx-gain` on winlink-modem. Dire

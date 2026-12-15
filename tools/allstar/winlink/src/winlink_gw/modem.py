@@ -127,6 +127,13 @@ class Modem:
         self.sock.setblocking(False)
         host, _, port = args.node.rpartition(":")
         self.node = (host or "127.0.0.1", int(port))
+        self.feed = None
+        self.tx_end = 0.0
+        if args.rx_feed:
+            self.feed = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            host, _, port = args.rx_feed.rpartition(":")
+            self.feed.bind((host or "127.0.0.1", int(port)))
+            self.feed.setblocking(False)
 
     # ---- node to Dire Wolf ----
 
@@ -143,14 +150,37 @@ class Modem:
             if kind != USRP_VOICE or len(audio) != FRAME * 2:
                 continue  # an unkey, or text
             self.rx_packets += 1
-            self.last_heard = time.monotonic()
-            x = np.frombuffer(audio, "<i2").astype(np.float64)
-            self.burst_frames += 1
-            self.burst_peak = max(self.burst_peak, int(np.abs(x).max()))
-            self.burst_sq += float(np.dot(x, x))
-            self.rx.append(audio)
-            while len(self.rx) > MAX_RX_QUEUE:
-                self.rx.popleft()
+            if self.feed is None:
+                self.hear(audio)
+
+    def read_feed(self) -> None:
+        """Receive audio from scanner-feed.py (the node's outstream: raw
+        8 kHz s16le, all the time). Unlike audio over the 1999-1998 link, it
+        isn't cut off when the node's squelch closes. It also carries our
+        own transmissions, which are dropped here."""
+        while True:
+            try:
+                audio = self.feed.recv(8192)
+            except BlockingIOError:
+                return
+            audio = audio[: len(audio) & ~1]
+            if not audio or self.keyed or time.monotonic() - self.tx_end < self.args.echo:
+                continue
+            x = np.frombuffer(audio, "<i2")
+            if np.abs(x).max() < self.args.feed_squelch:
+                self.rx.append(audio)  # silence: keep Dire Wolf's clock going
+                continue
+            self.hear(audio)
+
+    def hear(self, audio: bytes) -> None:
+        self.last_heard = time.monotonic()
+        x = np.frombuffer(audio, "<i2").astype(np.float64)
+        self.burst_frames += len(x) / FRAME
+        self.burst_peak = max(self.burst_peak, int(np.abs(x).max()))
+        self.burst_sq += float(np.dot(x, x))
+        self.rx.append(audio)
+        while len(self.rx) > MAX_RX_QUEUE:
+            self.rx.popleft()
 
     def log_burst(self, now: float) -> None:
         """Log each burst heard from the node once it ends: whether audio
@@ -158,9 +188,11 @@ class Modem:
         if not self.burst_frames or now - self.last_heard < 0.5:
             return
         rms = (self.burst_sq / (self.burst_frames * FRAME)) ** 0.5
+        src = "the feed" if self.feed else "the node"
         log.info(
-            "heard %d ms from the node: peak %d, rms %d (of 32767, before --rx-gain %g)",
-            self.burst_frames * 20,
+            "heard %d ms from %s: peak %d, rms %d (of 32767, before --rx-gain %g)",
+            round(self.burst_frames * 20),
+            src,
             self.burst_peak,
             rms,
             self.args.rx_gain,
@@ -242,6 +274,7 @@ class Modem:
         elif self.keyed:
             log.debug("transmit end")
             self.keyed = False
+            self.tx_end = now
             self._send(0, b"")
 
     def _send(self, keyup: int, audio: bytes) -> None:
@@ -300,8 +333,11 @@ class Modem:
                 log.error("direwolf exited with %s", dw.returncode)
                 return 1
             wait = max(0.0, next_tick - time.monotonic())
-            select.select([self.sock], [], [], wait)
+            socks = [self.sock] + ([self.feed] if self.feed else [])
+            select.select(socks, [], [], wait)
             self.read_node()
+            if self.feed:
+                self.read_feed()
             now = time.monotonic()
             if now < next_tick:
                 continue
@@ -334,6 +370,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--listen", default="127.0.0.1:34001", help="UDP address the node sends to")
     p.add_argument(
         "--node", default="127.0.0.1:32001", help="UDP address of the node's USRP channel"
+    )
+    p.add_argument(
+        "--rx-feed",
+        metavar="HOST:PORT",
+        help="take receive audio from scanner-feed.py on this UDP address instead of the link",
+    )
+    p.add_argument("--feed-squelch", type=int, default=200, help="feed peak below this is silence")
+    p.add_argument(
+        "--echo",
+        type=float,
+        default=0.3,
+        help="seconds after transmitting to ignore the feed (our own audio, the node's tail)",
     )
     p.add_argument("--rx-gain", type=float, default=1.0, help="scale node audio into Dire Wolf")
     p.add_argument("--tx-gain", type=float, default=1.0, help="scale Dire Wolf audio to the node")
