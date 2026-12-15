@@ -73,7 +73,7 @@ enum Cmd {
     /// Manage admin accounts, API tokens and sessions for the web API.
     Admin(admin::AdminArgs),
     /// Run continuously from a source, recording until Ctrl-C.
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// Import and look up the DMR id names the web UI shows (radio ids to
     /// callsigns, talkgroup numbers to names).
     DmrIds(dmr_ids::DmrIdsArgs),
@@ -260,6 +260,25 @@ struct ServeArgs {
     /// keep it on loopback. Off by default.
     #[arg(long)]
     feed: Option<std::net::SocketAddr>,
+    /// Show this AllStarLink node (its number, as in rpt.conf) on the web
+    /// UI's Node page: when it transmits, what it's linked to, and its
+    /// history. Read over the Asterisk Manager Interface (--ami), as
+    /// --ami-user, whose secret is SCANNER_AMI_SECRET in the environment or
+    /// in a `.env` file in --out. Off by default.
+    #[arg(long, value_name = "NODE")]
+    allstar_node: Option<String>,
+    /// Asterisk Manager Interface address, for --allstar-node.
+    #[arg(long, default_value = "127.0.0.1:5038")]
+    ami: String,
+    /// AMI user, for --allstar-node. It needs `read = call` in manager.conf
+    /// and nothing else.
+    #[arg(long, default_value = "scanner")]
+    ami_user: String,
+    /// AllStarLink node list (`node|callsign|description|location` lines,
+    /// such as https://allmondb.allstarlink.org/), to name the nodes on the
+    /// Node page.
+    #[arg(long, value_name = "FILE")]
+    node_names: Option<PathBuf>,
     /// Accounts database (default: auth.sqlite in --out).
     #[arg(long)]
     auth_db: Option<PathBuf>,
@@ -606,6 +625,25 @@ fn main() -> Result<()> {
                         .with_context(|| format!("--http {s:?} is not an address"))?,
                 ),
             };
+            let node = match &a.allstar_node {
+                None => None,
+                Some(n) => Some(scanner_web::node::NodeOptions {
+                    node: n.trim().to_string(),
+                    ami: a.ami.clone(),
+                    user: a.ami_user.clone(),
+                    secret: scanner_web::node::secret_from_env(&a.tuning.out).with_context(
+                        || {
+                            format!(
+                                "--allstar-node needs the AMI secret in {} (environment or {})",
+                                scanner_web::node::SECRET_VAR,
+                                a.tuning.out.join(".env").display()
+                            )
+                        },
+                    )?,
+                    db: a.tuning.out.join(scanner_web::node::FILE),
+                    names: a.node_names.clone(),
+                }),
+            };
             serve::serve(serve::ServeOptions {
                 source: a.source,
                 sdrplay,
@@ -636,6 +674,7 @@ fn main() -> Result<()> {
                 status_every: std::time::Duration::from_secs_f64(a.status_every.max(0.5)),
                 kiss: a.kiss,
                 feed: a.feed,
+                node,
             })
         }
         Cmd::Config {

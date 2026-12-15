@@ -56,6 +56,49 @@ forwarded to it. Registration and links that the node places out (`*3<node>`)
 work, but other nodes can't connect in. To allow that, the node needs a tunnel
 to a host that has a public address.
 
+## Node page
+
+With `--allstar-node`, the web UI gets a **Node** page: whether the node is
+transmitting or receiving and which link the audio comes from, the nodes it
+is linked to, and how often it has been on the air (history in
+`node.sqlite` in `--out`, kept 90 days). The scanner reads it over the
+Asterisk Manager Interface, as a user that can only read events.
+
+In `/etc/asterisk/manager.conf`, turn AMI on (loopback only) and add the
+user:
+
+```ini
+[general]
+enabled = yes
+port = 5038
+bindaddr = 127.0.0.1
+
+[scanner]
+secret = <a long random string>
+read = call
+write =
+```
+
+then `sudo asterisk -rx "manager reload"`. Put the same secret in the
+scanner's `--out` folder, `~/out/.env`:
+
+```sh
+SCANNER_AMI_SECRET=<the same string>
+```
+
+and add `--allstar-node 41759` (the node number) to `scanner serve` (`--ami` and
+`--ami-user` default to `127.0.0.1:5038` and `scanner`). For callsigns and
+locations of linked nodes, give it the AllStarLink node list with
+`--node-names`; it is read again when it changes, so a daily timer can
+refresh it:
+
+```sh
+curl -fsS -o ~/out/astdb.txt https://allmondb.allstarlink.org/
+```
+
+The page shows "Not connected to the node" while Asterisk is down, and
+catches up when it comes back.
+
 ## Spoken reports
 
 `node-report network` speaks the host's addresses, whether the internet and

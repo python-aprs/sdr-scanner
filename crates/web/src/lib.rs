@@ -22,6 +22,7 @@
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
 //! | `GET /api/v1/ft8` | same as the recordings list: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | same as status |
+//! | `GET /api/v1/node` | same as status: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, and names for the nodes in them (see [`node`]); 404 without `serve --node` (`limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
 //! | `GET /api/v1/storage` | admin: disk usage, budget, free space and what retention deleted |
 //! | `GET /api/v1/egress` | admin: bytes sent per role this month and earlier ones (see [`egress`]) |
 //! | `PATCH /api/v1/channels/{freq_hz}` | admin (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
@@ -62,6 +63,7 @@ pub mod audio;
 pub mod auth;
 pub mod egress;
 pub mod live;
+pub mod node;
 pub mod transcribe;
 pub mod ui;
 
@@ -202,6 +204,8 @@ pub struct AppState {
     pub stored: StoredFeed,
     /// Speech to text; `None` when no API key is set up.
     pub transcriber: Option<Arc<transcribe::Transcriber>>,
+    /// The AllStarLink node next to the scanner; `None` when there is none.
+    pub node: Option<Arc<node::NodeMonitor>>,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -257,6 +261,7 @@ impl AppState {
             packets: packet_feed(),
             stored: stored_feed(),
             transcriber: None,
+            node: None,
         }
     }
 }
@@ -492,6 +497,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/winlink", get(list_winlink))
         .route("/api/v1/winlink/messages/{mid}", get(winlink_message))
         .route("/api/v1/ft8", get(list_ft8))
+        .route("/api/v1/node", get(node::node_status))
         .route(
             "/api/v1/recordings/{id}",
             get(get_recording)

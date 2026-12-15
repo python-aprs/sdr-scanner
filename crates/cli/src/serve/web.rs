@@ -106,6 +106,13 @@ impl Web {
             );
         }
         state.stored = stored;
+        if let Some(n) = &o.node {
+            state.node = Some(
+                scanner_web::node::NodeMonitor::start(n.clone())
+                    .context("starting the AllStarLink node monitor")?,
+            );
+            eprintln!("AllStarLink node {} over AMI at {}", n.node, n.ami);
+        }
         let eg = Arc::new(scanner_web::egress::Egress::new(
             o.anon_egress_bytes,
             Some(channels.settings.clone()),
