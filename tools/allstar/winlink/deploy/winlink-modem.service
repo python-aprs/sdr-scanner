@@ -4,6 +4,9 @@ PartOf=winlink-gw.target
 After=asterisk.service
 
 [Service]
+# SIGTERM only the modem; it stops Dire Wolf itself. With the default
+# control-group mode Dire Wolf died first and the modem exited "failed".
+KillMode=mixed
 User=winlink
 ExecStart=/opt/winlink-gw/venv/bin/winlink-modem --direwolf-conf /etc/winlink-gw/direwolf.conf
 Restart=on-failure
