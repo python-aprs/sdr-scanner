@@ -56,7 +56,7 @@ HEADER = struct.Struct(">4sIIIIIII")  # eye, seq, memory, keyup, talkgroup, type
 USRP_VOICE = 0
 F_SETPIPE_SZ = 1031
 # Packets of node audio held back to smooth out jitter; more are dropped.
-MAX_RX_QUEUE = 10
+MAX_RX_QUEUE = 500  # 10 s: only bounds memory if Dire Wolf stalls
 
 ASOUNDRC = """\
 pcm.winlink_tx {{
@@ -169,8 +169,15 @@ class Modem:
         self.burst_sq = 0.0
 
     def feed_direwolf(self, stdin) -> None:
+        # Hand Dire Wolf everything that has arrived. Asterisk's frames come
+        # in bursts and our ticks slip when the Pi is busy; pacing them one
+        # per tick through a short queue dropped audio mid-frame. Dire Wolf
+        # doesn't care about timing, only that no samples are lost; silence
+        # fills the gaps so it keeps clocking out the end of each frame.
         if self.rx:
-            x = np.frombuffer(self.rx.popleft(), "<i2") * self.args.rx_gain
+            buf = b"".join(self.rx)
+            self.rx.clear()
+            x = np.frombuffer(buf, "<i2") * self.args.rx_gain
         else:
             x = np.zeros(FRAME)
         stdin.write(to_int16(self.up(x)).tobytes())
