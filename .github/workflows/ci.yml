@@ -80,3 +80,17 @@ jobs:
           uvx ruff check ../channels
           uvx ruff format --check ../channels
           uv run --extra test pytest -v ../channels/tests
+
+  winlink:
+    name: Winlink gateway (Python)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: tools/allstar/winlink
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx ruff check src tests
+      - run: uvx ruff format --check src tests
+      # test_e2e needs direwolf and takes minutes; it's skipped here.
+      - run: uv run --extra test pytest -v

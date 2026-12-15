@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Turn the node's Winlink packet gateway on or off.
+
+    packet-mode on       start Dire Wolf and the gateway, link node 1998 in
+    packet-mode off      unlink node 1998, stop both
+    packet-mode status
+
+Meant for DTMF functions in rpt.conf (`cmd`), so it runs as asterisk and
+starts the services with sudo (see sudoers). Node 1998 is the private node
+whose USRP channel winlink-modem sits on; linking it to the radio node puts
+Dire Wolf on the air. The gateway stops itself after a while with no
+connections, which runs `packet-mode off --from-service`.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+NODE = os.environ.get("NODE", "1999")
+PACKET_NODE = os.environ.get("PACKET_NODE", "1998")
+TARGET = "winlink-gw.target"
+ASTERISK = "/usr/sbin/asterisk"
+
+
+def run(*cmd, check=False):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=check)
+
+
+def systemctl(*args):
+    cmd = ["systemctl", *args]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n", "/usr/bin/systemctl", *args]
+    return run(*cmd)
+
+
+def rpt(command):
+    return run(ASTERISK, "-rx", f"rpt cmd {NODE} {command}").stdout
+
+
+def active():
+    return run("systemctl", "is-active", "--quiet", TARGET).returncode == 0
+
+
+def speak(text):
+    with tempfile.TemporaryDirectory(prefix="packet-mode-") as d:
+        try:
+            subprocess.run(["pico2wave", "-l", "en-US", "-w", f"{d}/s.wav", text], check=True)
+            subprocess.run(
+                ["sox", f"{d}/s.wav", "-r", "8000", "-c", "1", "-t", "ul", f"{d}/s.ulaw", "gain", "-n", "-4"],
+                check=True, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return
+        run(ASTERISK, "-rx", f"rpt localplay {NODE} {d}/s")
+        time.sleep(os.path.getsize(f"{d}/s.ulaw") / 8000 + 1)
+
+
+def on():
+    r = systemctl("start", TARGET)
+    if r.returncode != 0:
+        print(r.stderr, file=sys.stderr)
+        speak("Packet gateway failed to start.")
+        return 1
+    speak("Packet gateway on.")
+    rpt(f"ilink 3 {PACKET_NODE}")
+    return 0
+
+
+def off(from_service=False):
+    if from_service and not active():
+        return 0  # `packet-mode off` is already taking it down
+    rpt(f"ilink 1 {PACKET_NODE}")
+    if from_service:
+        # The gateway exited by itself (idle): take the modem down too.
+        run("systemctl", "--no-block", "stop", TARGET)
+    else:
+        systemctl("--no-block", "stop", TARGET)
+    speak("Packet gateway off.")
+    return 0
+
+
+def main():
+    what = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if what == "on":
+        return on()
+    if what == "off":
+        return off("--from-service" in sys.argv)
+    print("on" if active() else "off")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

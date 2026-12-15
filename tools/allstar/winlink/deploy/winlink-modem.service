@@ -1,0 +1,10 @@
+[Unit]
+Description=Winlink packet modem: Dire Wolf on the AllStar node's USRP channel
+PartOf=winlink-gw.target
+After=asterisk.service
+
+[Service]
+User=winlink
+ExecStart=/opt/winlink-gw/venv/bin/winlink-modem --direwolf-conf /etc/winlink-gw/direwolf.conf
+Restart=on-failure
+RestartSec=5

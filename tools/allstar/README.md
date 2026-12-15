@@ -71,3 +71,8 @@ and in the node's `[functions]`:
 
 Don't use Piper (`asl3-tts`) for speech on a Pi 4 that is also scanning: one
 report took 36 s of CPU and the scanner dropped samples.
+
+## Winlink packet mode
+
+`*84` puts Dire Wolf and a Winlink RMS gateway on the node, and `*85` takes
+them off. See [winlink/README.md](winlink/README.md).

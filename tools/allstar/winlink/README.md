@@ -1,0 +1,75 @@
+# Winlink RMS gateway on the AllStar node
+
+Packet mode puts Dire Wolf on the node's radio and runs a Winlink RMS
+gateway behind it. `*84` turns it on and `*85` turns it off. It also turns
+itself off after 30 minutes with no connections.
+
+```
+radio ── node 1999 ══ link ══ node 1998 (chan_usrp) ── UDP ── winlink-modem ── Dire Wolf
+                                                                                  │ KISS
+                                                            Winlink CMS ── TCP ── winlink-gw
+```
+
+- **winlink-modem** (`modem.py`) joins Dire Wolf to the node over chan_usrp.
+  It feeds Dire Wolf's stdin what the node hears, upsampled from 8 to
+  24 kHz. Dire Wolf transmits into an ALSA `file` device that writes to a
+  FIFO. The modem reads that FIFO and sends the audio to the node in real
+  time, and chan_usrp keys the link while audio arrives. Dire Wolf can't tell
+  how long its transmissions take, so it runs with `FULLDUP ON`. The modem
+  does the carrier sense instead: it waits until the node has heard nothing
+  for 0.2 s plus a random slot.
+- **winlink-gw** (`gateway.py`) answers AX.25 connections to the gateway
+  callsign. It logs each caller in to the CMS with Secure Gateway Login
+  (`cms.py`, after the Linux RMS Gateway) and passes bytes both ways. The
+  AX.25 connected mode (`ax25link.py`) is built on `ax253` frames and
+  `kiss3`. It is v2.0, modulo 8, answering only. SABME gets an FRMR, which
+  makes v2.2 stations fall back to SABM.
+
+## Install (scanner3)
+
+```sh
+sudo apt install direwolf python3-numpy python3-venv
+sudo useradd --system --home-dir /opt/winlink-gw --shell /usr/sbin/nologin winlink
+sudo python3 -m venv --system-site-packages /opt/winlink-gw/venv
+sudo /opt/winlink-gw/venv/bin/pip install .
+
+sudo install -d -m 750 -g winlink /etc/winlink-gw
+sudo install -m 644 deploy/direwolf.conf /etc/winlink-gw/
+sudo install -m 640 -g winlink deploy/env.example /etc/winlink-gw/env   # then set the password
+sudo install -m 644 deploy/winlink-modem.service deploy/winlink-gw.service \
+    deploy/winlink-gw.target /etc/systemd/system/
+sudo install -m 755 deploy/packet-mode /usr/local/bin/
+sudo install -m 440 deploy/sudoers /etc/sudoers.d/winlink-gw
+sudo install -m 644 deploy/winlink.conf /etc/asterisk/custom/rpt/
+sudo systemctl daemon-reload
+```
+
+In `/etc/asterisk/modules.conf`, change `noload = chan_usrp.so` to
+`load = chan_usrp.so`, then restart Asterisk. `rpt localnodes` should list
+1998 and 1999.
+
+`/etc/winlink-gw/env` holds the gateway callsign, the grid square, and the
+gateway callsign's Winlink password (`WINLINK_GW_PASSWORD`).
+
+## Tuning on the air
+
+- **Audio levels:** use `--rx-gain` and `--tx-gain` on winlink-modem. Dire
+  Wolf logs the level of each frame it hears, and 50 is about right.
+- **TXDELAY** in `direwolf.conf` has to cover app_rpt keying the radio.
+- **`txoffdelay`** in usbradio.conf makes the node deaf for that many 20 ms
+  frames after it transmits. At 60 that's 1.2 s, long enough to miss a
+  quick reply.
+- **The TX guard** has to allow many short keyups a minute while packet mode
+  is on.
+
+## Tests
+
+```sh
+uv run --extra test pytest            # unit tests; test_e2e skips without direwolf
+WINLINK_E2E_LOSS=0.002 uv run --extra test pytest -s tests/test_e2e.py
+```
+
+`test_e2e` uses no radio. It runs two winlink-modems, each with its own Dire
+Wolf, across a simulated channel that adds noise and drops 20 ms packets. A
+Dire Wolf station connects over AGW and logs in to a stand-in CMS. It sends
+2.5 kB, and the CMS echoes it back.

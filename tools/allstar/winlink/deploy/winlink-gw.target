@@ -1,0 +1,3 @@
+[Unit]
+Description=Winlink RMS gateway on the AllStar node (packet mode)
+Wants=winlink-modem.service winlink-gw.service
