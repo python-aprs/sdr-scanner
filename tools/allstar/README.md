@@ -43,6 +43,49 @@ Restart Asterisk. The scanner logs `node feed connected`.
 The audio choice relies on `duplex = 0` or `1` (a simplex radio): with a
 repeater's duplex, app_rpt streams only the transmit side.
 
+## Node page
+
+With `--allstar-node`, the web UI gets a **Node** page: whether the node is
+transmitting or receiving and which link the audio comes from, the nodes it
+is linked to, and how often it has been on the air (history in
+`node.sqlite` in `--out`, kept 90 days). The scanner reads it over the
+Asterisk Manager Interface, as a user that can only read events.
+
+In `/etc/asterisk/manager.conf`, turn AMI on (loopback only) and add the
+user:
+
+```ini
+[general]
+enabled = yes
+port = 5038
+bindaddr = 127.0.0.1
+
+[scanner]
+secret = <a long random string>
+read = call
+write =
+```
+
+then `sudo asterisk -rx "manager reload"`. Put the same secret in the
+scanner's `--out` folder, `~/out/.env`:
+
+```sh
+SCANNER_AMI_SECRET=<the same string>
+```
+
+and add `--allstar-node <node number>` to `scanner serve` (`--ami` and
+`--ami-user` default to `127.0.0.1:5038` and `scanner`). For callsigns and
+locations of linked nodes, give it the AllStarLink node list with
+`--node-names`; it is read again when it changes, so a daily timer can
+refresh it:
+
+```sh
+curl -fsS -o ~/out/astdb.txt https://allmondb.allstarlink.org/
+```
+
+The page shows "Not connected to the node" while Asterisk is down, and
+catches up when it comes back.
+
 ## Spoken reports
 
 `node-report network` speaks the host's addresses, whether the internet and

@@ -164,6 +164,8 @@ pub struct ServeOptions<'a> {
     pub kiss: Option<std::net::SocketAddr>,
     /// Take a node's key state and audio on this address (see [`feed`]).
     pub feed: Option<std::net::SocketAddr>,
+    /// Watch an AllStarLink node over AMI for the web UI's Node page.
+    pub node: Option<scanner_web::node::NodeOptions>,
 }
 
 pub fn serve(o: ServeOptions) -> Result<()> {

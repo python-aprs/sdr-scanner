@@ -215,6 +215,20 @@ const HELP = [
     ],
   },
   {
+    id: 'node', title: 'AllStar node',
+    blocks: [
+      'The **Node** page shows the AllStarLink node next to the scanner, when the scanner watches one. It reads the node over Asterisk’s manager interface, so it shows only while Asterisk is running.',
+      { dl: [
+        ['Transmitting', 'The node’s radio is on the air. On this simplex node that is audio from a linked node (named under **From**), or its own ID and announcements (**ID / telemetry**).'],
+        ['Receiving', 'Someone local is talking to the node on its frequency; their audio goes out to the links.'],
+        ['Linked nodes', 'Nodes connected to this one right now: **Transceive** links carry audio both ways, **Monitor** links only listen. **Talking** marks the link sending audio now. Nodes connected through them are listed below the table.'],
+        ['Overs', 'One keyup each. The counts and talk time on top cover the last hour, day and week.'],
+      ] },
+      'The charts show seconds on the air per hour (last 24 hours) and per day (last 14 days), red for transmitting and green for receiving. Hover a bar for its counts.',
+      { tip: 'History starts when the scanner first connects to the node and is kept for 90 days.' },
+    ],
+  },
+  {
     id: 'modes', title: 'What gets decoded',
     blocks: [
       'Every FM channel is checked for digital and packet signals, so a channel listed as FM can still show a DMR or packet call. What the scanner finds is tagged on the recording and can be searched on [Recordings](#/recordings).',
@@ -317,6 +331,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what only admins can use.
 const NEWS = [
+  { date: '2026-12-14', title: 'AllStar node page', help: 'node', prs: [],
+    text: 'A new Node page shows when the AllStar node is transmitting or receiving and who is talking, the nodes it is linked to, and how often it has been on the air over the last hour, day and two weeks.' },
   { date: '2026-12-15', title: 'Packets on the AllStar node’s channel', help: 'modes', prs: [82],
     text: 'Packets on 144.960, which the scanner takes from the AllStar node, are now decoded and listed on the Packets page, sent and received. Live listening no longer plays them as screech, and they are not saved as recordings.' },
   { date: '2026-12-13', title: 'Winlink mail', help: 'winlink', prs: [79],
