@@ -4,6 +4,7 @@
     packet-mode on       start Dire Wolf and the gateway, link node 1998 in
     packet-mode off      unlink node 1998, stop both
     packet-mode status
+    packet-mode switch on|off   (root) retune the radio, restart Asterisk, link
 
 Meant for DTMF functions in rpt.conf (`cmd`), so it runs as asterisk and
 starts the services with sudo (see sudoers). Node 1998 is the private node
@@ -11,15 +12,27 @@ whose USRP channel winlink-modem sits on; linking it to the radio node puts
 Dire Wolf on the air. The gateway stops itself after a while with no
 connections, which runs `packet-mode off --from-service`.
 
-In packet mode the radio channel's txoffdelay (how long chan_usbradio stays
-deaf after its own transmission, in 20 ms frames) is cut to
-PACKET_TXOFFDELAY so replies right after our frames aren't lost; the old
-value is put back on the way out. This uses chan_usbradio's
-`radio tune menu-support r<frames>`, which changes only the running value
-(nothing is saved), so a restart of Asterisk also restores the configured one.
+In packet mode the radio channel (chan_usbradio) also changes:
+
+- receive: carrier squelch (`rxctcssoverride = yes`), so stations that send
+  no tone are heard. Out of packet mode the node wants its CTCSS tone.
+- transmit tone: PACKET_TONE (167.9 Hz) instead of the node's normal tone
+  (114.8), so people who use the node can tone-squelch the packet bursts.
+- txoffdelay (how long chan_usbradio stays deaf after its own transmission,
+  in 20 ms frames): PACKET_TXOFFDELAY, so replies right after our frames
+  aren't lost.
+
+chan_usbradio has no command that changes the transmit tone of a running
+channel, so these are written into the node's stanza in usbradio.conf and
+Asterisk is restarted (a few seconds off the air). The values they replace
+are saved in SAVED and written back on the way out. Asterisk runs this
+script for a DTMF command, and restarting Asterisk would kill it, so the
+part that restarts Asterisk runs in its own systemd unit (`packet-mode
+switch on|off`, as root).
 """
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,13 +42,22 @@ NODE = os.environ.get("NODE", "41759")
 PACKET_NODE = os.environ.get("PACKET_NODE", "1998")
 TARGET = "winlink-gw.target"
 ASTERISK = "/usr/sbin/asterisk"
+USBRADIO_CONF = os.environ.get("USBRADIO_CONF", "/etc/asterisk/usbradio.conf")
 RADIO = os.environ.get("RADIO_DEVICE", NODE)  # usbradio.conf stanza
+PACKET_TONE = os.environ.get("PACKET_TONE", "167.9")
 PACKET_TXOFFDELAY = os.environ.get("PACKET_TXOFFDELAY", "15")  # frames: 0.3 s
-SAVED_TXOFFDELAY = "/tmp/packet-mode-txoffdelay"
+SAVED = "/var/lib/packet-mode/usbradio-normal"
+SWITCH_UNIT = "packet-mode-switch"
+PACKET_SETTINGS = {
+    "rxctcssoverride": "yes",
+    "txctcssdefault": PACKET_TONE,
+    "txctcssfreqs": PACKET_TONE,  # one per rxctcssfreqs entry
+    "txoffdelay": PACKET_TXOFFDELAY,
+}
 
 
-def run(*cmd, check=False):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=check)
+def run(*cmd, check=False, timeout=30):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=check)
 
 
 def systemctl(*args):
@@ -49,13 +71,121 @@ def rpt(command):
     return run(ASTERISK, "-rx", f"rpt cmd {NODE} {command}").stdout
 
 
-def txoffdelay(frames=None):
-    """Read, or set, the radio channel's txoffdelay. Returns the value now in force."""
-    run(ASTERISK, "-rx", f"radio active {RADIO}")
-    arg = "r" if frames is None else f"r{int(frames)}"
-    out = run(ASTERISK, "-rx", f"radio tune menu-support {arg}").stdout
-    words = out.split()
-    return int(words[-1]) if words and words[-1].isdigit() else None
+def stanza_settings(text, stanza, keys):
+    """The values of `keys` in [stanza] of an Asterisk config (None if unset)."""
+    out, inside = dict.fromkeys(keys), False
+    for line in text.splitlines():
+        if line.startswith("["):
+            inside = line.split("]")[0] == f"[{stanza}"
+            continue
+        m = re.match(r"\s*([A-Za-z0-9_]+)\s*=>?\s*([^;]*)", line)
+        if inside and m and m.group(1) in out:
+            out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def set_stanza(text, stanza, settings):
+    """Set `settings` in [stanza]: replace the lines that set them, add the rest
+    right after the header. A value of None removes the line."""
+    lines, inside, header, done = text.splitlines(keepends=True), False, None, set()
+    for i, line in enumerate(lines):
+        if line.startswith("["):
+            inside = line.split("]")[0] == f"[{stanza}"
+            if inside:
+                header = i
+            continue
+        m = re.match(r"\s*([A-Za-z0-9_]+)\s*=>?", line)
+        if inside and m and m.group(1) in settings:
+            key = m.group(1)
+            value = settings[key]
+            # Keep the line's own spacing and comment.
+            v = re.match(r"(\s*[^=]*=>?\s*)([^;\n]*?)(\s*(;.*)?\n?)$", line)
+            kept = f"{v.group(1)}{value}{v.group(3) or chr(10)}"
+            lines[i] = "" if value is None or key in done else kept
+            done.add(key)
+    if header is None:
+        raise ValueError(f"no [{stanza}] in usbradio.conf")
+    new = [f"{k} = {v}\n" for k, v in settings.items() if k not in done and v is not None]
+    lines[header + 1 : header + 1] = new
+    return "".join(lines)
+
+
+def write_conf(text):
+    st = os.stat(USBRADIO_CONF)
+    tmp = USBRADIO_CONF + ".packet-mode"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.chown(tmp, st.st_uid, st.st_gid)
+    os.chmod(tmp, st.st_mode & 0o7777)
+    os.replace(tmp, USBRADIO_CONF)
+
+
+def configure(packet):
+    """Write the packet-mode (or the saved normal) radio settings. Returns
+    whether anything changed."""
+    with open(USBRADIO_CONF) as f:
+        text = f.read()
+    if packet:
+        if not os.path.exists(SAVED):
+            normal = stanza_settings(text, RADIO, PACKET_SETTINGS)
+            os.makedirs(os.path.dirname(SAVED), exist_ok=True)
+            with open(SAVED, "w") as f:
+                f.writelines(f"{k}={'' if v is None else v}\n" for k, v in normal.items())
+        settings = PACKET_SETTINGS
+    else:
+        try:
+            with open(SAVED) as f:
+                pairs = [line.rstrip("\n").split("=", 1) for line in f if "=" in line]
+        except FileNotFoundError:
+            return False
+        settings = {k: (v or None) for k, v in pairs}
+    new = set_stanza(text, RADIO, settings)
+    if new != text:
+        write_conf(new)
+    if not packet:
+        os.unlink(SAVED)
+    return new != text
+
+
+def restart_asterisk():
+    """Restart Asterisk and wait until the node is back up."""
+    run("systemctl", "restart", "asterisk", timeout=90)
+    for _ in range(60):
+        time.sleep(1)
+        out = run(ASTERISK, "-rx", "rpt localnodes").stdout
+        if NODE in out.split():
+            time.sleep(2)  # let the radio channel settle before commanding it
+            return True
+    print("packet-mode: node didn't come back after the restart", file=sys.stderr)
+    return False
+
+
+def switch(packet):
+    """As root, outside Asterisk: retune the radio channel, then link or unlink."""
+    if not packet:
+        rpt(f"ilink 1 {PACKET_NODE}")
+        rpt("cop 20")  # back to the normal hang time
+    if configure(packet):
+        restart_asterisk()
+    if packet:
+        rpt("cop 19")  # alternate tail: althangtime, 0 for packet (see winlink.conf)
+        rpt(f"ilink 3 {PACKET_NODE}")
+    else:
+        speak("Packet gateway off.", [1200, 900, 600])
+    return 0
+
+
+def start_switch(packet):
+    """Run `packet-mode switch` in its own unit, so the Asterisk restart doesn't
+    kill it (we're usually Asterisk's child)."""
+    cmd = ["systemd-run", "--no-block", "--collect", f"--unit={SWITCH_UNIT}"]
+    cmd += [os.path.abspath(__file__), "switch", "on" if packet else "off"]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n", "/usr/bin/systemd-run", *cmd[1:]]
+    r = run(*cmd)
+    if r.returncode != 0:
+        print(r.stderr, file=sys.stderr)
+    return r.returncode
 
 
 def active():
@@ -110,15 +240,7 @@ def on():
         speak("Packet gateway failed to start.", [400, 400, 400])
         return 1
     speak("Packet gateway on.", [600, 900, 1200])
-    if not os.path.exists(SAVED_TXOFFDELAY):
-        normal = txoffdelay()
-        if normal is not None:
-            with open(SAVED_TXOFFDELAY, "w") as f:
-                f.write(f"{normal}\n")
-    txoffdelay(PACKET_TXOFFDELAY)
-    rpt("cop 19")  # alternate tail: althangtime, 0 for packet (see winlink.conf)
-    rpt(f"ilink 3 {PACKET_NODE}")
-    return 0
+    return start_switch(True)
 
 
 def off(from_service=False):
@@ -127,20 +249,13 @@ def off(from_service=False):
         # `packet-mode off` is already taking it down there's nothing to do.
         return 0
     rpt(f"ilink 1 {PACKET_NODE}")
-    rpt("cop 20")  # back to the normal hang time
-    try:
-        with open(SAVED_TXOFFDELAY) as f:
-            txoffdelay(f.read().strip())
-        os.unlink(SAVED_TXOFFDELAY)
-    except (OSError, ValueError):
-        pass
+    rpt("cop 20")
     if from_service:
         # The gateway exited by itself (idle): take the modem down too.
         run("systemctl", "--no-block", "stop", TARGET)
     else:
         systemctl("--no-block", "stop", TARGET)
-    speak("Packet gateway off.", [1200, 900, 600])
-    return 0
+    return start_switch(False)  # it says "off" once the normal tone is back
 
 
 def main():
@@ -149,6 +264,8 @@ def main():
         return on()
     if what == "off":
         return off("--from-service" in sys.argv)
+    if what == "switch" and len(sys.argv) > 2:
+        return switch(sys.argv[2] == "on")
     print("on" if active() else "off")
     return 0
 
