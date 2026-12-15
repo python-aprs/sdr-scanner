@@ -5,7 +5,7 @@ gateway behind it. `*84` turns it on and `*85` turns it off. It also turns
 itself off after 30 minutes with no connections.
 
 ```
-radio ── node 1999 ══ link ══ node 1998 (chan_usrp) ── UDP ── winlink-modem ── Dire Wolf
+radio ── node 41759 ══ link ══ node 1998 (chan_usrp) ── UDP ── winlink-modem ── Dire Wolf
                                                                                   │ KISS
                                                             Winlink CMS ── TCP ── winlink-gw
 ```
@@ -44,14 +44,14 @@ sudo systemctl daemon-reload
 
 In `/etc/asterisk/modules.conf`, change `noload = chan_usrp.so` to
 `load = chan_usrp.so`, then restart Asterisk. `rpt localnodes` should list
-1998 and 1999.
+1998 and 41759.
 
 `/etc/winlink-gw/env` holds the gateway callsign, the grid square, and the
 gateway callsign's Winlink password (`WINLINK_GW_PASSWORD`).
 
 ## Receive audio
 
-Audio that crosses the 1999 to 1998 link is cut off when 1999's squelch
+Audio that crosses the 41759 to 1998 link is cut off when 41759's squelch
 closes, which loses the end of each frame (its FCS). So the modem takes
 receive audio from the node's outstream instead: `scanner-feed.py` copies it
 to UDP 127.0.0.1:34002, and `winlink-modem --rx-feed 127.0.0.1:34002` reads
