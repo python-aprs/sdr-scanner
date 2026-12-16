@@ -64,7 +64,7 @@ function viewNode(root) {
   const logBody = h('tbody');
   const topBody = h('tbody');
   const panel = (name, ...kids) => h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, name)), ...kids);
-  const table = (cls, heads, body) => h('div', { class: 'table-wrap' }, h('table', { class: `node-table node-${cls}` },
+  const table = (cls, heads, body) => h('div', { class: 'table-wrap' }, h('table', { class: `node-table node-${cls} stack` },
     h('thead', {}, h('tr', {}, heads.map((t) => h('th', { class: /^(Length|Overs|Talk|Linked)/.test(t) ? 'num' : null }, t)))), body));
   root.append(onAir, stats,
     h('div', { class: 'grid node-grid' },
@@ -144,7 +144,7 @@ function viewNode(root) {
       h('td', { class: 'grow' }, nameCell(l.node)),
       h('td', {}, NODE_MODES[l.mode] || (l.established ? 'Linked' : 'Connecting')),
       h('td', {}, l.dir === 'OUT' ? 'Outgoing' : l.dir === 'IN' ? 'Incoming' : l.dir),
-      h('td', { class: 'mono' }, fmtLong((now - l.up_ms) / 1000)),
+      h('td', { class: 'mono', 'data-label': 'for' }, fmtLong((now - l.up_ms) / 1000)),
       h('td', {}, l.keyed ? h('span', { class: 'badge live' }, 'Talking')
         : l.keyed_ms ? h('span', { class: 'muted' }, agoMs(l.keyed_ms, now)) : h('span', { class: 'muted' }, 'Not yet')),
     )) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, n.ami ? 'Not linked to any node.' : 'Unknown while the node can’t be reached.'))]);
@@ -198,14 +198,14 @@ function viewNode(root) {
     }) : [h('tr', {}, h('td', { colspan: 4, class: 'empty' }, 'Nothing yet.'))]);
     fill(topBody, hist.nodes.length ? hist.nodes.map((t) => h('tr', {},
       h('td', {}, nodeCell(t.node)), h('td', { class: 'grow' }, nameCell(t.node)),
-      h('td', { class: 'mono num' }, fmtCount(t.tx)), h('td', { class: 'mono num' }, fmtTalk(t.tx_secs)),
-      h('td', { class: 'mono num' }, fmtTalk(t.linked_secs)))) : [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'No links this week.'))]);
+      h('td', { class: 'mono num', 'data-label': 'Overs' }, fmtCount(t.tx)), h('td', { class: 'mono num', 'data-label': 'Talk' }, fmtTalk(t.tx_secs)),
+      h('td', { class: 'mono num', 'data-label': 'Linked' }, fmtTalk(t.linked_secs)))) : [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'No links this week.'))]);
     fill(logBody, hist.link_log.length ? hist.link_log.map((l) => {
       const d = new Date(l.up_ms);
       return h('tr', { class: l.down_ms ? null : 'keyed' },
         h('td', {}, nodeCell(l.node)), h('td', { class: 'grow' }, nameCell(l.node, true)),
-        h('td', { class: 'mono', title: dateTimeFmt.format(d) }, h('span', { class: 'day' }, `${shortDay(d)} `), hmFmt.format(d)),
-        h('td', { class: 'mono' }, l.down_ms ? hmFmt.format(new Date(l.down_ms)) : 'now'),
+        h('td', { class: 'mono', title: dateTimeFmt.format(d), 'data-label': 'Linked' }, h('span', { class: 'day' }, `${shortDay(d)} `), hmFmt.format(d)),
+        h('td', { class: 'mono', 'data-label': 'until' }, l.down_ms ? hmFmt.format(new Date(l.down_ms)) : 'now'),
         h('td', { class: 'mono num' }, fmtLong(((l.down_ms || now) - l.up_ms) / 1000)));
     }) : [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'No links yet.'))]);
   }

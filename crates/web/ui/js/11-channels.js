@@ -16,7 +16,7 @@ function viewChannels(root, params) {
   root.append(
     h('section', { class: 'panel' },
       h('div', { class: 'panel-head' }, chips, h('span', { class: 'spacer' }), search),
-      h('div', { class: 'table-wrap' }, h('table', {},
+      h('div', { class: 'table-wrap' }, h('table', { class: 'stack channels-table' },
         h('thead', {}, h('tr', {}, ['Frequency', 'Name', 'Type', 'Mode', 'Bandwidth', '', 'Pair', isAdmin() ? 'Change' : ''].map((t) => h('th', {}, t)))),
         tbody))));
   search.oninput = render;

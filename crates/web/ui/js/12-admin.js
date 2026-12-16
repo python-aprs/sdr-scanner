@@ -157,7 +157,7 @@ function viewAdmin(root) {
   const tokens = h('section', { class: 'panel', style: 'grid-column: 1 / -1' },
     h('div', { class: 'panel-head' }, h('h2', {}, 'API tokens')),
     h('div', { class: 'panel-body' }, tokForm, tokMsg),
-    h('div', { class: 'table-wrap' }, h('table', {},
+    h('div', { class: 'table-wrap' }, h('table', { class: 'stack' },
       h('thead', {}, h('tr', {}, ['Name', 'Created', 'Last used', 'Expires', '', ''].map((t) => h('th', {}, t)))), tokBody)));
 
   async function loadTokens() {
@@ -169,9 +169,9 @@ function viewAdmin(root) {
         const st = t.revoked ? h('span', { class: 'badge lock' }, 'Revoked') : expired ? h('span', { class: 'badge' }, 'Expired') : h('span', { class: 'badge live' }, 'Active');
         return h('tr', {},
           h('td', { class: 'grow' }, t.name),
-          h('td', {}, dateTimeFmt.format(nsDate(t.created_ns))),
-          h('td', {}, t.last_used_ns ? dateTimeFmt.format(nsDate(t.last_used_ns)) : h('span', { class: 'muted' }, 'Never')),
-          h('td', {}, t.expires_ns ? dateTimeFmt.format(nsDate(t.expires_ns)) : h('span', { class: 'muted' }, 'Never')),
+          h('td', { 'data-label': 'Created' }, dateTimeFmt.format(nsDate(t.created_ns))),
+          h('td', { 'data-label': 'Last used' }, t.last_used_ns ? dateTimeFmt.format(nsDate(t.last_used_ns)) : h('span', { class: 'muted' }, 'Never')),
+          h('td', { 'data-label': 'Expires' }, t.expires_ns ? dateTimeFmt.format(nsDate(t.expires_ns)) : h('span', { class: 'muted' }, 'Never')),
           h('td', {}, st),
           h('td', {}, t.revoked ? null : h('button', { type: 'button', class: 'danger', onclick: async (e) => {
             const b = e.currentTarget;
