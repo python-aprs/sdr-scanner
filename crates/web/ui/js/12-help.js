@@ -331,6 +331,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what only admins can use.
 const NEWS = [
+  { date: '2026-12-16', title: 'Fits on a phone', help: 'start', prs: [88],
+    text: 'On a phone nothing needs sideways scrolling any more. All the tabs show, on two lines when they don’t fit on one. Packets, Channels, FT8, the Node page and API tokens list each row as a block that fits the screen.' },
   { date: '2026-12-15', title: 'AllStar node page', help: 'node', prs: [86],
     text: 'A new Node page shows when the AllStar node is transmitting or receiving and who is talking, the nodes it is linked to, and how often it has been on the air over the last hour, day and two weeks.' },
   { date: '2026-12-15', title: 'Packets on the AllStar node’s channel', help: 'modes', prs: [82],

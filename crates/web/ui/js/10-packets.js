@@ -131,7 +131,7 @@ function viewPackets(root, params) {
     timeline.el,
     h('section', { class: 'panel' },
       newerRow,
-      h('div', { class: 'table-wrap' }, h('table', {},
+      h('div', { class: 'table-wrap' }, h('table', { class: 'stack packets-table' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Packet'))),
         tbody)),
       status, h('div', { class: 'more' }, more)));

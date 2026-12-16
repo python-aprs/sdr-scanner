@@ -691,3 +691,43 @@ a.chip:hover { border-color: var(--accent); text-decoration: none; }
   .node-table .day, .node-table.node-links th:nth-child(4), .node-table.node-links td:nth-child(4) { display: none; }
   .node-pill { font-size: 15px; }
 }
+
+/* ---- phones: nothing scrolls sideways ---- */
+@media (max-width: 720px) {
+  /* Every tab in view: they wrap onto a second line rather than scroll. */
+  .tabs { flex-wrap: wrap; overflow-x: visible; gap: 2px 0; }
+  .tabs a { padding: 6px 9px; }
+}
+/* Tables marked .stack (Packets, Channels, Node, API tokens) turn each
+   row into a block on a phone: the short cells side by side and
+   wrapping, the .grow cell (packet text, links heard) on a line of its
+   own, or beside the first cell where it is a name. A cell
+   whose value needs its heading carries data-label, shown before it. */
+@media (max-width: 640px) {
+  table.stack thead { display: none; }
+  table.stack, table.stack tbody { display: block; }
+  table.stack tr {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px;
+    padding: 9px 14px; border-bottom: 1px solid var(--line);
+  }
+  table.stack td { padding: 0; border-bottom: 0; min-width: 0; }
+  table.stack td:empty { display: none; }
+  table.stack td.grow { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+  table.stack td.num { text-align: left; }
+  table.stack td[data-label]::before { content: attr(data-label) " "; color: var(--muted); font-family: var(--sans); font-size: 12px; }
+  table.stack tr.selected td, table.stack tr.playing td { background: none; }
+  table.stack tr.selected, table.stack tr.playing { background: var(--active); }
+  .node-table.stack tr.keyed td { background: none; }
+  .node-table.stack tr.keyed { background: color-mix(in srgb, var(--bad) 9%, transparent); }
+  table.stack tr.selected td:first-child { box-shadow: none; }
+  table.stack tr.selected { box-shadow: inset 3px 0 0 var(--accent); }
+  table.stack td.empty { flex: 1 1 100%; white-space: normal; }
+  /* Packets: time and frequency, then the packet under them. */
+  table.packets-table td.packet { word-break: normal; overflow-wrap: anywhere; }
+  /* Channels: frequency and name on the first line, the rest under it. */
+  table.channels-table td.grow, table:is(.node-links, .node-top, .node-log) td.grow { flex: 1 1 0; min-width: 9rem; }
+  table.channels-table td.actions { margin-left: auto; }
+  /* FT8: no DT column, and the message wraps rather than widening the table. */
+  table.ft8 th:nth-child(4), table.ft8 td:nth-child(4) { display: none; }
+  table.ft8 td.grow { min-width: 0; white-space: normal; overflow-wrap: break-word; }
+}
