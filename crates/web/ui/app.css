@@ -104,7 +104,6 @@ a:hover { text-decoration: underline; }
 
 /* ---- layout ---- */
 main { padding: 20px; max-width: 1480px; margin: 0 auto; outline: none; }
-body.has-player main { padding-bottom: 110px; }
 .grid { display: grid; gap: 16px; }
 .live-grid { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 @media (max-width: 1080px) { .live-grid { grid-template-columns: minmax(0, 1fr); } }
@@ -403,6 +402,10 @@ tr.qso-row:has(+ tr.qso-summary) td { border-bottom: none; }
 .live-mute.off { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .ch-mute { white-space: nowrap; flex: none; }
 .ch-mute.off { border-color: color-mix(in srgb, var(--bad) 45%, transparent); color: var(--bad); }
+/* The calls scroll inside the band past a few rows, so a busy band in All
+   mode can't grow the bar over the page (the waterfall on phones). */
+.live-calls { max-height: var(--live-max, 30vh); overflow-y: auto; overscroll-behavior: contain; }
+.player-live .live-count { font-size: 11.5px; color: var(--muted); }
 .live-calls li { padding: 6px 0; border-bottom-color: color-mix(in srgb, var(--good) 20%, var(--line)); }
 .live-calls .snr i { background: var(--good); }
 @media (min-width: 721px) {
@@ -422,8 +425,9 @@ tr.qso-row:has(+ tr.qso-summary) td { border-bottom: none; }
   background: color-mix(in srgb, var(--panel) 80%, transparent); backdrop-filter: blur(2px);
   color: var(--text); font-size: 12.5px; white-space: nowrap; pointer-events: none;
 }
-body.has-player main { padding-bottom: 150px; }
-body.has-live main { padding-bottom: 240px; }
+/* The bar is fixed over the page; room below the page to scroll past it,
+   from the bar's measured height (set in liveBar). */
+body.has-player main { padding-bottom: calc(var(--player-h, 150px) + 16px); }
 
 @media (max-width: 720px) {
   .top { gap: 10px; padding: 0 16px; height: auto; flex-wrap: wrap; padding-top: 8px; }
@@ -437,8 +441,9 @@ body.has-live main { padding-bottom: 240px; }
   .player .switch-label { display: none; }
   #player-vol { width: 72px; }
   .player-time { font-size: 11.5px; }
-  body.has-player main { padding-bottom: 170px; }
-  body.has-live main { padding-bottom: 320px; }
+  /* Two calls and the top of a third (each is two lines), so it reads as
+     a list that scrolls; less on short screens. */
+  .player-live { --live-max: clamp(64px, 24vh, 165px); }
   th, td { padding: 7px 9px; }
 }
 
