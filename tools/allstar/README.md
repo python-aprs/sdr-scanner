@@ -93,7 +93,7 @@ locations of linked nodes, give it the AllStarLink node list with
 refresh it:
 
 ```sh
-curl -fsS -o ~/out/astdb.txt https://allmondb.allstarlink.org/
+curl -fsSL -o ~/out/astdb.txt https://allmondb.allstarlink.org/
 ```
 
 The page shows "Not connected to the node" while Asterisk is down, and
