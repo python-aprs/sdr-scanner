@@ -340,8 +340,11 @@ const liveBar = {
       }
       prev = e;
     }
+    // More calls than fit scroll in the band; say how many there are.
+    const more = list.scrollHeight > list.clientHeight + 1;
     fill($('#player-live-head'),
       h('span', { class: 'live-tag', title: 'Live audio playing' }, 'Live'),
+      more ? h('span', { class: 'live-count', title: 'Scroll the list for the rest' }, `${calls.length} calls`) : null,
       h('span', { class: 'spacer' }),
       listen.audible() || listen.muted ? null : h('button', { type: 'button', class: 'mini', onclick: () => listen.unlock() }, 'Resume audio'),
       this.muteButton());
@@ -355,6 +358,10 @@ const liveBar = {
   },
 };
 listen.listeners.add(() => liveBar.render());
+// The page leaves room below for the bar at its real height.
+new ResizeObserver(([e]) => {
+  document.body.style.setProperty('--player-h', `${Math.ceil(e.borderBoxSize ? e.borderBoxSize[0].blockSize : e.target.offsetHeight)}px`);
+}).observe($('#player'));
 live.listeners.add((kind) => { if (kind === 'status' && (listen.streams.size || listen.muted || liveBar.rows.size)) liveBar.render(); });
 $('#player-prev').onclick = () => player.step(-1);
 $('#player-next').onclick = () => player.step(1);
