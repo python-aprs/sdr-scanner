@@ -159,7 +159,8 @@ pub struct ServeOptions<'a> {
     pub retention: scanner_store::retention::Policy,
     /// Monthly budget for anonymous web traffic; 0 for none.
     pub anon_egress_bytes: u64,
-    pub status_every: Duration,
+    /// `None`: no periodic status line.
+    pub status_every: Option<Duration>,
     /// Serve decoded AX.25 frames as KISS over TCP on this address.
     pub kiss: Option<std::net::SocketAddr>,
     /// Take a node's key state and audio on this address (see [`feed`]).
@@ -225,7 +226,14 @@ pub fn serve(o: ServeOptions) -> Result<()> {
     let mut tel = telemetry::Telemetry::new();
     let mut next_publish = Instant::now();
     let mut next_spectrum = Instant::now();
-    let mut next_status = tel.started() + o.status_every;
+    let mut next_status = o.status_every.map(|d| tel.started() + d);
+    // journald reads a leading `<7>` on a stderr line as debug priority
+    // (SyslogLevelPrefix, on by default); a terminal gets the bare line.
+    let debug_prefix = if std::env::var_os("JOURNAL_STREAM").is_some() {
+        "<7>"
+    } else {
+        ""
+    };
     let mut buf = vec![Complex32::default(); BLOCK];
     let mut out: Vec<Output> = Vec::new();
     loop {
@@ -307,9 +315,11 @@ pub fn serve(o: ServeOptions) -> Result<()> {
             web.publish_spectrum(&scanner, session.info.center_freq);
             next_spectrum = Instant::now() + Duration::from_millis(200);
         }
-        if now >= next_status {
-            eprintln!("{}", tel.status_line(&scanner, &session));
-            next_status += o.status_every;
+        if let (Some(at), Some(every)) = (next_status.as_mut(), o.status_every) {
+            if now >= *at {
+                eprintln!("{}{}", debug_prefix, tel.status_line(&scanner, &session));
+                *at += every;
+            }
         }
     }
     feed.end_over(&mut out);

@@ -183,8 +183,10 @@ long-running mode: a radio thread pushes samples into a lock-free ring
 (`scanner_sources::ring`, drops counted and zero-filled so timestamps never
 slip), the DSP thread scans, and the recorder thread writes. The source is a
 radio (`--source sdrplay` or `--source airspy`, below) or a recording replayed at its real rate
-(`replay:` once, `loop:` forever). Ctrl-C closes open transmissions and exits. It prints a status line
-(DSP load, ring fill, drops, active channels) every `--status-every` seconds.
+(`replay:` once, `loop:` forever). Ctrl-C closes open transmissions and exits. With `--status-every <s>`
+it prints a debug status line (DSP load, ring fill, drops, active channels)
+that often; it is off by default because `GET /api/v1/status` has the same
+numbers. Under systemd the line goes to the journal at debug priority.
 
 `serve` also starts the HTTP API (`--http 127.0.0.1:8080` by default, `off`
 to disable), routes under `/api/v1` (see `crates/web/src/lib.rs`):

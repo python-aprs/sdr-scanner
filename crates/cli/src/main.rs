@@ -227,9 +227,12 @@ struct ServeArgs {
     tuning: Tuning,
     #[command(flatten)]
     radio: RadioArgs,
-    /// Seconds between status lines.
-    #[arg(long, default_value_t = 10.0)]
-    status_every: f64,
+    /// Print a debug status line (DSP load, ring fill, drops, active
+    /// channels) every this many seconds. Off by default: the same numbers
+    /// are in `GET /api/v1/status`. Under systemd the line is logged at
+    /// debug priority.
+    #[arg(long)]
+    status_every: Option<f64>,
     /// Serve the HTTP API on this address ("off" to disable). Admin routes
     /// need a login or an API token (see `scanner admin`).
     #[arg(long, default_value = "127.0.0.1:8080")]
@@ -671,7 +674,9 @@ fn main() -> Result<()> {
                 cw: !a.tuning.no_cw,
                 retention: a.tuning.retention(),
                 anon_egress_bytes: (a.anon_egress_gb.max(0.0) * 1e9) as u64,
-                status_every: std::time::Duration::from_secs_f64(a.status_every.max(0.5)),
+                status_every: a
+                    .status_every
+                    .map(|s| std::time::Duration::from_secs_f64(s.max(0.5))),
                 kiss: a.kiss,
                 feed: a.feed,
                 node,
