@@ -53,7 +53,6 @@ class World:
         self.overs, self.replies, self.chats, self.spoken = [], [], [], []
         self.transcripts, self.asked, self.down = {}, [], False
         self.summed = []
-        self.nets = None  # QSOs, instead of one of all recordings
         self.summary = {
             "summary": "Dan asked about the net.",
             "people": [
@@ -123,19 +122,12 @@ class World:
             if float(q.get("freq_min", 0)) <= r["freq_hz"] <= float(q.get("freq_max", 1e12))
         ]
         if path == "recordings":
-            since = float(q.get("since", 0)) * 1e9
-            return {"items": [r for r in near if r["start_ns"] >= since][: int(q["limit"])]}
-        if path == "qsos" and self.nets is not None:
-            end = float(q["before"]) * 1000
-            start = end - float(q["hours"]) * 3600000
-            low, high = float(q.get("freq_min", 0)), float(q.get("freq_max", 1e12))
-            return {
-                "items": [
-                    g
-                    for g in self.nets
-                    if start <= g["start_ms"] < end and low <= g["freqs"][0] <= high
-                ]
-            }
+            since, until = (float(q.get(k, d)) * 1e9 for k, d in (("since", 0), ("until", 1e10)))
+            rows = [r for r in near if since <= r["start_ns"] < until]
+            rows.sort(key=lambda r: -r["start_ns"])
+            if "before_id" in q:
+                rows = rows[[r["id"] for r in rows].index(int(q["before_id"])) + 1 :]
+            return {"items": rows[: int(q["limit"])]}
         if path == "winlink":
             assert q["empty"] == "true"
             row = {"start_ns": NOW_NS, "freq_hz": 144.92e6, "refused": False}
@@ -160,6 +152,7 @@ class World:
             link = {"node": "2000", "up_ms": 0, "keyed": False}
             own = {**link, "node": "1997"}
             log = [{"node": "2000", "up_ms": 0, "down_ms": 60000}, {**own, "down_ms": None}]
+            log += [{**log[0], "node": "W7DG"}, log[0]]
             return {
                 "now": {
                     "ami": True,
@@ -278,8 +271,13 @@ def test_every_tool_answers(va, world):
     assert s.scanner_status()["covers_mhz"] == [142.0, 150.0]
     n = s.node_status()
     assert [k["node"] for k in n["linked_now"]] == ["2000 WB6NIL Hub"]
-    assert n["nodes_in_network"] == 1 and len(n["recent_links"]) == 1
-    assert n["recent_links"][0]["node"] == "2000 WB6NIL Hub"
+    assert n["nodes_in_network"] == 1
+    recent = n["linked_to_this_node_in_the_last_two_weeks"]
+    assert [(k["who"], k["times"]) for k in recent] == [
+        ("2000 WB6NIL Hub", 2),
+        ("W7DG by phone app", 1),
+    ]
+    assert "1969" not in recent[0]["last_until"]
     assert n["airtime"]["day"]["transmit_time"] == "2 minutes"
 
 
@@ -322,21 +320,14 @@ def test_what_was_said_keeps_to_its_window(va, world):
 # ---- nets ----
 
 
-def qso(at, mhz=147.26, overs=20, first=100, **more):
-    """A conversation of 30 s overs, one every 40 s, from the datetime `at`."""
+def talk_at(at, mhz=147.26, overs=20, first=100, every=40, **more):
+    """A conversation of 30 s overs, from the datetime `at`."""
     start = at.timestamp()
-    recs = [
+    return [
         {**rec(first + i, mhz, 0, 30, channel="N7DEM", **more)}
-        | {"start_ns": int((start + 40 * i) * 1e9)}
+        | {"start_ns": int((start + every * i) * 1e9)}
         for i in range(overs)
     ]
-    return {
-        "freqs": [mhz * 1e6],
-        "start_ms": int(start * 1000),
-        "end_ms": int((start + 40 * overs) * 1000),
-        "talk_secs": 30 * overs,
-        "takes": [{"rec": r, "alts": []} for r in recs],
-    }
 
 
 @pytest.fixture
@@ -349,48 +340,86 @@ def eight(va):
 
 def test_a_net_is_told_by_what_was_said_at_its_opening(va, world, eight):
     at, evening = eight
-    world.nets = [qso(at), qso(at, 146.52, overs=5, first=900)]
+    world.recs = talk_at(at) + talk_at(at, 146.52, overs=5, first=900)
     s = va.Scanner()
     transcripts = s.transcripts
 
     def opening(recs):
         got = transcripts(recs)
         if 100 in got:
-            got[100]["text"] = "This is the Monday night net, W7DG is net control. Check-ins?"
+            got[100]["text"] = "This is the Monday Night Net, W7DG is net control. Check-ins?"
         return got
 
     s.transcripts = opening
     [net] = s.find_nets(**evening)["long_conversations"]
-    assert world.asked == [100, 101, 102, 103, 104]  # its opening only
+    assert world.asked == [100, 101, 102]  # its opening only
     assert net["verdict"] == "a net, going by what was said"
     assert net["channel"] == "N7DEM" and net["call_signs"] == ["W7DG"]
-    assert net["started_on_the_hour_or_half"]
+    assert net["opened_about"].endswith("8:00 PM") and net["names_heard"] == ["Monday Night Net"]
 
 
 def test_a_net_that_nobody_transcribed(va, world, eight):
     at, evening = eight
     va.TOKEN = ""
-    world.nets = [qso(at)]
+    world.recs = talk_at(at)
     [net] = va.Scanner().find_nets(**evening)["long_conversations"]
     assert net["verdict"].startswith("can't tell")
     # The same time a week earlier makes it likely, as do many radios.
     week = va.datetime.timedelta(days=7)
-    world.nets = [qso(at), qso(at - week, first=300)]
+    world.recs = talk_at(at) + talk_at(at - week, first=300)
     [net] = va.Scanner().find_nets(147.26, **evening)["long_conversations"]
     assert net["verdict"].startswith("probably") and len(net["also_busy_at_this_time_on"]) == 1
-    world.nets = [qso(at)]
-    for i, take in enumerate(world.nets[0]["takes"]):
-        take["rec"]["src_id"] = 3141000 + i
+    world.recs = talk_at(at)
+    for i, r in enumerate(world.recs):
+        r["src_id"] = 3141000 + i
     [net] = va.Scanner().find_nets(**evening)["long_conversations"]
     assert net["verdict"].startswith("probably") and net["different_radios"] == 20
 
 
+def test_nets_at_the_same_time_stay_apart(va, world, eight):
+    at, evening = eight
+    world.recs = talk_at(at) + talk_at(at, 146.73, first=200, every=43)
+    # Two talkgroups on one repeater, and more than a page of recordings.
+    more = {"mhz": 146.5, "overs": 300, "every": 6}
+    world.recs += talk_at(at, first=1000, dst_id=1, talkgroup={"name": "One"}, **more)
+    world.recs += talk_at(at, first=2000, dst_id=2, talkgroup={"name": "Two"}, **more)
+    # The same talk on a linked repeater.
+    link = at + va.datetime.timedelta(milliseconds=300)
+    world.recs += talk_at(link, 147.04, first=3000, overs=19)
+    found = va.Scanner().find_nets(**evening)["long_conversations"]
+    assert sorted((x["mhz"], x.get("talkgroup"), x["overs"]) for x in found) == [
+        ([146.5], "One", 300),
+        ([146.5], "Two", 300),
+        ([146.73], None, 20),
+        ([147.26, 147.04], None, 20),
+    ]
+
+
+def test_a_time_still_to_come(va):
+    later = va.datetime.datetime.now() + va.datetime.timedelta(hours=3)
+    with pytest.raises(ValueError, match="hasn't happened yet"):
+        va.Scanner().find_nets(start=f"{later:%Y-%m-%d %H:%M}")
+
+
+@pytest.mark.parametrize(
+    "text, net",
+    [
+        ("I'm opening the 529 Technical Discussion Net.", True),
+        ("Welcome to the Happy Hour Net, every weekday.", True),
+        ("I have to run the net later.", False),
+    ],
+)
+def test_how_a_net_opens(va, text, net):
+    opens = va.NET_TALK_OF[va.NET_OPENS]
+    assert bool(va.re.search(opens, text, va.re.IGNORECASE)) == net
+
+
 def test_a_chat_is_not_a_net(va, world, eight):
     at, evening = eight
-    world.nets = [qso(at + va.datetime.timedelta(minutes=9))]
+    world.recs = talk_at(at + va.datetime.timedelta(minutes=9))
     [chat] = va.Scanner().find_nets(**evening)["long_conversations"]
-    assert chat["verdict"].startswith("no sign") and not chat["started_on_the_hour_or_half"]
-    world.nets = [qso(at, va.NODE_MHZ)]  # the node's own channel
+    assert chat["verdict"].startswith("no sign") and "opened_about" not in chat
+    world.recs = talk_at(at, va.NODE_MHZ)  # the node's own channel
     assert "none" in va.Scanner().find_nets(**evening)["long_conversations"]
 
 

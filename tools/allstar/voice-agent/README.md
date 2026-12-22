@@ -46,16 +46,17 @@ Here nothing is sent between overs, and the Pi only waits on HTTP.
 ## Nets and other traffic
 
 The scanner stores overs, not nets, so `find_nets` works out which long
-conversations were nets. It takes those with 10 overs and 4 minutes of talk or
-more, listens to 2.5 minutes of the three likeliest from where a net would open,
-and looks for:
+conversations were nets. It groups the recordings by channel, talkgroup and
+pauses, takes the conversations with 10 overs and 4 minutes of talk or more,
+listens to 100 seconds of the five likeliest from where a net would open, and
+looks for:
 
 - net control, check-ins, roll call, naming or closing the net;
 - a start on the hour or half hour;
 - the same channel busy at that time 1, 2, 3, 7 or 14 days before;
 - 8 or more different radios, on digital voice.
 
-Two kinds of net talk make it a net. One, or an on-time start with either of
+Opening the net, or two kinds of net talk, make it a net. One kind, or an on-time start with either of
 the last two signs, makes it "probably" one. If less than half of the opening
 is transcribed, it says it can't tell.
 

@@ -25,9 +25,11 @@ Settings come from the environment: see env.example.
 
 import argparse
 import base64
+import bisect
 import collections
 import datetime
 import io
+import itertools
 import json
 import logging
 import os
@@ -37,6 +39,7 @@ import select
 import signal
 import socket
 import sqlite3
+import statistics
 import struct
 import subprocess
 import sys
@@ -105,15 +108,20 @@ TRANSCRIBE_WAIT = 45  # s to wait for it
 NET_GAP = 180  # s of quiet that doesn't end one
 NET_OVERS = 10  # fewer, or
 NET_TALK = 240  # s less talk, isn't one
-NET_LOOK = 3  # channels listened into a question
-NET_LISTEN = 150  # s of each, from where a net would open
+NET_LOOK = 5  # conversations listened into a question, of
+NET_LIST = 10  # those reported on
+NET_LISTEN = 100  # s of each, from where a net would open
 NET_BEFORE = (1, 2, 3, 7, 14)  # days earlier to look for the same thing
+NET_SAME = 0.5  # of the overs starting together make two channels one conversation
+NET_OPENS = "opening or closing the net"
 NET_TALK_OF = {
     "net control": r"\bnet control",
     "check-ins": r"\bcheck(?:ed|ing)?[- ]?ins?\b",
-    "opening or closing the net": r"\b(?:open|clos|secur|start|call|run)\w*(?: up| down)? "
-    r"(?:the|this|our|tonight's) net\b|\bwelcome to the [^.]{0,60}\bnet\b|\bdirected net\b",
-    "naming the net": r"\bthis is the [^.]{0,60}\bnet\b|\b(?:tonight's|this evening's|weekly|nightly) net\b",
+    NET_OPENS: r"\b(?:open|clos|secur|start|welcome)\w*(?: up| down| to)? "
+    r"(?:the|this|our|tonight's) (?:[^.?!]{0,60} )?net\b|\bdirected net\b",
+    "running the net": r"\b(?:call|run)\w* (?:the|this|our|tonight's) (?:[^.?!]{0,60} )?net\b",
+    "naming the net": r"\bthis is the [^.?!]{0,60}\bnet\b"
+    r"|\b(?:tonight's|this evening's|weekly|nightly) net\b",
     "roll call": r"\broll ?call\b",
     "asking for traffic": r"\b(?:any|with|list(?:ed|ing)?|emergency|priority) traffic\b",
 }
@@ -139,6 +147,7 @@ DIGIT = {
 SOUNDS = {"for": "4", "to": "2", "too": "2", "won": "1", "ate": "8"}
 CALL = r"(?:[AKNW][A-Z]?|V[AEY])\d[A-Z]{1,3}"
 _LETTER = rf"(?:{'|'.join(PHONETIC)}|[a-z])"
+NET_NAME = re.compile(r"\b((?:[A-Z0-9][\w'-]* ){1,6}[Nn]et)\b(?! [Cc]ontrol)")
 SPELLED_CALL = re.compile(
     rf"\b{_LETTER}(?: {_LETTER})? ?(?:\d|{'|'.join(DIGIT)})(?: {_LETTER}\b){{1,3}}"
 )
@@ -768,9 +777,17 @@ class Scanner:
                 "receive_time": duration(t["rx_secs"]),
             }
 
+        recent = {}
+        for k in hist.get("link_log", []):  # newest first
+            if k["node"] in PRIVATE_NODES:
+                continue
+            who = name(k["node"]) if k["node"].isdigit() else f"{k['node']} by phone app"
+            seen = recent.setdefault(who, {"who": who, "times": 0, "last_from": local(k["up_ms"])})
+            seen.setdefault("last_until", local(k["down_ms"]) if k["down_ms"] else "still linked")
+            seen["times"] += 1
         up = now.get("uptime_s")
         return {
-            "node": NODE,
+            "this_node": NODE,
             "asterisk_connected": now["ami"],
             "up_for": duration(up) if up is not None else None,
             "linked_now": [
@@ -784,16 +801,7 @@ class Scanner:
             ],
             "nodes_in_network": len({n.lstrip("TRC") for n in now["network"]} - set(PRIVATE_NODES)),
             "airtime": {k: total(hist[k]) for k in ("hour", "day", "week") if k in hist},
-            "recent_links": [
-                {
-                    "node": name(k["node"]),
-                    "from": local(k["up_ms"]),
-                    "until": local(k["down_ms"]) if k["down_ms"] else "still linked",
-                }
-                for k in hist.get("link_log", [])
-                if k["node"] not in PRIVATE_NODES
-            ][:10]
-            or "none in the last two weeks",
+            "linked_to_this_node_in_the_last_two_weeks": list(recent.values())[:8] or "nobody",
         }
 
     @staticmethod
@@ -805,7 +813,12 @@ class Scanner:
             datetime.datetime.fromisoformat(start).timestamp() if start else until - hours * 3600
         )
         if not 0 < until - since <= most * 3600:
-            raise ValueError(f"start must be before end and now, at most {most} hours apart")
+            now = f"{datetime.datetime.now():%A %Y-%m-%d %H:%M}"
+            raise ValueError(
+                f"nothing looked up. It is {now}: start must be before that and before end, at "
+                f"most {most} hours. If they mean a time still to come, tell them it hasn't "
+                "happened yet, or look at the same time a day earlier and say which day it was"
+            )
         return since, until
 
     @tool(
@@ -832,7 +845,8 @@ class Scanner:
             orphans="true",
             **self.near(hz),
         )["items"]
-        recs = self.overs(qsos, since, until)
+        takes = [t["rec"] for q in qsos for t in q["takes"] if t.get("rec")]
+        recs = self.overs(takes, since, until)
         if not recs:
             last = self.get("recordings", limit=1, **self.near(hz))["items"]
             return {"overs": 0, "last_heard": self.row(last[0]) if last else "never"}
@@ -850,9 +864,8 @@ class Scanner:
         }
 
     @staticmethod
-    def overs(qsos, since, until):
-        """The recordings in some QSOs that start in a window, oldest first."""
-        recs = [t["rec"] for q in qsos for t in q["takes"] if t.get("rec")]
+    def overs(recs, since, until):
+        """The recordings with audio that start in a window, oldest first."""
         recs = [
             r for r in recs if since <= r["start_ns"] / 1e9 < until and (r["audio_secs"] or 0) >= 1
         ]
@@ -909,57 +922,110 @@ class Scanner:
     def find_nets(self, frequency_mhz=None, channel=None, start=None, end=None):
         hz = self.find(frequency_mhz, channel)
         since, until = self.window(start, end, 24, 72)
-        # One that was under way at the start counts too.
-        qsos = self.get(
-            "qsos",
-            before=until,
-            hours=(until - since) / 3600 + 1,
-            gap=NET_GAP,
-            **self.near(hz),
-        )["items"]
         long = [
             q
-            for q in qsos
-            if q["end_ms"] / 1000 > since
-            and self.is_long(q)
-            and (hz or abs(q["freqs"][0] - NODE_MHZ * 1e6) > 2500)
+            for q in self.conversations(since, until, hz)
+            if hz or abs(q["freqs"][0] - NODE_MHZ * 1e6) > 2500
         ]
         long.sort(key=lambda q: (self.opening(q)[1], len(self.speakers(q)), q["talk_secs"]))
         long.reverse()
-        look = [(q, *self.listen_from(q)) for q in long[:NET_LOOK]]
-        # All at once, so that there is one wait.
-        done = self.transcribe([r for _, sample, _ in look for r in sample]) if look else {}
-        found = [self.judge(q, sample, on_time, done) for q, sample, on_time in look]
+        # The likeliest are listened to, all at once so that there is one wait.
+        samples = [self.listen_from(q) for q in long[:NET_LIST]]
+        listen = [r for sample in samples[:NET_LOOK] for r in sample]
+        done = self.transcribe(listen, NET_LOOK * NET_LISTEN) if listen else {}
+        found = sorted(zip(long, samples, strict=False), key=lambda x: x[0]["start_ms"])
         return {
             "window": f"{local(since * 1000)} to {local(until * 1000)}",
-            "long_conversations": found
+            "long_conversations": [self.judge(q, sample, done) for q, sample in found]
             or "none long enough to be a net; the scanner hears only what it covers and receives",
-            "others_not_checked": [self.outline(q) for q in long[NET_LOOK : NET_LOOK + 6]],
+            "more_not_checked": [self.outline(q) for q in long[NET_LIST:]][:6],
         }
 
+    def conversations(self, since, until, hz=None):
+        """The long conversations that touch a window. The scanner's own QSOs
+        join channels that were merely busy together, so group its recordings
+        here: by channel, talkgroup and pauses."""
+        rows, page = [], {}
+        while True:
+            items = self.get(
+                "recordings", since=since - 3600, until=until, limit=500, **page, **self.near(hz)
+            )["items"]
+            rows += items
+            if len(items) < 500:
+                break
+            page = {"before_id": items[-1]["id"]}
+        by = {}
+        for r in sorted(rows, key=lambda r: r["start_ns"]):
+            runs = by.setdefault((round(r["freq_hz"] / 2500), r.get("dst_id")), [])
+            if runs and r["start_ns"] - self.end_ns(runs[-1][-1]) <= NET_GAP * 1e9:
+                runs[-1].append(r)
+            else:
+                runs.append([r])
+        found = []
+        for run in (run for runs in by.values() for run in runs):
+            secs = [self.secs(r) for r in run]
+            end = max(self.end_ns(r) for r in run)
+            # Packets and IDs make many short ones.
+            if len(run) < NET_OVERS or sum(secs) < NET_TALK or statistics.median(secs) < 2:
+                continue
+            if end / 1e9 > since:
+                q = {"freqs": [run[0]["freq_hz"]], "recs": run, "talk_secs": sum(secs)}
+                found.append({**q, "start_ms": run[0]["start_ns"] / 1e6, "end_ms": end / 1e6})
+        # Linked repeaters, and a repeater's input: keep the fullest copy.
+        out = []
+        for q in sorted(found, key=lambda q: -q["talk_secs"]):
+            same = next((o for o in out if self.same(o["recs"], q["recs"])), None)
+            if same:
+                same["freqs"] += [f for f in q["freqs"] if f not in same["freqs"]]
+            else:
+                out.append(q)
+        return out
+
     @staticmethod
-    def is_long(q):
-        return len(q["takes"]) >= NET_OVERS and q["talk_secs"] >= NET_TALK
+    def secs(r):
+        return r.get("signal_secs") or r.get("audio_secs") or 0
+
+    @classmethod
+    def end_ns(cls, r):
+        return r["start_ns"] + int(cls.secs(r) * 1e9)
+
+    @classmethod
+    def same(cls, a, b):
+        """Whether these are copies of each other: most overs of the shorter
+        one start and end about when one of the other's does. A repeater's
+        output runs on a little past its input."""
+        if a[0]["freq_hz"] == b[0]["freq_hz"] or a[0].get("dst_id") != b[0].get("dst_id"):
+            return False
+        a, b = sorted((a, b), key=len)
+        starts = [r["start_ns"] for r in b]
+        hits = 0
+        for r in a:
+            i = bisect.bisect_left(starts, r["start_ns"] - 10**9)
+            near = itertools.takewhile(lambda x: x["start_ns"] <= r["start_ns"] + 10**9, b[i:])
+            hits += any(abs(cls.secs(x) - cls.secs(r)) < 4 for x in near)
+        return hits >= NET_SAME * len(a)
 
     @staticmethod
     def outline(q):
-        named = [t["rec"]["channel"] for t in q["takes"] if (t.get("rec") or {}).get("channel")]
-        return {
+        named = [r["channel"] for r in q["recs"] if r.get("channel")]
+        groups = [r["talkgroup"]["name"] for r in q["recs"] if r.get("talkgroup")]
+        out = {
             "mhz": [round(f / 1e6, 4) for f in q["freqs"][:4]],
             "channel": named[0] if named else None,
-            "from": local(q["start_ms"]),
-            "until": local(q["end_ms"]),
-            "overs": len(q["takes"]),
+            "talkgroup": groups[0] if groups else None,
+            "talk_from": local(q["start_ms"]),
+            "talk_until": local(q["end_ms"]),
+            "overs": len(q["recs"]),
             "talk_time": duration(q["talk_secs"]),
         }
+        return {k: v for k, v in out.items() if v is not None}
 
     @staticmethod
     def speakers(q):
         """The radios heard, on digital voice."""
-        recs = [t.get("rec") or {} for t in q["takes"]]
         return {
             r.get("src_id") or (r.get("ysf") or {}).get("src") or (r.get("dstar") or {}).get("my")
-            for r in recs
+            for r in q["recs"]
         } - {None}
 
     @staticmethod
@@ -972,44 +1038,38 @@ class Scanner:
         return (max(start, mark - 60) if on_time else start), on_time
 
     def listen_from(self, q):
-        """The overs to listen to, and whether it opened on time."""
-        opens, on_time = self.opening(q)
+        """The overs to listen to."""
         sample, secs = [], 0
-        for r in self.overs([q], opens, q["end_ms"] / 1000 + 1):
+        for r in self.overs(q["recs"], self.opening(q)[0], q["end_ms"] / 1000 + 1):
             if sample and secs + r["audio_secs"] > NET_LISTEN:
                 break
             secs += r["audio_secs"]
             sample.append(r)
-        return sample, on_time
+        return sample
 
     def busy_before(self, q):
         """Days on which this channel was as busy at the same time."""
         at = datetime.datetime.fromtimestamp(self.opening(q)[0])
-        days = []
+        group, days = q["recs"][0].get("dst_id"), []
         for n in NET_BEFORE:
             then = at - datetime.timedelta(days=n)
             t = then.timestamp()
-            qs = self.get(
-                "qsos",
-                before=t + 1200,
-                hours=2,
-                gap=NET_GAP,
-                **self.near(q["freqs"][0]),
-            )["items"]
-            if any(self.is_long(x) and x["end_ms"] / 1000 > t + 300 for x in qs):
+            earlier = self.conversations(t + 300, t + 1200, q["freqs"][0])
+            if any(x["recs"][0].get("dst_id") == group for x in earlier):
                 days.append(then.strftime("%a %b %-d"))
         return days
 
-    def judge(self, q, sample, on_time, done):
+    def judge(self, q, sample, done):
         # Whatever else has been transcribed already counts too.
-        everything = self.overs([q], 0, float("inf"))[:200]
+        everything = self.overs(q["recs"], 0, float("inf"))[:200]
         done = {**self.transcripts(everything), **done} if everything else done
-        heard = self.texts(everything, done)
-        text = " ".join(t for _, t in heard)
+        heard, opened = self.texts(everything, done), self.texts(sample, done)
+        text, opening = (" ".join(t for _, t in x) for x in (heard, opened))
         signs = [k for k, v in NET_TALK_OF.items() if re.search(v, text, re.IGNORECASE)]
-        known = len(self.texts(sample, done)) * 2 >= max(len(sample), 1)
+        known = len(opened) * 2 >= max(len(sample), 1)
         radios, before = len(self.speakers(q)), self.busy_before(q)
-        if len(signs) >= 2:
+        opens, on_time = self.opening(q)
+        if len(signs) >= 2 or re.search(NET_TALK_OF[NET_OPENS], opening, re.IGNORECASE):
             verdict = "a net, going by what was said"
         elif signs or (on_time and (radios >= 8 or before)):
             verdict = "probably a net, but not certain"
@@ -1017,17 +1077,18 @@ class Scanner:
             verdict = "can't tell: too little of it is transcribed"
         else:
             verdict = "no sign of a net in what was transcribed"
+        names = collections.Counter(NET_NAME.findall(text)).most_common(3)
         out = {
             **self.outline(q),
             "verdict": verdict,
+            "names_heard": [n for n, _ in names],
             "net_talk_heard": signs,
-            "started_on_the_hour_or_half": on_time,
+            "opened_about": local(-(-(opens - 300) // 1800) * 1800000) if on_time else None,
             "also_busy_at_this_time_on": before or "none of the days checked",
             "different_radios": radios or None,
-            "call_signs": [c for c in find_calls(text) if c != STATION][:20],
-            "transcribed": f"{len(heard)} of {len(q['takes'])} overs",
-            "opening_words": " / ".join(t for _, t in self.texts(sample, done))[:900],
-            "summary": (q.get("summary") or {}).get("text"),
+            "call_signs": [c for c in find_calls(text) if c != STATION][:12],
+            "transcribed": f"{len(heard)} of {len(q['recs'])} overs",
+            "opening_words": opening[:500],
         }
         return {k: v for k, v in out.items() if v is not None}
 
@@ -1341,7 +1402,10 @@ right after a net.
 - For any question about nets call find_nets, with a window of the whole evening or morning meant, \
 and go by its verdict. Say "probably" or "I can't tell" when it does. Say there was no net only \
 when find_nets found nothing in that window, and say it's as far as the scanner heard.
-- Several frequencies with the same talk at once are linked repeaters: one conversation.
+- Each entry find_nets gives is one conversation: keep its frequency, times and name together, \
+and name every net it found. "names_heard" comes from rough transcripts; correct it from the \
+operator's list below if there is one. Several frequencies in one entry are linked repeaters.
+- Say which day or evening you mean when it isn't the one they asked about.
 - APRS (position and weather packets) is on 144.39. Winlink is email by packet, on other \
 frequencies: use winlink_activity. A beacon that mentions Winlink isn't Winlink traffic.
 - A short morse or voice ID from a repeater, or a lone over, isn't a conversation.
