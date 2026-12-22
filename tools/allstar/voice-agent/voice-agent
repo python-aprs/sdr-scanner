@@ -89,7 +89,7 @@ CLEAR = 0.5  # s the channel is quiet before we transmit
 BARGE = 0.6  # s someone else is keyed before we stop talking
 LEAD = 0.4  # s of silence first, while the transmitter and links key up
 MAX_TX = 25  # s in one transmission
-MAX_CHARS = 320  # of a reply, whatever the model wrote: about MAX_TX of speech
+MAX_CHARS = 250  # of a reply, whatever the model wrote: about MAX_TX of speech
 # The node's TX watchdog stops Asterisk over 50 s or 8 keyups between looks, a
 # minute apart. Leave room for IDs and other people.
 AIRTIME = 38  # s we transmit in any minute
