@@ -8,7 +8,7 @@ protecting take a one-time code, from an authenticator app or a printed list:
 |---|---|
 | `*88 <code> 84` | packet mode on |
 | `*88 <code> 3 <node>` | link to a node (`2 <node>` to only listen) |
-| `*88 <code> 7 <n>` | phone patch, speed dial `n` (off in `radio-otp.conf` until `[phone-patch]` exists) |
+| `*88 <code> 7 <n>` | phone patch, speed dial `n` (needs `[phone-patch]` in the dialplan; without it, comment out `7X` in `radio-otp.conf`) |
 
 `*3`, `*2`, `*4`, `*5` and `*84` stop working without one. Status reports, ID,
 extensions (`*6`), and everything that turns something off (`*1`, `*0`, `*85`)

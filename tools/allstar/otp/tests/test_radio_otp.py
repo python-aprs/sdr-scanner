@@ -19,9 +19,7 @@ def otp(tmp_path):
     spec = importlib.util.spec_from_loader("radio_otp", loader)
     m = importlib.util.module_from_spec(spec)
     loader.exec_module(m)
-    conf = (HERE / "radio-otp.conf").read_text().replace("#7X", "7X")
-    (tmp_path / "radio-otp.conf").write_text(conf)
-    m.CONF = str(tmp_path / "radio-otp.conf")
+    m.CONF = str(HERE / "radio-otp.conf")
     m.STATE_DIR = m.RUN_DIR = str(tmp_path)
     m.LOCK_CONF = str(tmp_path / "lock.conf")
     m.clock_ok = lambda: m.synced
