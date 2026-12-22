@@ -131,3 +131,53 @@ def test_lock_needs_a_secret(otp, tmp_path):
     with pytest.raises(otp.Error):
         otp.lock()
     assert not Path(otp.LOCK_CONF).exists()
+
+
+def add_user(m, name, key):
+    m.update_users(
+        lambda users: users.update(
+            {
+                name: {
+                    "totp_secret": base64.b32encode(key).decode(),
+                    "totp_last": 0,
+                    "backup_secret": base64.b32encode(key[::-1]).decode(),
+                    "backup_next": 0,
+                }
+            }
+        )
+    )
+
+
+def test_users_are_separate(otp, tmp_path):
+    """The fixture's state is the old single-user file; it becomes masen's."""
+    key = b"a third key, 20 byte"
+    old = otp.totp()
+    assert otp.go(old + "84") == "ok"
+    add_user(otp, "sam", key)
+    assert otp.go(old + "84") == "bad"  # still used up
+    assert otp.go(otp.hotp(key, NOW // 30) + "84") == "ok"  # sam's own, same half minute
+    assert otp.go(otp.hotp(key, NOW // 30) + "84") == "bad"
+    assert otp.go(otp.hotp(key[::-1], 0) + "84") == "ok"
+    assert otp.go(otp.backup_code(0) + "84") == "ok"
+    users = json.loads((tmp_path / "state.json").read_text())["users"]
+    assert [u["backup_next"] for u in users.values()] == [1, 1]
+
+
+def test_removed_user(otp, tmp_path):
+    key = b"a third key, 20 byte"
+    add_user(otp, "sam", key)
+    with pytest.raises(otp.Error):
+        otp.remove("alex")
+    otp.remove("sam")
+    assert otp.go(otp.hotp(key, NOW // 30) + "84") == "bad"
+    assert otp.go(otp.totp() + "84") == "ok"
+    with pytest.raises(otp.Error):
+        otp.remove("masen")
+
+
+def test_new_backup_list(otp, tmp_path):
+    add_user(otp, "sam", b"a third key, 20 byte")
+    old = otp.backup_code(0)
+    otp.backup("masen")
+    assert otp.go(old + "84") == "bad"
+    assert otp.go(otp.totp() + "84") == "ok"

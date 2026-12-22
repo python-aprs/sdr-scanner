@@ -71,8 +71,21 @@ sudo asterisk -rx "module reload app_rpt.so"
 
 Then `sudo radio-otp setup` shows a QR code for the app, asks for a code to
 check it, prints 20 backup codes and locks the commands. Run it in your own
-terminal, since it shows the secret. `radio-otp backup` prints a new list,
-`status` says how many are left.
+terminal, since it shows the secret. `status` says how many backup
+codes are left.
+
+## More people
+
+```sh
+sudo radio-otp add sam       # QR code and backup codes for sam
+sudo radio-otp remove sam
+sudo radio-otp backup sam    # a new backup list
+```
+
+Everyone keys the same thing, `*88 <code> <command>`; the code tells whose it
+is. All users can run all the commands, and wrong codes lock everyone out.
+`journalctl -t radio-otp` shows who ran what. The first user, from `setup`, is
+`masen` (`FIRST_USER`).
 
 Commands started from a shell (`packet-mode`, `rpt cmd`) don't need a code.
 
