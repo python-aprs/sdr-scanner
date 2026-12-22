@@ -476,6 +476,11 @@ def test_the_scanners_list_of_nets(va, world, eight):
         assert got["sessions"][0]["overs"] == 40 and "from" not in got["sessions"][1]
     with pytest.raises(ValueError):
         s.net_history("nothing")
+    missed = s.net_history()
+    assert missed["count"] == 1 and "County ACS" in missed["missed"][0]
+    assert s.last_night() == (
+        f"Nets on the list last night, {va.DAYS[at.weekday()]}, heard: County ACS at 8:01 PM"
+    )
     va.TOKEN = ""
     world.recs = talk_at(at)
     assert va.Scanner().find_nets(**evening)["nets"][0].startswith("County ACS on 147.26")

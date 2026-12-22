@@ -297,6 +297,10 @@ def local(ms):
     return day + t.strftime("%-I:%M %p")
 
 
+def clock(ms):
+    return datetime.datetime.fromtimestamp(ms / 1000).strftime("%-I:%M %p")
+
+
 def duration(secs):
     m = int(secs // 60)
     d, h, m = m // 1440, m // 60 % 24, m % 60
@@ -664,6 +668,8 @@ def string(d):
     return {"type": "string", "description": d}
 
 
+# How the Nets page says a net wasn't heard.
+MISSED = (("not heard", ("no",)), ("unknown, the scanner was off", ("off",)))
 FREQ = number("Frequency in MHz, such as 146.52")
 CHANNEL = string("Or the channel by name or repeater call sign, such as 'W7DG'")
 
@@ -1047,14 +1053,49 @@ class Scanner:
                 known.append(n)
         return known
 
+    def listed(self):
+        """The entries on the Nets page that are nets."""
+        return [n for n in self.net_list() if n["name"] and n.get("is_net") is not False]
+
+    def last_night(self):
+        """Which nets on the Nets page were heard yesterday evening."""
+        day = datetime.date.today() - datetime.timedelta(days=1)
+        start = datetime.datetime.combine(day, datetime.time(17)).timestamp() * 1000
+        due = [
+            (x["due_ms"], n["name"], x["heard"])
+            for n in self.listed()
+            for x in n["sessions"]
+            if start <= x["due_ms"] < start + 7 * 3600 * 1000
+        ]
+        if not due:
+            return ""
+        groups = []
+        for word, states in (("heard", ("yes",)), ("barely heard", ("little",)), *MISSED):
+            on = [f"{n} at {clock(ms)}" for ms, n, h in sorted(due) if h in states]
+            if on:
+                groups.append(f"{word}: {'; '.join(on)}")
+        return f"Nets on the list last night, {day:%A}, {'. '.join(groups)}"
+
     @tool(
         "The past dates of a regular net: when it was heard, for how long, and when it was "
         "missed. For whether or when a net ran; for what was said, call what_was_said with the "
-        "frequency and times from here.",
-        required=["name"],
+        "frequency and times from here. Without a name, the dates on which any net was missed.",
         name=string("The net's name, or part of it, or its frequency, such as 146.88"),
     )
-    def net_history(self, name):
+    def net_history(self, name=None):
+        if not name:
+            missed = [
+                (x["due_ms"], n["name"], heard)
+                for n in self.listed()
+                for x in n["sessions"]
+                for heard, states in (("barely heard", ("little",)), *MISSED)
+                if x["heard"] in states
+            ]
+            missed.sort(reverse=True)
+            return {
+                "missed": [f"{n}, {local(ms)}: {heard}" for ms, n, heard in missed[:15]] or "none",
+                "count": len(missed),
+            }
         want = re.findall(r"[a-z0-9.]+", name.lower())
         want = [w for w in want if w not in ("net", "the")]
         hits = []
@@ -1064,12 +1105,8 @@ class Scanner:
                 hits.append((n, mhz))
         if not hits:
             raise ValueError("no such net is on the scanner's list; try find_nets")
-        heard = {
-            "yes": "heard",
-            "little": "only a little heard",
-            "no": "not heard",
-            "off": "unknown, the scanner was off",
-        }
+        heard = {k: word for word, states in MISSED for k in states}
+        heard |= {"yes": "heard", "little": "barely heard"}
         return [
             {
                 "name": n["name"],
@@ -1577,16 +1614,17 @@ Kinds of traffic:
 signs one after another, it opens on the hour or half hour, and it comes back daily or weekly. \
 Many overs alone don't make one: friends chatting (a ragchew) can go on for hours, and often do \
 right after a net.
-- For any question about nets call find_nets, with a window of the whole evening or morning meant, \
+- Is the net not on the operator's list, or did something sound like a net? Call find_nets, with a window of the whole evening or morning meant, \
 and go by its verdict. Say "probably" or "I can't tell" when it does. Say there was no net only \
 when find_nets found nothing in that window, and say it's as far as the scanner heard.
-- "Any nets last night?" asks for all of them: name every one in "nets" with its name and \
-time, in up to 60 words. Leave out the frequencies when there are more than three nets, and say \
+- "Any nets last night?" asks for all of them. If there is a line "Nets on the list last night" \
+below, read out all of it without a lookup, else name every one in "nets" from find_nets. Give name and time, in up to 60 words. Leave out the frequencies when there are more than three nets, and say \
 they can ask for them. Don't count them.
 - Which nets there are on some day, or when a net is: that is a schedule. Read out that \
 day's whole line of the operator's list below in the same way, without a lookup. For "any nets \
 tonight?" or "today?" read out the line "Still to come today and tonight". \
-For whether a net on that list was on, or when, call net_history. find_nets is for others, and for "any nets last night?".
+For whether a net on that list was on, or when, call net_history; for \
+"did we miss any?" call it without a name. find_nets is for nets that aren't on the list.
 - Each entry find_nets gives is one conversation: keep its frequency, times and name together, \
 and name every net it found. A net without a name is given by frequency and \
 time. Names come from rough transcripts. Several frequencies in one entry are linked repeaters.
@@ -1827,6 +1865,8 @@ class Agent:
         extra = f"\nAbout this station, from its operator:\n{about}\n" if about else ""
         if nets:
             extra += f"\nThe operator's list of nets, by day:\n{schedule(nets)}\n"
+            if last := self.scanner.last_night():
+                extra += last + "\n"
         text = PROMPT.format(station=STATION, node=NODE, silent=SILENT, notes=extra, mhz=NODE_MHZ)
         text += f"\nNow: {datetime.datetime.now():%A %Y-%m-%d %H:%M} local time.\n"
         now = time.monotonic()
