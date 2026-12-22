@@ -164,6 +164,8 @@ async fn route_role_matrix() {
         ("/api/v1/packets", 1),
         ("/api/v1/winlink", 1),
         ("/api/v1/qsos", 1),
+        ("/api/v1/nets", 1),
+        ("/api/v1/nets/sessions?start_min=1200&freqs=146520000", 1),
         ("/api/v1/transcripts?ids=1", 1),
         ("/api/v1/ft8", 1),
         ("/api/v1/recordings/{id}", 2),
@@ -1522,6 +1524,8 @@ fn fake_mistral() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn transcripts_are_asked_for_done_and_follow_their_qso() {
     let (_dir, mut state, first, token) = setup(Public::default());
+    let settings = Arc::new(Settings::in_memory().unwrap());
+    state.settings = Some(settings.clone());
     let (url, calls) = fake_mistral();
     let api = transcribe::Api {
         base: url,
@@ -1534,6 +1538,7 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
             state.recordings.clone(),
             api,
             state.channels.clone(),
+            state.settings.clone(),
             &state.stored,
         )
         .unwrap(),
@@ -1643,6 +1648,57 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
     assert_eq!(v["items"].as_array().unwrap().len(), 0);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
+    // A net marked for it is transcribed while it's due: the strongest copy
+    // of each over.
+    let due = jiff::Timestamp::from_second(t0 / 1_000_000_000 + 7200)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::system());
+    let net = scanner_store::settings::NetInfo {
+        name: "Net".into(),
+        is_net: true,
+        when: scanner_store::nets::Schedule {
+            days: 127,
+            start_min: due.hour() as u16 * 60 + due.minute() as u16,
+            minutes: 30,
+            freqs: vec![146_520_000, 147_860_000],
+            talkgroup: None,
+        },
+        auto_transcribe: true,
+        note: String::new(),
+    };
+    settings.save_net(None, &net, 1, "masen").unwrap();
+    let weak = ix
+        .insert(&NewRow {
+            freq_hz: 147.86e6,
+            channel: None,
+            origin: "listed",
+            mode: "nbfm",
+            start_ns: t0 + 7261 * 1_000_000_000,
+            audio_rate: 8000,
+            wav_path: "2026/11/22/a.wav",
+        })
+        .unwrap();
+    ix.complete(weak, 0, 3.0, 3.0, 9.0, 5.0, "2026/11/22/a.wav", 14)
+        .unwrap();
+    let in_net = add(7261);
+    let after = add(7200 + 3600);
+    for id in [weak, after, in_net] {
+        state
+            .stored
+            .send(scanner_store::Stored::Recording(id))
+            .unwrap();
+    }
+    assert_eq!(wait_for(in_net, "done").await["text"], "over 3");
+    let (_, body) = get(
+        &state,
+        &format!("/api/v1/transcripts?ids={weak},{after}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+
     // Summarize the QSO from its overs' text: kept, and in the QSO list.
     let req = Request::post(format!("/api/v1/qsos/{first}/summary"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -1694,4 +1750,117 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
         send(&bare, req).await.status,
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+#[tokio::test]
+async fn nets_are_written_down_and_lined_up() {
+    use StatusCode as S;
+    let (_dir, mut state, _, token) = setup(Public::default());
+    state.settings = Some(Arc::new(Settings::in_memory().unwrap()));
+    // A conversation at noon, local time, on each of the last 28 days.
+    let ix = Index::open(&state.recordings.join("index.sqlite")).unwrap();
+    let tz = jiff::tz::TimeZone::system();
+    let today = jiff::Timestamp::now().to_zoned(tz.clone()).date();
+    for d in 1..=28_i64 {
+        let day = today.checked_sub(jiff::Span::new().days(d)).unwrap();
+        let noon = day.at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+        let noon = noon.timestamp().as_nanosecond() as i64;
+        for i in 0..20 {
+            let id = ix
+                .insert(&NewRow {
+                    freq_hz: 146.88e6,
+                    channel: Some("N7EI"),
+                    origin: "repeater_output",
+                    mode: "nbfm",
+                    start_ns: noon + i * 45_000_000_000,
+                    audio_rate: 8000,
+                    wav_path: "x.wav",
+                })
+                .unwrap();
+            ix.complete(id, 0, 30.0, 30.0, 20.0, 15.0, "x.wav", 14)
+                .unwrap();
+        }
+    }
+    let list = || async {
+        let (st, body) = get(&state, "/api/v1/nets", Some(&token), None).await;
+        assert_eq!(st, S::OK);
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+    };
+    let v = list().await;
+    assert_eq!(v["nets"].as_array().unwrap().len(), 0);
+    let found = &v["maybe"][0];
+    assert_eq!(v["maybe"].as_array().unwrap().len(), 1);
+    assert_eq!(found["days"], 127);
+    assert_eq!(found["start_min"], 720);
+    assert_eq!(found["freqs"], serde_json::json!([146_880_000]));
+    assert_eq!((&found["heard"], &found["id"]), (&28.into(), &().into()));
+
+    let call = |method: &str, uri: String, body: Option<serde_json::Value>, auth: bool| {
+        let mut r = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if auth {
+            r = r.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        send(&state, r.body(body).unwrap())
+    };
+    let mut net = serde_json::json!({ "name": "Noon net", "days": 1, "start_min": 720,
+        "minutes": 30, "freqs": [146_880_000] });
+    let nets = "/api/v1/nets".to_string();
+    let r = call("POST", nets.clone(), Some(net.clone()), false).await;
+    assert_eq!(r.status, S::UNAUTHORIZED);
+    let r = call("POST", nets.clone(), Some(net.clone()), true).await;
+    assert_eq!(r.status, S::OK);
+    let id = r.json()["id"].as_i64().unwrap();
+    net["days"] = 0.into();
+    let r = call("POST", nets.clone(), Some(net.clone()), true).await;
+    assert_eq!(r.status, S::BAD_REQUEST);
+
+    // Known on Mondays now, still a question on the other days.
+    let v = list().await;
+    assert_eq!(v["nets"][0]["name"], "Noon net");
+    assert_eq!(v["nets"][0]["heard"], 4);
+    assert_eq!(v["maybe"][0]["days"], 126);
+
+    // Its sessions, with recordings, a page at a time.
+    let (_, body) = get(
+        &state,
+        &format!("/api/v1/nets/sessions?id={id}&limit=3"),
+        Some(&token),
+        None,
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let heard: Vec<_> = v["items"].as_array().unwrap().iter().collect();
+    assert_eq!(heard.len(), 3);
+    let full = heard.iter().find(|x| x["heard"] == "yes").unwrap();
+    assert_eq!(full["takes"].as_array().unwrap().len(), 20);
+    assert_eq!(full["takes"][0]["rec"]["channel"], "N7EI");
+    assert_eq!(full["id"], full["takes"][0]["rec"]["id"]);
+    let before = v["next_before"].as_f64().unwrap();
+    let (_, body) = get(
+        &state,
+        &format!("/api/v1/nets/sessions?id={id}&before={before}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(v["items"][0]["due_ms"].as_f64().unwrap() < before * 1000.0);
+    assert!(v["next_before"].is_null());
+
+    // Not a net after all, on any day: no longer suggested.
+    net["days"] = 127.into();
+    net["is_net"] = false.into();
+    net["name"] = "".into();
+    let r = call("PUT", format!("{nets}/{id}"), Some(net.clone()), true).await;
+    assert_eq!(r.status, S::OK);
+    assert_eq!(list().await["maybe"].as_array().unwrap().len(), 0);
+    let r = call("PUT", format!("{nets}/99"), Some(net), true).await;
+    assert_eq!(r.status, S::NOT_FOUND);
+    let gone = || call("DELETE", format!("{nets}/{id}"), None, true);
+    assert_eq!(gone().await.status, S::NO_CONTENT);
+    assert_eq!(gone().await.status, S::NOT_FOUND);
 }

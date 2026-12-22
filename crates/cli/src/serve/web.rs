@@ -96,6 +96,7 @@ impl Web {
                     o.out.to_owned(),
                     api,
                     channels.list.clone(),
+                    Some(channels.settings.clone()),
                     &stored,
                 )
                 .context("starting the transcription thread")?,

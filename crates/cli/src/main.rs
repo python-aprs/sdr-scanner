@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 mod admin;
 mod dmr_ids;
 mod kiss;
+mod nets;
 mod outputs;
 #[cfg_attr(not(feature = "sdrplay"), allow(dead_code))]
 mod pulse;
@@ -77,6 +78,9 @@ enum Cmd {
     /// Import and look up the DMR id names the web UI shows (radio ids to
     /// callsigns, talkgroup numbers to names).
     DmrIds(dmr_ids::DmrIdsArgs),
+    /// Add nets to the web UI's Nets page from a file, and look for regular
+    /// ones in the recordings.
+    Nets(nets::NetsArgs),
     /// Print what a recordings folder heard in the last few hours, as JSON:
     /// the busiest frequencies with their QSOs, and how many calls and
     /// packets.
@@ -595,6 +599,7 @@ fn main() -> Result<()> {
         Cmd::Devices => devices(),
         Cmd::Admin(a) => admin::run(a),
         Cmd::DmrIds(a) => dmr_ids::run(a),
+        Cmd::Nets(a) => nets::run(a),
         Cmd::Stats(a) => stats::run(a),
         Cmd::Calibrate(a) => calibrate(a),
         Cmd::Pulse(a) => pulse_watch(a),

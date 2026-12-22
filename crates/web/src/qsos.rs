@@ -41,11 +41,31 @@ struct QsoJson {
 }
 
 #[derive(Serialize)]
-struct TakeJson {
+pub(crate) struct TakeJson {
     /// The strongest recording of the over.
-    rec: Option<Recording>,
+    pub(crate) rec: Option<Recording>,
     /// The same over on other frequencies, weaker: `[id, freq_hz, snr_db]`.
     alts: Vec<(i64, f64, Option<f64>)>,
+}
+
+/// An over for the web UI: its strongest recording out of `rows`, and the
+/// others' frequency and strength from `heard`.
+pub(crate) fn take_json(
+    t: &qso::Take,
+    rows: &mut std::collections::HashMap<i64, Row>,
+    heard: &std::collections::HashMap<i64, (f64, Option<f64>)>,
+    ids: Option<&DmrIds>,
+) -> TakeJson {
+    TakeJson {
+        rec: rows.remove(&t.ids[0]).map(|r| recording(r, ids)),
+        alts: t.ids[1..]
+            .iter()
+            .map(|id| {
+                let (f, snr) = heard.get(id).copied().unwrap_or_default();
+                (*id, f.round(), snr.map(|s| (s * 10.0).round() / 10.0))
+            })
+            .collect(),
+    }
 }
 
 /// QSOs that start in a window of time, newest first, from the recordings
@@ -123,16 +143,7 @@ pub(crate) async fn list_qsos(
                 takes: g
                     .takes
                     .iter()
-                    .map(|t| TakeJson {
-                        rec: rows.remove(&t.ids[0]).map(|r| recording(r, ids.as_ref())),
-                        alts: t.ids[1..]
-                            .iter()
-                            .map(|id| {
-                                let (f, snr) = snr.get(id).copied().unwrap_or_default();
-                                (*id, f.round(), snr.map(|s| (s * 10.0).round() / 10.0))
-                            })
-                            .collect(),
-                    })
+                    .map(|t| take_json(t, &mut rows, &snr, ids.as_ref()))
                     .collect(),
                 summary: None,
             })

@@ -1176,24 +1176,30 @@ impl Index {
         ))?;
         let limit = Self::TIMELINE_MAX as i64;
         let ids = ids_json(q);
-        st.query_map(search_params(q, &limit, &ids), |r| {
-            let start_ns: i64 = r.get(2)?;
-            let end_ns: Option<i64> = r.get(3)?;
-            let audio: Option<f64> = r.get(4)?;
-            Ok(crate::qso::Call {
-                id: r.get(0)?,
-                freq_hz: r.get(1)?,
-                start_ns,
-                secs: match end_ns {
-                    Some(e) if e > start_ns => (e - start_ns) as f64 / 1e9,
-                    _ => audio.unwrap_or(0.0),
-                },
-                snr_db: r.get(5)?,
-                id_only: r.get(6)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(Into::into)
+        st.query_map(search_params(q, &limit, &ids), qso_call)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(Into::into)
+    }
+
+    /// Every recording since `since_ns` as the net search sees it, sorted by
+    /// start (see [`crate::nets`]).
+    pub fn net_overs(&self, since_ns: i64) -> Result<Vec<crate::nets::Over>, IndexError> {
+        let mut st = self.db.prepare(
+            "SELECT t.id, t.freq_hz, t.start_ns, t.end_ns, t.audio_secs,
+                    COALESCE(t.mean_snr_db, t.peak_snr_db),
+                    EXISTS (SELECT 1 FROM cw w WHERE w.transmission_id = t.id), c.dst_id
+             FROM transmissions t LEFT JOIN dmr_calls c ON c.transmission_id = t.id
+             WHERE t.start_ns >= ?1 AND t.status = 'complete' AND t.audio_secs > 0
+             ORDER BY t.start_ns, t.id",
+        )?;
+        Ok(st
+            .query_map([since_ns], |r| {
+                Ok(crate::nets::Over {
+                    call: qso_call(r)?,
+                    talkgroup: r.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// These rows, in no particular order; ids that are gone are left out.
@@ -1280,6 +1286,25 @@ impl Index {
             .query_row("SELECT COUNT(*) FROM transmissions", [], |r| r.get(0))
             .map_err(Into::into)
     }
+}
+
+/// A call as grouping sees it, from its id, frequency, start, end, audio
+/// length, SNR and whether it is a CW ID.
+fn qso_call(r: &rusqlite::Row) -> rusqlite::Result<crate::qso::Call> {
+    let start_ns: i64 = r.get(2)?;
+    let end_ns: Option<i64> = r.get(3)?;
+    let audio: Option<f64> = r.get(4)?;
+    Ok(crate::qso::Call {
+        id: r.get(0)?,
+        freq_hz: r.get(1)?,
+        start_ns,
+        secs: match end_ns {
+            Some(e) if e > start_ns => (e - start_ns) as f64 / 1e9,
+            _ => audio.unwrap_or(0.0),
+        },
+        snr_db: r.get(5)?,
+        id_only: r.get(6)?,
+    })
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {

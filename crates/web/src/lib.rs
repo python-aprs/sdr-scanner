@@ -8,6 +8,9 @@
 //! | `GET /api/v1/recordings` | anonymous if `public.recordings` (default off), else admin |
 //! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together), and a `cursor` (Unix ms): rows from there on are all a browser that cached these must fetch again (`since`) |
 //! | `GET /api/v1/qsos` | same as the list, same filters: the recordings grouped into QSOs (see [`scanner_store::qso`]) that start in a window (`before` Unix seconds, `hours` default 12), lone overs only with `orphans=true`, `gap` seconds between overs (default 60); `next_before` pages back |
+//! | `GET /api/v1/nets` | same as the list: nets written down, with each time they were due in the last weeks (`sessions`), and conversations that look like one (see [`scanner_store::nets`]) |
+//! | `GET /api/v1/nets/sessions` | same: what was heard each time a net was due, with its recordings, newest first: a net's `id`, or a schedule (`days`, `start_min`, `minutes`, `freqs` in Hz, `talkgroup`); `before` and `since` Unix seconds, `limit` default 5 |
+//! | `POST /api/v1/nets`, `PUT`/`DELETE /api/v1/nets/{id}` | admin (+ CSRF): write down a net, or that something isn't one (`is_net` false); `auto_transcribe` transcribes it as it comes in |
 //! | `GET /api/v1/transcripts?ids=1,2` | same as the list: those recordings' transcripts (`status`, `text`, `segments`) |
 //! | `POST /api/v1/transcripts` | admin (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
 //! | `POST /api/v1/qsos/{id}/summary` | admin (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
@@ -68,6 +71,7 @@ pub mod transcribe;
 pub mod ui;
 
 mod channels;
+mod nets;
 mod packets;
 mod qsos;
 mod recordings;
@@ -94,6 +98,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use channels::*;
+pub use nets::NetCache;
+use nets::*;
 use packets::*;
 use qsos::*;
 use recordings::*;
@@ -206,6 +212,8 @@ pub struct AppState {
     pub transcriber: Option<Arc<transcribe::Transcriber>>,
     /// The AllStarLink node next to the scanner; `None` when there is none.
     pub node: Option<Arc<node::NodeMonitor>>,
+    /// The recordings as the Nets page reads them.
+    pub nets: Arc<NetCache>,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -262,6 +270,7 @@ impl AppState {
             stored: stored_feed(),
             transcriber: None,
             node: None,
+            nets: Default::default(),
         }
     }
 }
@@ -486,6 +495,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
         .route("/api/v1/qsos", get(list_qsos))
+        .route("/api/v1/nets", get(list_nets).post(add_net))
+        .route("/api/v1/nets/sessions", get(net_sessions))
+        .route("/api/v1/nets/{id}", put(edit_net).delete(delete_net))
         .route("/api/v1/qsos/{id}/summary", post(summarize_qso))
         .route(
             "/api/v1/transcripts",
