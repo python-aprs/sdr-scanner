@@ -196,6 +196,10 @@ pub static SCHEMA: Schema = Schema {
             description: "users, groups and permissions",
             up: Up::Sql(crate::accounts::V3),
         },
+        Migration {
+            description: "one-time codes for node commands",
+            up: Up::Sql(crate::otp::V4),
+        },
     ],
 };
 

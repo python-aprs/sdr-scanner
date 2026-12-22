@@ -25,6 +25,14 @@ CREATE TABLE groups (
     name TEXT NOT NULL UNIQUE,
     description TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE node_codes (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    totp_secret BLOB NOT NULL,
+    totp_last INTEGER NOT NULL,
+    backup_secret BLOB NOT NULL,
+    backup_next INTEGER NOT NULL,
+    created_ns INTEGER NOT NULL
+);
 CREATE TABLE sessions (
     id_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES "users"(id) ON DELETE CASCADE,

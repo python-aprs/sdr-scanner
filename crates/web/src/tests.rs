@@ -1727,7 +1727,11 @@ const CLOSED: Public = Public {
 /// added here.
 #[tokio::test]
 async fn each_route_needs_its_permission_and_no_other_will_do() {
-    let (_dir, state, _, _) = setup(CLOSED);
+    let (_dir, mut state, _, _) = setup(CLOSED);
+    // Without the number it takes, it is refused and nothing runs.
+    let commands =
+        r#"command = [{id = "say", label = "Say", arg = "Number", run = ["/bin/false", "{N}"]}]"#;
+    state.node_commands = Some(Arc::new(commands::Commands::parse(commands).unwrap()));
     let names = &[
         perm::CHANNELS_VIEW,
         perm::LIVE_VIEW,
@@ -1766,6 +1770,13 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         ("PATCH", "/channels/1", &[perm::CHANNELS_EDIT]),
         ("DELETE", "/channels/1/override", &[perm::CHANNELS_EDIT]),
         ("GET", "/node", &[perm::NODE_VIEW]),
+        ("POST", "/node/commands/say", &["node.run.say"]),
+        ("GET", "/auth/codes", &[perm::NODE_CODES]),
+        ("POST", "/auth/codes", &[perm::NODE_CODES]),
+        ("PUT", "/auth/codes", &[perm::NODE_CODES]),
+        ("DELETE", "/auth/codes", &[perm::NODE_CODES]),
+        ("POST", "/auth/codes/backup", &[perm::NODE_CODES]),
+        ("DELETE", "/admin/users/99/codes", &[perm::ADMIN_USERS]),
         ("GET", "/storage", &[perm::ADMIN_STORAGE]),
         ("GET", "/egress", &[perm::ADMIN_TRAFFIC]),
         (
@@ -1791,7 +1802,9 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         ("GET", "/admin/acl", &[perm::ADMIN_USERS]),
         ("GET", "/admin/audit", &[perm::ADMIN_AUDIT]),
     ];
-    let body = |route: &str| match route {
+    let body = |method: &str, route: &str| match route {
+        "/auth/codes" if method == "PUT" => serde_json::json!({"code": "000000"}),
+        "/auth/codes" | "/auth/codes/backup" => serde_json::json!({"password": "wrong"}),
         "/recordings/99" => serde_json::json!({"starred": true}),
         "/transcripts" | "/qsos/99/summary" => serde_json::json!({"ids": [99]}),
         "/auth/tokens" => serde_json::json!({"name": "t"}),
@@ -1801,10 +1814,15 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         "/admin/registration" => serde_json::json!({"mode": "closed", "groups": ["nope"]}),
         _ => serde_json::json!({}),
     };
-    let every: Vec<&str> = perm::CATALOG.iter().map(|c| c.0).collect();
+    let catalog = state.catalog();
+    let every: Vec<&str> = catalog.iter().map(|p| p.key.as_str()).collect();
     for (method, route, any) in routes {
         let uri = format!("/api/v1{route}");
-        let r = send(&state, json_req(method, &uri, body(route), None, None)).await;
+        let r = send(
+            &state,
+            json_req(method, &uri, body(method, route), None, None),
+        )
+        .await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {route}");
         // With only the ones that open it, one at a time; then with all
         // the others together.
@@ -1819,7 +1837,7 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
             let send_as = |csrf: Option<&str>| {
                 send(
                     &state,
-                    json_req(method, &uri, body(route), Some(&cookie), csrf),
+                    json_req(method, &uri, body(method, route), Some(&cookie), csrf),
                 )
             };
             let r = send_as(Some(&csrf)).await;
@@ -2245,4 +2263,189 @@ async fn access_file_over_the_web() {
     }
     let r = post("/api/v1/admin/acl", "version = 1\nnope = 2".into()).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn node_commands_need_their_own_permission() {
+    let (dir, mut state, _, _) = setup(Public::default());
+    let out = dir.path().join("said");
+    let toml = format!(
+        r#"
+        [[command]]
+        id = "say"
+        label = "Say"
+        arg = "Number"
+        run = ["/bin/sh", "-c", "echo {{N}} >> {0}"]
+        [[command]]
+        id = "fail"
+        label = "Fail"
+        run = ["/bin/false"]
+        [[command]]
+        id = "patch"
+        label = "Patch"
+        dtmf = "7X"
+        arg = "Speed dial"
+        dialplan = "patch {{N}}"
+        "#,
+        out.display()
+    );
+    state.node_commands = Some(Arc::new(commands::Commands::parse(&toml).unwrap()));
+    let auth = state.auth.clone().unwrap();
+    let edit = accounts::GroupEdit {
+        permissions: Some(vec!["node.run.say".into()]),
+        ..Default::default()
+    };
+    auth.edit_group("anonymous", &edit).unwrap();
+    let id = auth.create_user("sam", PASSWORD, &[], 1).unwrap();
+
+    let give = |who: Option<(String, String)>, id: &str, body: serde_json::Value| {
+        let (cookie, csrf) = who.unzip();
+        json_req(
+            "POST",
+            &format!("/api/v1/node/commands/{id}"),
+            body,
+            cookie.as_deref(),
+            csrf.as_deref(),
+        )
+    };
+    let n = |n: &str| serde_json::json!({ "arg": n });
+    // Visitors can't key the radio, even if someone ticks the box for them.
+    let r = send(&state, give(None, "say", n("5"))).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    let r = login(&state, "sam", PASSWORD).await;
+    let csrf = r.json()["csrf_token"].as_str().unwrap().to_string();
+    let sam = Some((r.cookie().unwrap(), csrf));
+    let no_csrf = sam.clone().map(|(c, _)| (c, String::new()));
+    let r = send(&state, give(no_csrf, "say", n("5"))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    for (cmd, arg, want) in [
+        ("say", "12", StatusCode::OK),
+        ("say", "1;2", StatusCode::BAD_REQUEST),
+        ("say", "", StatusCode::BAD_REQUEST),
+        ("fail", "", StatusCode::FORBIDDEN),
+        ("nothing", "", StatusCode::FORBIDDEN),
+    ] {
+        let r = send(&state, give(sam.clone(), cmd, n(arg))).await;
+        assert_eq!(r.status, want, "{cmd} {arg}");
+    }
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "12\n");
+
+    // They see the ones they may give, and the Admin page all of them.
+    let list = |cookie: String| {
+        let req = Request::get("/api/v1/node/commands")
+            .header(header::COOKIE, format!("{SESSION_COOKIE}={cookie}"))
+            .body(Body::empty())
+            .unwrap();
+        send(&state, req)
+    };
+    let mine = list(sam.clone().unwrap().0).await.json();
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    auth.edit_user(
+        id,
+        &accounts::UserEdit {
+            groups: Some(vec!["admins".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        list(sam.clone().unwrap().0)
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let r = send(&state, give(sam.clone(), "fail", n(""))).await;
+    assert_eq!(r.status, StatusCode::BAD_GATEWAY);
+    let r = send(&state, give(sam, "patch", n("1"))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(state.catalog().iter().any(|p| p.key == "node.run.patch"));
+}
+
+#[tokio::test]
+async fn codes_are_set_up_with_the_password_and_a_right_code() {
+    let (_dir, mut state, _, token) = setup(Public::default());
+    state.node_commands = Some(Arc::new(
+        commands::Commands::parse(include_str!("../../../tools/allstar/node-commands.toml"))
+            .unwrap(),
+    ));
+    let r = login(&state, "masen", PASSWORD).await;
+    let csrf = r.json()["csrf_token"].as_str().unwrap().to_string();
+    let cookie = r.cookie().unwrap();
+    let go = |method: &str, path: &str, body: serde_json::Value| {
+        json_req(
+            method,
+            &format!("/api/v1/auth/codes{path}"),
+            body,
+            Some(&cookie),
+            Some(&csrf),
+        )
+    };
+    let pw = serde_json::json!({ "password": PASSWORD });
+
+    // A script can't make itself codes.
+    let mut req = go("POST", "", pw.clone());
+    req.headers_mut().remove(header::COOKIE);
+    req.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    assert_eq!(send(&state, req).await.status, StatusCode::FORBIDDEN);
+
+    let r = send(
+        &state,
+        go("POST", "", serde_json::json!({"password": "no"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = send(&state, go("PUT", "", serde_json::json!({"code": "123456"}))).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "nothing to confirm yet");
+
+    let r = send(&state, go("POST", "", pw.clone())).await.json();
+    let uri = r["uri"].as_str().unwrap();
+    assert!(
+        uri.starts_with("otpauth://totp/KF7HVM%20radio:masen?secret="),
+        "{uri}"
+    );
+    let qr = r["qr"].as_array().unwrap();
+    assert!(qr.iter().all(|row| row.as_str().unwrap().len() == qr.len()));
+    let auth = state.auth.clone().unwrap();
+    let id = auth.user_named("masen").unwrap().id;
+    assert_eq!(auth.code_status(id).unwrap(), None);
+
+    let secret = state.pending_codes.lock().unwrap()[&id].0;
+    let now = now_ns() / 1_000_000_000;
+    let right = otp::tests::totp(&secret, now);
+    let wrong = otp::tests::totp(&secret, now + 3600);
+    let r = send(&state, go("PUT", "", serde_json::json!({ "code": wrong }))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let spaced = format!("{} {}", &right[..3], &right[3..]);
+    let r = send(&state, go("PUT", "", serde_json::json!({ "code": spaced }))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let first = r.json()["backup_codes"].clone();
+    assert_eq!(first.as_array().unwrap().len(), 20);
+
+    let r = send(&state, go("POST", "/backup", pw)).await.json();
+    assert_ne!(r["backup_codes"], first);
+    let r = send(&state, go("GET", "", serde_json::json!({})))
+        .await
+        .json();
+    assert_eq!(r["codes"]["backup_left"], 20);
+
+    // The access file is for sharing: nothing about codes is in it.
+    let acl = auth.acl().unwrap().to_toml().unwrap();
+    assert!(!acl.contains(&otp::base32(&secret)));
+
+    let req = json_req(
+        "DELETE",
+        &format!("/api/v1/admin/users/{id}/codes"),
+        serde_json::json!({}),
+        Some(&cookie),
+        Some(&csrf),
+    );
+    assert_eq!(send(&state, req).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(auth.code_status(id).unwrap(), None);
 }

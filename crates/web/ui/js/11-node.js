@@ -47,6 +47,60 @@ function shortDay(d) {
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(d);
 }
 
+/** Buttons for the commands this person may give the node; hidden when
+ * there are none. */
+function commandsPanel() {
+  const body = h('div', { class: 'node-commands' });
+  const said = h('p', { role: 'status', class: 'node-said' });
+  const el = h('section', { class: 'panel', hidden: true },
+    h('div', { class: 'panel-head' }, h('h2', {}, 'Commands'), helpLink('codes')), body, said);
+  const say = (cls, text) => { said.className = `node-said ${cls}`; said.textContent = text; };
+  const give = async (c, arg) => {
+    const what = arg ? `${c.label}: ${arg}` : c.label;
+    say('muted', `${what}…`);
+    for (const b of body.querySelectorAll('button')) b.disabled = true;
+    try {
+      const r = await api(`/node/commands/${c.id}`, { method: 'POST', body: { arg } });
+      say('ok', r.done ? `${what}: sent.` : `${what}: started, still going.`);
+    } catch (ex) { say('error', `${what}: ${ex.message}`); } finally {
+      for (const b of body.querySelectorAll('button')) b.disabled = false;
+    }
+  };
+  api('/node/commands').then((all) => {
+    if (!all.length) return;
+    const withNumber = all.filter((c) => c.web && c.arg), plain = all.filter((c) => c.web && !c.arg);
+    // Commands that take the same kind of number share its box.
+    for (const name of new Set(withNumber.map((c) => c.arg))) {
+      const arg = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]+', maxlength: 10, 'aria-label': name, placeholder: name });
+      const press = (c) => {
+        const v = arg.value.trim();
+        if (/^[0-9]+$/.test(v)) give(c, v); else { say('error', `${name}: digits only.`); arg.focus(); }
+      };
+      body.append(h('div', { class: 'row' }, arg, withNumber.filter((c) => c.arg === name).map((c) => commandButton(c, () => press(c)))));
+    }
+    if (plain.length) body.append(h('div', { class: 'row' }, plain.map((c) => commandButton(c, () => give(c, '')))));
+    const keyed = all.filter((c) => c.dtmf);
+    const keys = (list) => h('dl', { class: 'kv' }, list.flatMap((c) => [
+      h('dt', { class: 'mono' }, `${c.open ? '*' : ''}${c.dtmf.replace(/[NX]$/, ` + ${(c.arg || '').toLowerCase()}`)}`), h('dd', {}, c.label)]));
+    const open = keyed.filter((c) => c.open), coded = keyed.filter((c) => !c.open);
+    const codes = can('node.codes') && coded.length;
+    if (open.length || codes) {
+      body.append(h('details', {}, h('summary', {}, 'From a radio'),
+        codes ? [h('p', { class: 'muted' }, 'Key ', h('span', { class: 'mono' }, '*88'), ', a one-time code from ', h('a', { href: '#/account' }, 'your account'), ', then:'), keys(coded)] : null,
+        open.length ? [h('p', { class: 'muted' }, 'Without a code:'), keys(open)] : null));
+    }
+    el.hidden = false;
+  }).catch(() => { /* none on this scanner */ });
+  return el;
+}
+
+function commandButton(c, act) {
+  const sure = async () => { await act(); b.dataset.confirm = ''; b.textContent = c.label; };
+  const b = c.confirm ? confirmButton(c.label, 'Really?', sure) : h('button', { type: 'button', onclick: act }, c.label);
+  if (c.detail) b.title = c.detail;
+  return b;
+}
+
 function viewNode(root) {
   const title = h('h1', {}, 'Node');
   const sub = h('span', { class: 'muted' });
@@ -66,7 +120,7 @@ function viewNode(root) {
   const panel = (name, ...kids) => h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, name)), ...kids);
   const table = (cls, heads, body) => h('div', { class: 'table-wrap' }, h('table', { class: `node-table node-${cls} stack` },
     h('thead', {}, h('tr', {}, heads.map((t) => h('th', { class: /^(Length|Overs|Talk|Linked)/.test(t) ? 'num' : null }, t)))), body));
-  root.append(onAir, stats,
+  root.append(onAir, commandsPanel(), stats,
     h('div', { class: 'grid node-grid' },
       panel('Linked nodes', table('links', ['Node', 'Name', 'Mode', 'Way', 'Linked for', 'Talking'], linksBody), network),
       panel('Activity', h('div', { class: 'node-legend' },

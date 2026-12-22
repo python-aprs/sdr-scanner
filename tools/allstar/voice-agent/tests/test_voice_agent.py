@@ -10,6 +10,7 @@ import socket
 import struct
 import threading
 import time
+import tomllib
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -722,14 +723,16 @@ def test_only_real_nodes(va, world):
     assert a.pending is None
 
 
-def test_actions_are_in_radio_otps_table(va):
-    loader = importlib.machinery.SourceFileLoader("radio_otp", str(HERE / "../otp/radio-otp"))
-    spec = importlib.util.spec_from_loader("radio_otp", loader)
-    otp = importlib.util.module_from_spec(spec)
-    loader.exec_module(otp)
-    otp.CONF = str(HERE / "../otp/radio-otp.conf")
-    table = otp.load_commands()
-    got = {a: otp.find_command(table, c[0].format(node="2000")) for a, c in va.ACTIONS.items()}
+def test_actions_are_in_the_nodes_commands(va):
+    table = tomllib.loads((HERE / "../node-commands.toml").read_text())["command"]
+
+    def find(digits):
+        for c in table:
+            stem = c.get("dtmf", "-").rstrip("NX")
+            if digits == stem or ("arg" in c and digits.startswith(stem)):
+                return [w.replace("{N}", digits[len(stem) :]) for w in c.get("run", ["dialplan"])]
+
+    got = {a: find(c[0].format(node="2000")) for a, c in va.ACTIONS.items()}
     assert got["link"][-1] == "rpt cmd 41759 ilink 3 2000"
     assert got["monitor"][-1] == "rpt cmd 41759 ilink 2 2000"
     assert got["unlink"][-1] == "rpt cmd 41759 ilink 1 2000"

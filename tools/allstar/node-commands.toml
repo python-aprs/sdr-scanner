@@ -1,0 +1,134 @@
+# What people can have the node do, on the scanner's Node page or over the air
+# with a one-time code (*88, the code, the command; see otp/README.md).
+# Install it owned by root, as /etc/scanner-node-commands.toml, and give it to
+# `scanner serve --node-commands`.
+#
+# Each command has a permission, node.run.<id>, to give out on the Admin page.
+#
+#   dtmf      what to key after the code. A final N is one or more digits, a
+#             final X exactly one. The first digits must also fit a pattern in
+#             otp/extensions.conf.
+#   open      the node also takes it without a code (*711): it is in
+#             [functions-locked] in otp/rpt.conf. Only for telling people.
+#   arg       what that number is; {N} in `run` stands for it
+#   run       the program, by its whole path, and its arguments
+#   dialplan  instead of `run`: hand over to the dialplan (over the air only)
+#   confirm   ask first on the web
+
+# What authenticator apps call the codes.
+name = "KF7HVM radio"
+# Asterisk's user, who may use `asterisk -rx`. The scanner's user needs to be
+# allowed to in sudoers.
+run_as = "asterisk"
+
+[[command]]
+id = "link"
+label = "Link to a node"
+detail = "Both ways: this node transmits what the other hears, and the other way round"
+dtmf = "3N"
+arg = "Node number"
+run = ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 ilink 3 {N}"]
+
+[[command]]
+id = "monitor"
+label = "Listen to a node"
+detail = "Link one way: this node only transmits what the other hears"
+dtmf = "2N"
+arg = "Node number"
+run = ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 ilink 2 {N}"]
+
+[[command]]
+id = "unlink"
+label = "Unlink a node"
+dtmf = "1N"
+open = true
+arg = "Node number"
+run = ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 ilink 1 {N}"]
+
+[[command]]
+id = "identify"
+label = "Say the ID"
+dtmf = "711"
+open = true
+run = ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 status 11"]
+
+[[command]]
+id = "time"
+label = "Say the time"
+dtmf = "712"
+open = true
+run = ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 status 12"]
+
+[[command]]
+id = "report-network"
+label = "Network report"
+detail = "Says the site's addresses and whether the internet is up"
+dtmf = "81"
+open = true
+run = ["/usr/local/bin/node-report", "network"]
+
+[[command]]
+id = "report-scanner"
+label = "Scanner report"
+detail = "Says what the scanner heard in the last hours"
+dtmf = "82"
+open = true
+run = ["/usr/local/bin/node-report", "scanner"]
+
+[[command]]
+id = "report-phone"
+label = "Phone report"
+detail = "Says how the site's phone is doing"
+dtmf = "83"
+open = true
+run = ["/usr/local/bin/node-report", "phone"]
+
+[[command]]
+id = "packet-on"
+label = "Packet mode on"
+detail = "Restarts Asterisk, which drops the node's links"
+dtmf = "84"
+run = ["/usr/local/bin/packet-mode", "on"]
+confirm = true
+
+[[command]]
+id = "packet-off"
+label = "Packet mode off"
+detail = "Restarts Asterisk, which drops the node's links"
+dtmf = "85"
+open = true
+run = ["/usr/local/bin/packet-mode", "off"]
+confirm = true
+
+# Needs the voice assistant (voice-agent/).
+[[command]]
+id = "voice-on"
+label = "Voice assistant on"
+detail = "Answers spoken questions on the node until nobody has talked to it for a while"
+dtmf = "86"
+open = true
+run = ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "start", "voice-agent.service"]
+
+[[command]]
+id = "voice-off"
+label = "Voice assistant off"
+dtmf = "87"
+open = true
+run = ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "--no-block", "stop", "voice-agent.service"]
+
+# The assistant's own: it asks only whether the code is good.
+[[command]]
+id = "voice-echo"
+label = "Echo mode, asked of the voice assistant"
+detail = "It repeats each over. Over the air only"
+dtmf = "90"
+dialplan = "ok"
+
+# Needs [phone-patch] in the dialplan (phone-patch/). Without it, take this out.
+[[command]]
+id = "phone-patch"
+label = "Phone patch"
+detail = "Call a speed dial through the site's phone. Over the air only"
+dtmf = "7X"
+arg = "Speed dial"
+dialplan = "patch {N}"

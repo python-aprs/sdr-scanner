@@ -107,12 +107,13 @@ lockout after 5 wrong codes, which also counts misheard ones.
 - "Cancel" drops the action, as do two minutes without a code.
 - As with DTMF, everyone hears the code. It is used up at once, unless it was
   misheard: then it stays good for up to a minute, so read out a new one.
-- The actions are in `ACTIONS` in `voice-agent` and `/etc/radio-otp.conf`.
+- The actions are in `ACTIONS` in `voice-agent` and in `node-commands.toml`. The
+  code's owner needs the permission for the one they ask for.
   The phone patch isn't one: key `*88`, the code, `7` and the digit.
 
 Turning the assistant on takes no code. To require one, leave `86` out of the
-function tables and add `86 = sudo -n /usr/bin/systemctl start
-voice-agent.service` to `/etc/radio-otp.conf`.
+function tables: `*88`, a code and `86` turns it on, for those with the
+permission `node.run.voice-on`.
 
 ## Install
 
@@ -127,7 +128,7 @@ sudo install -m 600 deploy/env.example /etc/voice-agent/env    # then fill in th
 sudo install -m 440 deploy/sudoers /etc/sudoers.d/voice-agent
 sudo install -m 644 deploy/voice-agent.service /etc/systemd/system/
 sudo install -m 644 deploy/voice-agent.conf /etc/asterisk/custom/rpt/
-sudo install -m 644 ../otp/radio-otp.conf /etc/
+sudo install -m 644 ../node-commands.toml /etc/scanner-node-commands.toml
 sudo install -m 644 ../otp/rpt.conf /etc/asterisk/custom/rpt/radio-otp.conf
 sudo install -m 755 ../winlink/deploy/packet-mode /usr/local/bin/
 sudo systemctl daemon-reload
@@ -136,9 +137,9 @@ sudo systemctl daemon-reload
 Add `linkunkeyct_1997 =` to the `[41759]` stanza of `rpt.conf` (no courtesy
 tone after its answers), then restart Asterisk. `rpt localnodes` should list 1997.
 
-`SCANNER_TOKEN` in `env` is an API token from the scanner's Admin page. It
-can do anything an admin can there; the assistant uses it only to read and to
-ask for transcripts. Without it, lookups of recordings, packets and transcripts
+`SCANNER_TOKEN` in `env` is an API token from the scanner's Account page. Tick
+"Limit what it can do" and give it only the `.view` permissions it should answer
+from, and `transcripts.request`. Without a token, lookups of recordings, packets and transcripts
 fail unless the scanner shows them to everyone.
 
 `/etc/voice-agent/notes.txt`, if there is one, is given to the model as it

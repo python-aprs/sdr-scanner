@@ -86,7 +86,16 @@ fn target(auth: &AuthStore, may: &Perms, id: i64) -> Result<User, ApiError> {
 impl AppState {
     /// The permissions this scanner knows.
     pub(crate) fn catalog(&self) -> Vec<perm::Info> {
-        perm::catalog()
+        let mut list = perm::catalog();
+        if let Some(c) = &self.node_commands {
+            // After the Node tab's own.
+            let at = list
+                .iter()
+                .rposition(|p| p.section == "Node")
+                .map_or(0, |i| i + 1);
+            list.splice(at..at, c.catalog());
+        }
+        list
     }
 
     /// Someone who may manage users, for a request that changes something.
@@ -219,6 +228,25 @@ pub(crate) async fn delete_user(
     })
     .await?;
     s.audit(&c, "user_deleted", &u.username, &client);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Someone's one-time codes stop working, say because they lost their phone.
+pub(crate) async fn remove_codes(
+    State(s): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let (c, auth) = s.manager(&headers).await?;
+    let may = c.perms.clone();
+    let u = blocking(move || {
+        let u = target(&auth, &may, id)?;
+        auth.remove_codes(id).map_err(auth_err)?;
+        Ok(u)
+    })
+    .await?;
+    s.audit(&c, "codes_removed", &u.username, &client);
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=One-time code check
+CollectMode=inactive-or-failed
+
+[Service]
+User=scanner
+ExecStart=/home/scanner/sdr-scanner/target/release/scanner node-code --auth-db /home/scanner/out/auth.sqlite --node-commands /etc/scanner-node-commands.toml
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# The command goes on after the answer (speaking, restarting Asterisk).
+KillMode=process
