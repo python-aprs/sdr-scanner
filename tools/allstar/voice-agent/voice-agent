@@ -1076,6 +1076,34 @@ class Scanner:
                 groups.append(f"{word}: {'; '.join(on)}")
         return f"Nets on the list last night, {day:%A}, {'. '.join(groups)}"
 
+    def missed(self):
+        """What was missed in the last two weeks, in a sentence or two: the
+        model gets dates wrong, and barely heard isn't missed."""
+        since = (time.time() - 14 * 86400) * 1000
+        by = {"no": {}, "little": {}, "off": {}}
+        for n in self.listed():
+            for x in n["sessions"]:
+                if x["due_ms"] >= since and x["heard"] in by:
+                    by[x["heard"]].setdefault(n["name"], []).append(x["due_ms"])
+
+        def count(nets):
+            return ", ".join(f"{n} {len(ms)} time{'s'[: len(ms) > 1]}" for n, ms in nets.items())
+
+        out = "In the last two weeks no net on the list was missed."
+        if by["no"]:
+            dates = [(ms, n) for n, all_ms in by["no"].items() for ms in all_ms]
+            dates.sort(reverse=True)
+            day = [
+                f"{n} on {datetime.datetime.fromtimestamp(ms / 1000):%A %B %-d}" for ms, n in dates
+            ]
+            more = f", and {len(day) - 4} more" if len(day) > 4 else ""
+            out = f"Not heard in the last two weeks: {', '.join(day[:4])}{more}."
+        if by["little"]:
+            out += f" Barely heard: {count(by['little'])}."
+        if by["off"]:
+            out += f" The scanner was off for {count(by['off'])}."
+        return out
+
     @tool(
         "The past dates of a regular net: when it was heard, for how long, and when it was "
         "missed. For whether or when a net ran; for what was said, call what_was_said with the "
@@ -1084,18 +1112,7 @@ class Scanner:
     )
     def net_history(self, name=None):
         if not name:
-            missed = [
-                (x["due_ms"], n["name"], heard)
-                for n in self.listed()
-                for x in n["sessions"]
-                for heard, states in (("barely heard", ("little",)), *MISSED)
-                if x["heard"] in states
-            ]
-            missed.sort(reverse=True)
-            return {
-                "missed": [f"{n}, {local(ms)}: {heard}" for ms, n, heard in missed[:15]] or "none",
-                "count": len(missed),
-            }
+            return {"answer_with": self.missed()}
         want = re.findall(r"[a-z0-9.]+", name.lower())
         want = [w for w in want if w not in ("net", "the")]
         hits = []

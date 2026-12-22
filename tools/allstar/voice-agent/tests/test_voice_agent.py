@@ -476,8 +476,17 @@ def test_the_scanners_list_of_nets(va, world, eight):
         assert got["sessions"][0]["overs"] == 40 and "from" not in got["sessions"][1]
     with pytest.raises(ValueError):
         s.net_history("nothing")
-    missed = s.net_history()
-    assert missed["count"] == 1 and "County ACS" in missed["missed"][0]
+    ago = at - va.datetime.timedelta(days=7)
+    assert s.net_history() == {
+        "answer_with": f"Not heard in the last two weeks: County ACS on {ago:%A %B %-d}."
+    }
+    for x, heard in zip(net["sessions"], ("little", "yes"), strict=True):
+        x["heard"] = heard
+    quiet = "In the last two weeks no net on the list was missed. Barely heard: County ACS 1 time."
+    s = va.Scanner()  # it keeps the list for a minute
+    assert s.missed() == quiet
+    net["sessions"][0]["heard"] = "yes"
+    s = va.Scanner()
     assert s.last_night() == (
         f"Nets on the list last night, {va.DAYS[at.weekday()]}, heard: County ACS at 8:01 PM"
     )
