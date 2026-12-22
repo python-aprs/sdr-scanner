@@ -1,18 +1,21 @@
-//! Admin accounts, browser sessions and API tokens (PLAN.md 3.5a).
+//! Accounts, browser sessions and API tokens (PLAN.md 3.5a). What an
+//! account may do is in [`crate::accounts`].
 //!
 //! Everything lives in one small SQLite file (`auth.sqlite`, kept apart from
 //! the recordings index):
 //!
-//! - `admins`: argon2id password hashes. No default account: the first one
-//!   is made with `scanner admin create`.
+//! - `users`: argon2id password hashes and account status. No default
+//!   account: the first one is made with `scanner admin create`.
 //! - `sessions`: browser logins. The cookie holds a random secret; the table
 //!   holds only its SHA-256, so a leaked database can't be replayed. Each
 //!   session has its own CSRF token. Sessions end after
 //!   [`SESSION_IDLE_NS`] without use or [`SESSION_MAX_NS`] in total, at
-//!   logout, at a password change, or when the account is deleted.
+//!   logout, at a password change, or when the account is disabled or deleted.
 //! - `api_tokens`: named bearer tokens for scripts, stored hashed, revocable,
-//!   with an optional expiry.
-//! - `audit`: logins, failed logins, logouts and admin changes.
+//!   with an optional expiry. One belongs to the account that made it and
+//!   never does more than that account may; one without an owner (from
+//!   `scanner admin token create`) may do everything.
+//! - `audit`: logins, failed logins, logouts and account changes.
 //!
 //! [`LoginLimiter`] slows password guessing per client address and per
 //! username.
@@ -73,7 +76,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn hash_password(password: &str) -> Result<String> {
+pub(crate) fn hash_password(password: &str) -> Result<String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -98,7 +101,7 @@ fn dummy_hash() -> &'static str {
     H.get_or_init(|| hash_password(&random_secret()).unwrap_or_default())
 }
 
-fn check_password_rules(password: &str) -> Result<()> {
+pub(crate) fn check_password_rules(password: &str) -> Result<()> {
     if password.chars().count() < MIN_PASSWORD_LEN {
         return Err(AuthError::Invalid(format!(
             "password must be at least {MIN_PASSWORD_LEN} characters"
@@ -110,7 +113,7 @@ fn check_password_rules(password: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_username(name: &str) -> Result<()> {
+pub(crate) fn check_username(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && name
@@ -125,13 +128,6 @@ fn check_username(name: &str) -> Result<()> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Admin {
-    pub id: i64,
-    pub username: String,
-    pub created_ns: i64,
-}
-
 /// A session just created: `secret` goes in the cookie and is not stored.
 #[derive(Debug, Clone)]
 pub struct NewSession {
@@ -142,7 +138,7 @@ pub struct NewSession {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
-    pub admin_id: i64,
+    pub user_id: i64,
     pub username: String,
     pub csrf: String,
     /// When it ends if it stays in use.
@@ -160,6 +156,12 @@ pub struct Token {
     pub expires_ns: Option<i64>,
     pub last_used_ns: Option<i64>,
     pub revoked: bool,
+    /// The account it belongs to; none for one that may do everything.
+    pub owner: Option<String>,
+    #[serde(skip)]
+    pub owner_id: Option<i64>,
+    /// The only permissions it uses, of those its owner has; none for all.
+    pub scope: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -190,10 +192,14 @@ pub static SCHEMA: Schema = Schema {
             description: "what's new seen, per admin",
             up: Up::Sql("ALTER TABLE admins ADD COLUMN news_seen TEXT NOT NULL DEFAULT '';"),
         },
+        Migration {
+            description: "users, groups and permissions",
+            up: Up::Sql(crate::accounts::V3),
+        },
     ],
 };
 
-const V1: &str = "
+pub(crate) const V1: &str = "
 CREATE TABLE IF NOT EXISTS admins (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
@@ -260,95 +266,41 @@ impl AuthStore {
         })
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    // ---- admins ----
+    // ---- passwords ----
 
-    pub fn create_admin(&self, username: &str, password: &str, now: i64) -> Result<i64> {
-        check_username(username)?;
-        check_password_rules(password)?;
-        let hash = hash_password(password)?;
-        let db = self.db();
-        let exists: bool = db
-            .query_row(
-                "SELECT 1 FROM admins WHERE username = ?1",
-                [username],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if exists {
-            return Err(AuthError::Invalid(format!(
-                "admin {username:?} already exists"
-            )));
-        }
-        db.execute(
-            "INSERT INTO admins (username, password_hash, created_ns) VALUES (?1, ?2, ?3)",
-            params![username, hash, now],
-        )?;
-        Ok(db.last_insert_rowid())
-    }
-
-    /// Set a new password and end every session of that admin.
+    /// Set a new password and end every session of that account.
     pub fn set_password(&self, username: &str, password: &str) -> Result<()> {
         check_password_rules(password)?;
         let hash = hash_password(password)?;
         let db = self.db();
         let n = db.execute(
-            "UPDATE admins SET password_hash = ?2 WHERE username = ?1",
+            "UPDATE users SET password_hash = ?2 WHERE username = ?1",
             params![username, hash],
         )?;
         if n == 0 {
-            return Err(AuthError::Invalid(format!("no admin named {username:?}")));
+            return Err(AuthError::Invalid(format!("no user named {username:?}")));
         }
         db.execute(
-            "DELETE FROM sessions WHERE admin_id = (SELECT id FROM admins WHERE username = ?1)",
+            "DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?1)",
             [username],
         )?;
         Ok(())
     }
 
-    pub fn delete_admin(&self, username: &str) -> Result<()> {
-        let n = self
-            .db()
-            .execute("DELETE FROM admins WHERE username = ?1", [username])?;
-        if n == 0 {
-            return Err(AuthError::Invalid(format!("no admin named {username:?}")));
-        }
-        Ok(())
-    }
-
-    pub fn admins(&self) -> Result<Vec<Admin>> {
-        let db = self.db();
-        let mut st = db.prepare("SELECT id, username, created_ns FROM admins ORDER BY id")?;
-        let rows = st.query_map([], |r| {
-            Ok(Admin {
-                id: r.get(0)?,
-                username: r.get(1)?,
-                created_ns: r.get(2)?,
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
-    }
-
-    pub fn has_admins(&self) -> Result<bool> {
-        Ok(self
-            .db()
-            .query_row("SELECT 1 FROM admins LIMIT 1", [], |_| Ok(()))
-            .optional()?
-            .is_some())
-    }
-
-    /// The admin's id if the password is right. Takes about as long for an
+    /// The account's id if the password is right, whatever its status. The
+    /// username's case doesn't matter. Takes about as long for an
     /// unknown username as for a wrong password. CPU-heavy (argon2id): call
     /// from a blocking thread.
     pub fn verify_password(&self, username: &str, password: &str) -> Result<Option<i64>> {
         let found: Option<(i64, String)> = self
             .db()
             .query_row(
-                "SELECT id, password_hash FROM admins WHERE username = ?1",
+                "SELECT id, password_hash FROM users WHERE username = ?1 COLLATE NOCASE
+                 ORDER BY username = ?1 DESC LIMIT 1",
                 [username],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -364,13 +316,13 @@ impl AuthStore {
 
     // ---- sessions ----
 
-    pub fn create_session(&self, admin_id: i64, now: i64) -> Result<NewSession> {
+    pub fn create_session(&self, user_id: i64, now: i64) -> Result<NewSession> {
         let secret = random_secret();
         let csrf = random_secret();
         self.db().execute(
-            "INSERT INTO sessions (id_hash, admin_id, csrf, created_ns, last_seen_ns)
+            "INSERT INTO sessions (id_hash, user_id, csrf, created_ns, last_seen_ns)
              VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![sha256_hex(&secret), admin_id, csrf, now],
+            params![sha256_hex(&secret), user_id, csrf, now],
         )?;
         Ok(NewSession {
             secret,
@@ -386,8 +338,9 @@ impl AuthStore {
         let db = self.db();
         let row: Option<(i64, String, String, i64, i64, String)> = db
             .query_row(
-                "SELECT s.admin_id, a.username, s.csrf, s.created_ns, s.last_seen_ns, a.news_seen
-                 FROM sessions s JOIN admins a ON a.id = s.admin_id WHERE s.id_hash = ?1",
+                "SELECT s.user_id, u.username, s.csrf, s.created_ns, s.last_seen_ns, u.news_seen
+                 FROM sessions s JOIN users u ON u.id = s.user_id
+                 WHERE s.id_hash = ?1 AND u.status = 'active'",
                 [&h],
                 |r| {
                     Ok((
@@ -401,7 +354,7 @@ impl AuthStore {
                 },
             )
             .optional()?;
-        let Some((admin_id, username, csrf, created, seen, news_seen)) = row else {
+        let Some((user_id, username, csrf, created, seen, news_seen)) = row else {
             return Ok(None);
         };
         if now - seen > SESSION_IDLE_NS || now - created > SESSION_MAX_NS {
@@ -419,7 +372,7 @@ impl AuthStore {
             seen
         };
         Ok(Some(Session {
-            admin_id,
+            user_id,
             username,
             csrf,
             expires_ns: (seen + SESSION_IDLE_NS).min(created + SESSION_MAX_NS),
@@ -427,22 +380,22 @@ impl AuthStore {
         }))
     }
 
-    /// The newest What's new date an admin has seen (empty if none).
-    pub fn news_seen(&self, admin_id: i64) -> Result<String> {
+    /// The newest What's new date an account has seen (empty if none).
+    pub fn news_seen(&self, user_id: i64) -> Result<String> {
         Ok(self
             .db()
             .query_row(
-                "SELECT news_seen FROM admins WHERE id = ?1",
-                [admin_id],
+                "SELECT news_seen FROM users WHERE id = ?1",
+                [user_id],
                 |r| r.get(0),
             )
             .optional()?
             .unwrap_or_default())
     }
 
-    /// Record that an admin has seen What's new up to `date`
+    /// Record that an account has seen What's new up to `date`
     /// (`YYYY-MM-DD`). It only moves forward; returns the date now stored.
-    pub fn set_news_seen(&self, admin_id: i64, date: &str) -> Result<String> {
+    pub fn set_news_seen(&self, user_id: i64, date: &str) -> Result<String> {
         let ok = date.len() == 10
             && date.bytes().enumerate().all(|(i, b)| {
                 if i == 4 || i == 7 {
@@ -456,13 +409,13 @@ impl AuthStore {
         }
         let db = self.db();
         db.execute(
-            "UPDATE admins SET news_seen = ?2 WHERE id = ?1 AND news_seen < ?2",
-            params![admin_id, date],
+            "UPDATE users SET news_seen = ?2 WHERE id = ?1 AND news_seen < ?2",
+            params![user_id, date],
         )?;
         Ok(db
             .query_row(
-                "SELECT news_seen FROM admins WHERE id = ?1",
-                [admin_id],
+                "SELECT news_seen FROM users WHERE id = ?1",
+                [user_id],
                 |r| r.get(0),
             )
             .optional()?
@@ -477,16 +430,30 @@ impl AuthStore {
         Ok(())
     }
 
-    /// End every browser session (all admins). Returns how many ended.
+    /// End every browser session (all accounts). Returns how many ended.
     pub fn delete_all_sessions(&self) -> Result<usize> {
         Ok(self.db().execute("DELETE FROM sessions", [])?)
     }
 
     // ---- API tokens ----
 
-    /// Make a token. The secret is returned once and only its hash is kept.
+    /// Make a token that may do everything. The secret is returned once and
+    /// only its hash is kept.
     pub fn create_token(
         &self,
+        name: &str,
+        expires_ns: Option<i64>,
+        now: i64,
+    ) -> Result<(i64, String)> {
+        self.create_token_for(None, None, name, expires_ns, now)
+    }
+
+    /// Make a token that belongs to `owner` and may do what they may, or
+    /// only `scope` of it.
+    pub fn create_token_for(
+        &self,
+        owner: Option<i64>,
+        scope: Option<&[String]>,
         name: &str,
         expires_ns: Option<i64>,
         now: i64,
@@ -500,13 +467,22 @@ impl AuthStore {
         let secret = format!("{TOKEN_PREFIX}{}", random_secret());
         let db = self.db();
         db.execute(
-            "INSERT INTO api_tokens (name, token_hash, created_ns, expires_ns) VALUES (?1, ?2, ?3, ?4)",
-            params![name, sha256_hex(&secret), now, expires_ns],
+            "INSERT INTO api_tokens (name, token_hash, created_ns, expires_ns, user_id, scope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                name,
+                sha256_hex(&secret),
+                now,
+                expires_ns,
+                owner,
+                scope.map(|s| s.join(" "))
+            ],
         )?;
         Ok((db.last_insert_rowid(), secret))
     }
 
-    /// The token for a bearer secret, if it is valid now.
+    /// The token for a bearer secret, if it is valid now and its owner's
+    /// account is active.
     pub fn token(&self, secret: &str, now: i64) -> Result<Option<Token>> {
         if !secret.starts_with(TOKEN_PREFIX) {
             return Ok(None);
@@ -515,8 +491,9 @@ impl AuthStore {
         let db = self.db();
         let t = db
             .query_row(
-                "SELECT id, name, created_ns, expires_ns, last_used_ns, revoked
-                 FROM api_tokens WHERE token_hash = ?1",
+                &format!(
+                    "{TOKENS} WHERE t.token_hash = ?1 AND (t.user_id IS NULL OR u.status = 'active')"
+                ),
                 [&h],
                 token_row,
             )
@@ -535,10 +512,7 @@ impl AuthStore {
 
     pub fn tokens(&self) -> Result<Vec<Token>> {
         let db = self.db();
-        let mut st = db.prepare(
-            "SELECT id, name, created_ns, expires_ns, last_used_ns, revoked
-             FROM api_tokens ORDER BY id",
-        )?;
+        let mut st = db.prepare(&format!("{TOKENS} ORDER BY t.id"))?;
         let rows = st.query_map([], token_row)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -579,6 +553,9 @@ impl AuthStore {
     }
 }
 
+const TOKENS: &str = "SELECT t.id, t.name, t.created_ns, t.expires_ns, t.last_used_ns, t.revoked,
+    u.username, t.user_id, t.scope FROM api_tokens t LEFT JOIN users u ON u.id = t.user_id";
+
 fn token_row(r: &rusqlite::Row) -> rusqlite::Result<Token> {
     Ok(Token {
         id: r.get(0)?,
@@ -587,6 +564,11 @@ fn token_row(r: &rusqlite::Row) -> rusqlite::Result<Token> {
         expires_ns: r.get(3)?,
         last_used_ns: r.get(4)?,
         revoked: r.get::<_, i64>(5)? != 0,
+        owner: r.get(6)?,
+        owner_id: r.get(7)?,
+        scope: r
+            .get::<_, Option<String>>(8)?
+            .map(|s| s.split_whitespace().map(String::from).collect()),
     })
 }
 
@@ -672,7 +654,7 @@ mod tests {
         assert!(a.has_admins().unwrap());
         let stored: String = a
             .db()
-            .query_row("SELECT password_hash FROM admins", [], |r| r.get(0))
+            .query_row("SELECT password_hash FROM users", [], |r| r.get(0))
             .unwrap();
         assert!(stored.starts_with("$argon2id$"), "{stored}");
         assert_eq!(
@@ -699,7 +681,7 @@ mod tests {
             .unwrap();
         assert_ne!(stored, s.secret);
         let got = a.session(&s.secret, 10 * S).unwrap().unwrap();
-        assert_eq!((got.admin_id, got.username.as_str()), (id, "masen"));
+        assert_eq!((got.user_id, got.username.as_str()), (id, "masen"));
         assert_eq!(got.csrf, s.csrf);
         assert!(a.session("not-a-session", 10 * S).unwrap().is_none());
         // Idle expiry.
@@ -722,7 +704,8 @@ mod tests {
         assert!(a.session(&s.secret, S).unwrap().is_none());
         // Deleting the admin ends sessions too.
         let s = a.create_session(id, 0).unwrap();
-        a.delete_admin("masen").unwrap();
+        a.create_admin("rick", "correct horse battery", 0).unwrap();
+        a.delete_user(id).unwrap();
         assert!(a.session(&s.secret, S).unwrap().is_none());
     }
 
@@ -804,21 +787,29 @@ mod tests {
         // What PR 5 created: the tables at user_version 0.
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("auth.sqlite");
-        let a = AuthStore::open(&p).unwrap();
-        let id = a.create_admin("masen", "correct horse battery", 0).unwrap();
-        a.db()
-            .execute_batch(
-                "ALTER TABLE admins DROP COLUMN news_seen;
-                 PRAGMA user_version = 0; PRAGMA application_id = 0;",
-            )
-            .unwrap();
-        drop(a);
+        let hash = hash_password("correct horse battery").unwrap();
+        let old = Connection::open(&p).unwrap();
+        old.execute_batch(V1).unwrap();
+        old.execute(
+            "INSERT INTO admins (id, username, password_hash, created_ns) VALUES (7, 'masen', ?1, 5)",
+            [hash],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO sessions VALUES ('x', 7, 'c', 0, 0);
+             INSERT INTO api_tokens (name, token_hash, created_ns) VALUES ('old', 'h', 0);",
+        )
+        .unwrap();
+        drop(old);
 
         let a = AuthStore::open(&p).unwrap();
         assert_eq!(
             a.verify_password("masen", "correct horse battery").unwrap(),
-            Some(id)
+            Some(7)
         );
+        // Everyone who had an account was an admin, and stays one.
+        assert!(a.permissions(Some(7)).unwrap().is_all());
+        assert_eq!(a.tokens().unwrap()[0].owner, None);
         let v: i64 = a
             .db()
             .pragma_query_value(None, "user_version", |r| r.get(0))

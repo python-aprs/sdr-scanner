@@ -78,8 +78,8 @@ function qsoList(params, { onSelect }) {
     const toggle = h('button', { type: 'button', class: 'calls-toggle disclose', 'aria-expanded': String(isOpen), title: isOpen ? 'Hide the calls' : 'Show each call' },
       h('span', { class: 'chev', 'aria-hidden': 'true' }), `Calls (${fmtCount(g.takes.length)})`);
     toggle.onclick = (e) => { e.stopPropagation(); if (open.has(g.id)) open.delete(g.id); else open.add(g.id); render(); };
-    const head = h('tr', { class: `qso-row${canAudio() ? ' clickable' : ''}`, dataset: { qso: g.id }, onclick: () => (canAudio() ? playQso(g) : toggle.click()) },
-      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO', 'aria-label': 'Play the QSO', onclick: (e) => { e.stopPropagation(); playQso(g); } }, '▶') : null),
+    const head = h('tr', { class: `qso-row${canPlay() ? ' clickable' : ''}`, dataset: { qso: g.id }, onclick: () => (canPlay() ? playQso(g) : toggle.click()) },
+      h('td', { class: 'c-play' }, canPlay() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO', 'aria-label': 'Play the QSO', onclick: (e) => { e.stopPropagation(); playQso(g); } }, '▶') : null),
       h('td', { class: 'mono c-time' }, `${hmFmt.format(start)}–${hmFmt.format(new Date(g.end_ms))}`),
       h('td', { class: 'mono c-freq' }, g.freqs.map((f) => h('div', {}, MHZ(f, 4)))),
       h('td', { class: 'grow c-chan' }, h('div', { class: 'ch-names' }, g.freqs.map((f) => h('div', { class: channelName(f) ? '' : 'no-name' }, channelName(f) || h('span', { class: 'muted' }, '—')))),
@@ -104,8 +104,8 @@ function qsoList(params, { onSelect }) {
     const r = takeRec(t);
     if (!r) return h('tr', { class: 'take-row' }, h('td', { colspan: 7, class: 'muted' }, 'Gone'));
     const copies = [[t.rec.id, t.rec.freq_hz, t.rec.mean_snr_db], ...t.alts];
-    const tr = h('tr', { class: `take-row${canAudio() ? ' clickable' : ''}${r.id === selId ? ' selected' : ''}`, dataset: { rec: r.id }, onclick: () => (canAudio() ? playQso(g, k) : select(r.id)) },
-      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO from here', 'aria-label': 'Play from here', onclick: (e) => { e.stopPropagation(); playQso(g, k); } }, '▶') : null),
+    const tr = h('tr', { class: `take-row${canPlay() ? ' clickable' : ''}${r.id === selId ? ' selected' : ''}`, dataset: { rec: r.id }, onclick: () => (canPlay() ? playQso(g, k) : select(r.id)) },
+      h('td', { class: 'c-play' }, canPlay() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play the QSO from here', 'aria-label': 'Play from here', onclick: (e) => { e.stopPropagation(); playQso(g, k); } }, '▶') : null),
       h('td', { class: 'mono c-time' }, timeFmt.format(nsDate(r.start_ns))),
       h('td', { class: 'mono c-freq' }, MHZ(r.freq_hz, 4)),
       h('td', { class: 'grow c-chan' }, h('span', { class: 'ch-name' }, r.channel || channelName(r.freq_hz) || h('span', { class: 'muted' }, kindLabel[r.origin] || r.origin)),
@@ -140,7 +140,7 @@ function qsoList(params, { onSelect }) {
   }
 
   /** Where a QSO's transcript stands, and the buttons for it: Transcribe
-   * (admins, when the scanner has it set up) asks for every over and keeps
+   * (with that permission, when the scanner has it set up) asks for every over and keeps
    * going as the QSO does; SRT saves the whole QSO's text on its timeline. */
   function transcriptControls(g) {
     const recs = g.takes.map(takeRec).filter(Boolean);
@@ -163,7 +163,7 @@ function qsoList(params, { onSelect }) {
       };
       btns.push(b);
     }
-    if (done && canTranscribe() && !(g.summary && g.summary.overs >= done)) {
+    if (done && canSummarize() && !(g.summary && g.summary.overs >= done)) {
       const b = h('button', { type: 'button', class: 'mini', title: 'A short overview of the conversation from its transcript: who was on, what about' }, g.summary ? 'Update summary' : 'Summarize');
       b.onclick = async (e) => {
         e.stopPropagation();
@@ -323,7 +323,7 @@ function qsoList(params, { onSelect }) {
       if (!g) {
         select(id);
         render();
-        if (canAudio()) player.play([r], 0, { label: 'Single call', title: 'Not part of a QSO shown here, so there is no previous or next' }, { autoplay });
+        if (canPlay()) player.play([r], 0, { label: 'Single call', title: 'Not part of a QSO shown here, so there is no previous or next' }, { autoplay });
         return;
       }
     }
@@ -335,7 +335,7 @@ function qsoList(params, { onSelect }) {
       try { recs.set(id, recs.get(id) || await api(`/recordings/${id}`)); chosen.set(t.rec.id, id); render(); } catch (_) { /* the best one */ }
     }
     select(id);
-    if (canAudio()) playQso(g, k, { autoplay });
+    if (canPlay()) playQso(g, k, { autoplay });
     requestAnimationFrame(() => revealRow(tbody.querySelector(`tr.take-row[data-rec="${id}"]`), true));
   }
 

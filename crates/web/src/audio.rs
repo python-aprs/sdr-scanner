@@ -27,6 +27,7 @@
 //! Squelched channels send nothing, so silence costs no bandwidth.
 
 use crate::egress::Sock;
+use crate::perm;
 use crate::{ApiError, AppState, Caller};
 use axum::extract::State;
 use axum::extract::ws::{
@@ -415,8 +416,8 @@ pub(crate) async fn audio_ws(
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
     let caller = s.caller(&headers).await?;
-    caller.require(s.public.audio)?;
-    if s.egress_level(caller.role) == crate::egress::Level::Spent {
+    caller.require(perm::LIVE_LISTEN)?;
+    if s.egress_level(caller.class) == crate::egress::Level::Spent {
         return Err(crate::budget_spent());
     }
     if !crate::live::same_origin(&headers) {
@@ -449,7 +450,7 @@ async fn run(
     headers: HeaderMap,
     caller: Caller,
 ) -> Result<(), axum::Error> {
-    let mut sock = Sock::new(sock, s.meter(caller.role));
+    let mut sock = Sock::new(sock, s.meter(caller.class));
     let mut rx = hub.tx.subscribe();
     let mut guard = ListenerGuard {
         hub: &hub,
@@ -517,15 +518,10 @@ async fn run(
                 }
             }
             _ = check.tick() => {
-                if !s.public.audio {
-                    let ok = match s.caller(&headers).await {
-                        Ok(c) => c.require(false).is_ok(),
-                        Err(_) => false,
-                    };
-                    if !ok {
-                        let _ = sock.send(Message::Close(None)).await;
-                        return Ok(());
-                    }
+                // Logged out, or no longer allowed.
+                if !s.caller(&headers).await.is_ok_and(|c| c.has(perm::LIVE_LISTEN)) {
+                    let _ = sock.send(Message::Close(None)).await;
+                    return Ok(());
                 }
             }
         }

@@ -2,16 +2,16 @@
 // One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
 
 // ---------- node ----------
-/** Show the Node tab when the scanner watches a node. */
+/** Show the Node tab when the scanner watches a node, to those who may. */
 async function loadNodeTab() {
-  const tab = document.querySelector('.top [data-view="node"]');
-  try {
-    await api('/node?history=false');
-    state.hasNode = true;
-  } catch (_) {
-    state.hasNode = false;
+  state.hasNode = false;
+  if (can('node.view')) {
+    try {
+      await api('/node?history=false');
+      state.hasNode = true;
+    } catch (_) { /* no node */ }
   }
-  if (tab) tab.hidden = !state.hasNode;
+  renderTabs();
 }
 
 const NODE_MODES = { T: 'Transceive', R: 'Monitor', C: 'Connecting', L: 'Local monitor' };
@@ -164,8 +164,8 @@ function viewNode(root) {
       ['Links now', String(n.links.length)],
       ['Asterisk up', n.uptime_s !== null && n.uptime_s !== undefined && n.ami ? fmtUptime(n.uptime_s + (now - n.uptime_at_ms) / 1000) : '–'],
       ['Keyups today', c.KeyupsToday !== undefined ? c.KeyupsToday : '–'],
-      ['Last DTMF', c.LastDtmfCommandExecuted || '–'],
-    ];
+      can('dtmf.view') ? ['Last DTMF', c.LastDtmfCommandExecuted || '–'] : null,
+    ].filter(Boolean);
     fill(stats, tiles.map(([k, v]) => h('div', { class: 'stat' }, h('div', { class: 'k' }, k), h('div', { class: 'v', title: v }, v))));
   }
 
@@ -231,8 +231,7 @@ function viewNode(root) {
       if (!data) {
         root.replaceChildren(h('div', { class: 'page-title' }, h('h1', {}, 'Node'), helpLink('node')),
           e.status === 404 ? notice('No node', 'This scanner isn’t watching an AllStarLink node.')
-            : e.status === 401 || e.status === 403 ? notice('Node status is private', 'The operator hasn’t made live status public on this scanner.', h('a', { href: '#/admin' }, 'Log in'))
-              : notice('Couldn’t load the node', e.message));
+            : notice('Couldn’t load the node', e.message));
         return;
       }
     }

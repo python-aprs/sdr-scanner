@@ -34,7 +34,7 @@ pub(crate) async fn list_packets(
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<PacketParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::PACKETS_VIEW)?;
     let q = packet_query(p, 100);
     let limit = q.limit.clamp(1, 1000);
     let rows = blocking(move || s.index()?.packets(&q).map_err(db_err)).await?;
@@ -55,7 +55,7 @@ pub(crate) async fn packets_timeline(
     UrlQuery(p): UrlQuery<PacketParams>,
     UrlQuery(t): UrlQuery<TimelineParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::PACKETS_VIEW)?;
     let q = packet_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
     let spans = blocking(move || s.index()?.packet_timeline(&q).map_err(db_err)).await?;
@@ -74,7 +74,7 @@ pub(crate) async fn list_ft8(
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<Ft8Params>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::FT8_VIEW)?;
     let limit = p.limit.unwrap_or(100);
     let call = p
         .call

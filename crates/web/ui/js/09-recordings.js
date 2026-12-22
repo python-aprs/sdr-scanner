@@ -28,10 +28,8 @@ function copyLinkControl(name, params, { autoplayOption = false } = {}) {
 
 function viewRecordings(root, params) {
   root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Recordings'), helpLink('recordings'), h('span', { class: 'muted', id: 'rec-count' })));
-  if (!canRecordings()) {
-    root.append(notice('Recordings are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
-    return null;
-  }
+  // A link can carry filters this user may not use.
+  for (const [k, perm] of [['tone', 'tones.view'], ['dtmf', 'dtmf.view']]) if (!can(perm)) params.delete(k);
   const named = state.channels.filter((c) => c.name).sort((a, b) => a.freq_hz - b.freq_hz);
   const freq = h('input', { type: 'number', step: '0.0025', min: '0', placeholder: '146.5200', value: params.get('freq') || '' });
   const tol = h('select', {}, [['0.005', '±5 kHz'], ['0.0125', '±12.5 kHz'], ['0.1', '±100 kHz'], ['1', '±1 MHz']]
@@ -52,15 +50,15 @@ function viewRecordings(root, params) {
   const grouped = params.get('qso') === '1';
   const byQso = h('input', { type: 'checkbox', checked: grouped, onchange: () => apply() });
   const orphans = h('input', { type: 'checkbox', checked: params.get('orphans') !== '1', onchange: () => apply() });
-  const copy = copyLinkControl('recordings', params, { autoplayOption: canAudio() });
+  const copy = copyLinkControl('recordings', params, { autoplayOption: canPlay() });
   const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
     h('label', {}, 'Channel', chan),
     h('label', {}, 'Frequency (MHz)', freq),
     h('label', {}, 'Within', tol),
     h('label', {}, 'Since', since),
     h('label', {}, 'Min length (s)', minSecs),
-    h('label', {}, 'Tone', tone),
-    h('label', {}, 'DTMF', dtmf),
+    can('tones.view') ? h('label', {}, 'Tone', tone) : null,
+    can('dtmf.view') ? h('label', {}, 'DTMF', dtmf) : null,
     h('label', { title: 'Text keyed in Morse, such as a repeater ID' }, 'CW', cw),
     h('label', { title: 'DMR talkgroup, or the radio a private call went to' }, 'Talkgroup', tg),
     h('label', { title: 'DMR radio id that made the call' }, 'Radio ID', radio),
@@ -73,7 +71,7 @@ function viewRecordings(root, params) {
     copy.el);
   const tbody = h('tbody');
   const table = h('table', { class: 'recs-table' },
-    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, 'Tone'), h('th', {}, 'DTMF'), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''), h('th', { class: 'c-more' }, ''))),
+    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, can('tones.view') ? 'Tone' : ''), h('th', {}, can('dtmf.view') ? 'DTMF' : ''), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''), h('th', { class: 'c-more' }, ''))),
     tbody);
   const more = h('button', { type: 'button' }, 'Load older');
   // Shown when the table was loaded around a call and doesn't reach now.
@@ -83,7 +81,7 @@ function viewRecordings(root, params) {
   const timeline = timelinePanel({
     params, page: 'recordings', path: '/recordings/timeline', query: recordingQuery,
     noun: ['call', 'calls'], label: 'Timeline of recordings, time across and frequency up',
-    hint: canAudio() ? 'Hover a call for details, click to play' : 'Hover a call for details',
+    hint: canPlay() ? 'Hover a call for details, click to play' : 'Hover a call for details',
     onPick: (id) => (qsos ? qsos.pick(id) : pick(id)),
     selectedId: () => selId,
     // Stars change, so a starred-only chart isn't cached.
@@ -171,8 +169,8 @@ function viewRecordings(root, params) {
       more.setAttribute('aria-expanded', String(on));
       more.textContent = on ? 'Less' : 'More';
     };
-    const tr = h('tr', { dataset: { rec: r.id }, class: `${canAudio() ? 'clickable' : ''}${r.id === selId ? ' selected' : ''}${unfolded.has(r.id) ? ' unfolded' : ''}`, onclick: canAudio() ? play : () => select(r.id) },
-      h('td', { class: 'c-play' }, canAudio() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
+    const tr = h('tr', { dataset: { rec: r.id }, class: `${canPlay() ? 'clickable' : ''}${r.id === selId ? ' selected' : ''}${unfolded.has(r.id) ? ' unfolded' : ''}`, onclick: canPlay() ? play : () => select(r.id) },
+      h('td', { class: 'c-play' }, canPlay() ? h('button', { type: 'button', class: 'icon-btn', title: 'Play', 'aria-label': 'Play', onclick: (e) => { e.stopPropagation(); play(); } }, '▶') : null),
       h('td', { class: 'star-cell c-star' }, starControl(r)),
       h('td', { class: 'mono c-time' }, timeFmt.format(when)),
       h('td', { class: 'mono c-freq' }, MHZ(r.freq_hz, 4)),
@@ -186,11 +184,11 @@ function viewRecordings(root, params) {
       h('td', { class: 'num mono c-len' }, fmtSecs(r.audio_secs)),
       h('td', { class: `num mono c-snr${blank(r.peak_snr_db !== null)}`, dataset: { label: 'Peak SNR' } }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
       h('td', { class: 'actions c-act' },
-        canAudio() ? downloadLink(r.wav_url, 'WAV', 'Download the audio (.wav)') : null,
-        canAudio() && r.amb_bytes ? downloadLink(`/api/v1/recordings/${r.id}/audio?format=amb`, 'AMB', 'Download the raw AMBE voice frames (.amb, as dsd writes them)') : null,
+        canPlay() ? downloadLink(r.wav_url, 'WAV', 'Download the audio (.wav)') : null,
+        canPlay() && r.amb_bytes ? downloadLink(`/api/v1/recordings/${r.id}/audio?format=amb`, 'AMB', 'Download the raw AMBE voice frames (.amb, as dsd writes them)') : null,
         r.transcript === 'done' ? downloadLink(`/api/v1/recordings/${r.id}/srt`, 'SRT', 'Download the transcript as subtitles (.srt)') : null,
         canTranscribe() && (!r.transcript || r.transcript === 'failed') ? h('button', { type: 'button', class: 'mini', title: 'Speech to text for this recording', onclick: (e) => { e.stopPropagation(); transcribe(r); } }, 'Transcribe') : null,
-        isAdmin() ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null),
+        can('recordings.delete') ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null),
       h('td', { class: 'c-more' }, more));
     return tr;
   }
@@ -388,9 +386,9 @@ function viewRecordings(root, params) {
     } finally { newer.disabled = false; }
   }
 
-  /** Star toggle for admins; a plain mark for everyone else. */
+  /** Star toggle for those who may; a plain mark for everyone else. */
   function starControl(r) {
-    if (!isAdmin()) return r.starred ? h('span', { class: 'star on', title: 'Starred: kept when old recordings are deleted' }, '★') : null;
+    if (!can('recordings.star')) return r.starred ? h('span', { class: 'star on', title: 'Starred: kept when old recordings are deleted' }, '★') : null;
     const b = h('button', { type: 'button', class: 'star-btn' });
     const show = () => {
       b.textContent = r.starred ? '★' : '☆';
@@ -478,7 +476,7 @@ function viewRecordings(root, params) {
     if (i < 0 && await loadAround(id)) i = items.findIndex((r) => r.id === id);
     if (selId !== id) return;   // something else was picked meanwhile
     select(id);
-    if (canAudio()) {
+    if (canPlay()) {
       if (i >= 0) player.play(items, i, source, { autoplay: linkPlay });
       else {
         try {
@@ -513,7 +511,7 @@ function viewRecordings(root, params) {
     const loaded = i < 0 && await loadAround(id);
     if (selId !== id) return;   // another pick overtook this one
     if (loaded) i = items.findIndex((r) => r.id === id);
-    if (canAudio()) {
+    if (canPlay()) {
       if (i >= 0) player.play(items, i, source);
       else {
         try { player.play([await api(`/recordings/${id}`)], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the table, so there is no previous or next' }); } catch (_) { /* gone since */ }

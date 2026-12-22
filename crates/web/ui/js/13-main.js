@@ -8,10 +8,10 @@ renderHelpDot();
 (async () => {
   await loadSession();
   await loadChannels();
-  loadNodeTab();
+  await loadNodeTab();
   live.connect();
   // Pick up this tab's listening from before a reload.
-  if (listen.wants() && canAudio() && listen.supported) listen.apply();
+  if (listen.wants() && canListen() && listen.supported) listen.apply();
   route();
 })();
 

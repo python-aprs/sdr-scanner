@@ -69,7 +69,7 @@ pub(crate) async fn list_winlink(
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<WinlinkParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::WINLINK_VIEW)?;
     let limit = p.limit.unwrap_or(50).clamp(1, 200);
     blocking(move || {
         let mail = mail(&s)?;
@@ -114,7 +114,7 @@ pub(crate) async fn winlink_message(
     headers: HeaderMap,
     UrlPath(mid): UrlPath<String>,
 ) -> Result<Json<Message>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::WINLINK_VIEW)?;
     blocking(move || {
         mail(&s)?
             .messages

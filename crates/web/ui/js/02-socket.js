@@ -7,8 +7,11 @@ const live = {
   retry: 1000,
   rate: 2,
   listeners: new Set(),   // fn(kind, payload)
+  /** Whether there is anything to stream to this user. */
+  allowed: () => ['live.view', 'recordings.view', 'packets.view', 'ft8.view'].some(can),
   connect() {
     if (this.ws) return;
+    if (!this.allowed()) { setLink('down', 'Private'); return; }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     setLink('busy', 'Connecting');
     const ws = new WebSocket(`${proto}//${location.host}/api/v1/live`);
@@ -18,6 +21,7 @@ const live = {
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
         let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+        if (m.type === 'budget' && m.level !== state.budget) setBudget(m.level);
         if (m.type === 'status') { state.status = m; onStatus(m); if (m.budget && m.budget !== state.budget) setBudget(m.budget); }
         this.emit(m.type, m);
       } else {
@@ -26,16 +30,24 @@ const live = {
     };
     ws.onclose = () => {
       this.ws = null;
-      // The upgrade is refused (401) when live status is private: check
-      // over HTTP so we can say so instead of retrying forever.
-      api('/status').then(() => {
-        setLink('down', 'Reconnecting');
+      // The server closes it when what this user may see changes (or their
+      // session ends), and refuses it to those with nothing to stream:
+      // check over HTTP rather than retrying forever.
+      const again = (text) => {
+        setLink('down', text);
         setTimeout(() => this.connect(), this.retry);
         this.retry = Math.min(this.retry * 2, 30000);
-      }).catch((e) => {
-        if (e.status === 401 || e.status === 403) { setLink('down', 'Private'); this.emit('private', e); }
-        else { setLink('down', 'Offline'); setTimeout(() => this.connect(), this.retry); this.retry = Math.min(this.retry * 2, 30000); }
-      });
+      };
+      api('/auth/session').then((s) => {
+        const key = (x) => (x ? `${x.username} ${x.permissions.join(' ')}` : '');
+        if (key(s) !== key(state.session)) {
+          state.session = s;
+          setBudget(s.budget); renderWho(); renderTabs();
+          loadChannels().then(route);
+        }
+        if (this.allowed()) again('Reconnecting');
+        else { setLink('down', 'Private'); this.emit('private'); }
+      }).catch(() => again('Offline'));
     };
   },
   reconnect() { if (this.ws) { this.ws.onclose = null; this.ws.close(); this.ws = null; } this.connect(); },

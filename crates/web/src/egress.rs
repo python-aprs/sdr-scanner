@@ -1,19 +1,20 @@
-//! Counting what the web interface sends, per role and UTC calendar month,
-//! and the anonymous monthly budget (PLAN.md 3.5b).
+//! Counting what the web interface sends, per class of caller and UTC
+//! calendar month, and the monthly budget (PLAN.md 3.5b).
 //!
 //! HTTP responses are counted by a middleware (body plus headers);
 //! WebSocket messages through [`Sock`]. Both are application bytes: TCP
 //! and TLS overhead come on top, roughly 5 % more.
 //!
-//! As anonymous traffic nears the budget, anonymous spectrum drops to one
-//! frame a second ([`Level::Low`], from 80 %). Once it is spent, anonymous
+//! Visitors and accounts without the `budget.exempt` permission share the
+//! budget ([`Class::Limited`]; `anonymous` in the database and the API, from
+//! when every account was an admin). As their traffic nears it, their spectrum drops to one
+//! frame a second ([`Level::Low`], from 80 %). Once it is spent, their
 //! spectrum, live audio and recording audio stop until the month turns.
-//! Admin traffic is counted but never held back.
+//! [`Class::Exempt`] traffic is counted but never held back.
 //!
 //! Totals are kept in `settings.sqlite`, flushed every few seconds and on
 //! shutdown, so a crash loses at most that much counting.
 
-use crate::Role;
 use axum::extract::ws::{Message, WebSocket};
 use scanner_store::settings::Settings;
 use serde::Serialize;
@@ -22,6 +23,15 @@ use std::time::SystemTime;
 
 /// Anonymous traffic is slowed past this share of its budget.
 pub const LOW_SHARE: f64 = 0.8;
+
+/// Whose traffic it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Shares the budget.
+    Limited,
+    /// Counted, never held back.
+    Exempt,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,10 +78,10 @@ fn month_of(t: SystemTime) -> (String, i64) {
     (format!("{y:04}-{m:02}"), next * 1_000_000_000)
 }
 
-fn role_name(r: Role) -> &'static str {
-    match r {
-        Role::Anonymous => "anonymous",
-        Role::Admin => "admin",
+fn class_name(c: Class) -> &'static str {
+    match c {
+        Class::Limited => "anonymous",
+        Class::Exempt => "admin",
     }
 }
 
@@ -124,14 +134,14 @@ impl Egress {
         g
     }
 
-    pub fn add(&self, role: Role, bytes: u64) {
+    pub fn add(&self, class: Class, bytes: u64) {
         let mut g = self.lock();
-        match role {
-            Role::Anonymous => {
+        match class {
+            Class::Limited => {
                 g.anonymous += bytes;
                 g.pending_anonymous += bytes;
             }
-            Role::Admin => {
+            Class::Exempt => {
                 g.admin += bytes;
                 g.pending_admin += bytes;
             }
@@ -150,11 +160,11 @@ impl Egress {
         }
     }
 
-    /// What `role` is allowed right now. Admins are always `Ok`.
-    pub fn level(&self, role: Role) -> Level {
-        match role {
-            Role::Admin => Level::Ok,
-            Role::Anonymous => {
+    /// How `class` is held back right now.
+    pub fn level(&self, class: Class) -> Level {
+        match class {
+            Class::Exempt => Level::Ok,
+            Class::Limited => {
                 let a = self.lock().anonymous;
                 self.level_of(a)
             }
@@ -186,18 +196,18 @@ impl Egress {
         write(s, &key, a, b);
     }
 
-    pub fn meter(self: &Arc<Self>, role: Role) -> Meter {
+    pub fn meter(self: &Arc<Self>, class: Class) -> Meter {
         Meter {
             egress: Some(self.clone()),
-            role,
+            class,
         }
     }
 }
 
 fn write(s: &Settings, month: &str, anonymous: u64, admin: u64) {
-    for (role, n) in [(Role::Anonymous, anonymous), (Role::Admin, admin)] {
+    for (class, n) in [(Class::Limited, anonymous), (Class::Exempt, admin)] {
         if n > 0
-            && let Err(e) = s.add_egress(month, role_name(role), n)
+            && let Err(e) = s.add_egress(month, class_name(class), n)
         {
             eprintln!("egress: {e}");
         }
@@ -208,24 +218,27 @@ fn write(s: &Settings, month: &str, anonymous: u64, admin: u64) {
 #[derive(Clone)]
 pub struct Meter {
     egress: Option<Arc<Egress>>,
-    role: Role,
+    class: Class,
 }
 
 impl Meter {
-    pub fn none(role: Role) -> Self {
-        Meter { egress: None, role }
+    pub fn none(class: Class) -> Self {
+        Meter {
+            egress: None,
+            class,
+        }
     }
 
     pub fn add(&self, bytes: usize) {
         if let Some(e) = &self.egress {
-            e.add(self.role, bytes as u64);
+            e.add(self.class, bytes as u64);
         }
     }
 
     pub fn level(&self) -> Level {
         self.egress
             .as_ref()
-            .map_or(Level::Ok, |e| e.level(self.role))
+            .map_or(Level::Ok, |e| e.level(self.class))
     }
 }
 
@@ -273,21 +286,21 @@ mod tests {
     #[test]
     fn levels_follow_the_anonymous_budget() {
         let e = Egress::new(1000, None);
-        assert_eq!(e.level(Role::Anonymous), Level::Ok);
-        e.add(Role::Admin, 5000);
+        assert_eq!(e.level(Class::Limited), Level::Ok);
+        e.add(Class::Exempt, 5000);
         assert_eq!(
-            e.level(Role::Anonymous),
+            e.level(Class::Limited),
             Level::Ok,
             "admin bytes don't count"
         );
-        e.add(Role::Anonymous, 800);
-        assert_eq!(e.level(Role::Anonymous), Level::Low);
-        e.add(Role::Anonymous, 200);
-        assert_eq!(e.level(Role::Anonymous), Level::Spent);
-        assert_eq!(e.level(Role::Admin), Level::Ok);
+        e.add(Class::Limited, 800);
+        assert_eq!(e.level(Class::Limited), Level::Low);
+        e.add(Class::Limited, 200);
+        assert_eq!(e.level(Class::Limited), Level::Spent);
+        assert_eq!(e.level(Class::Exempt), Level::Ok);
         let st = e.status();
         assert_eq!((st.anonymous_bytes, st.admin_bytes), (1000, 5000));
-        assert_eq!(Egress::new(0, None).level(Role::Anonymous), Level::Ok);
+        assert_eq!(Egress::new(0, None).level(Class::Limited), Level::Ok);
     }
 
     #[test]
@@ -300,19 +313,19 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(1_796_083_200 + 60) // 2026-12-01
         }
         let e = Egress::with_clock(1000, Some(s.clone()), nov);
-        e.add(Role::Anonymous, 900);
+        e.add(Class::Limited, 900);
         e.flush();
-        e.add(Role::Anonymous, 50); // not flushed yet
+        e.add(Class::Limited, 50); // not flushed yet
         // A restart picks up what was flushed.
         let e2 = Egress::with_clock(1000, Some(s.clone()), nov);
         assert_eq!(e2.status().anonymous_bytes, 900);
-        assert_eq!(e2.level(Role::Anonymous), Level::Low);
+        assert_eq!(e2.level(Class::Limited), Level::Low);
         e.flush();
         // The month turns: a fresh budget, and November keeps its total.
         let e3 = Egress::with_clock(1000, Some(s.clone()), dec);
         let st = e3.status();
         assert_eq!((st.month.as_str(), st.anonymous_bytes), ("2026-12", 0));
-        assert_eq!(e3.level(Role::Anonymous), Level::Ok);
+        assert_eq!(e3.level(Class::Limited), Level::Ok);
         let nov_total: Vec<_> = s.egress(12).unwrap();
         assert_eq!(nov_total[0].month, "2026-11");
         assert_eq!(nov_total[0].bytes, 950);

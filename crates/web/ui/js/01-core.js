@@ -99,6 +99,10 @@ async function api(path, opts = {}) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body);
   }
+  if (opts.text !== undefined) {
+    headers['Content-Type'] = 'text/plain; charset=utf-8';
+    init.body = opts.text;
+  }
   if (init.method !== 'GET' && state.session && state.session.csrf_token) {
     headers['X-CSRF-Token'] = state.session.csrf_token;
   }
@@ -110,22 +114,46 @@ async function api(path, opts = {}) {
   return data;
 }
 
-const isAdmin = () => state.session && state.session.role === 'admin';
-const pub = () => (state.session && state.session.public) || { live: true, recordings: false, audio: false };
-const canRecordings = () => isAdmin() || pub().recordings;
-// Where visitors stand against the scanner's monthly data budget.
-const budgetSpent = () => !isAdmin() && state.budget === 'spent';
-const canAudio = () => isAdmin() || (pub().audio && !budgetSpent());
+const signedIn = () => !!(state.session && state.session.username);
+/** Whether this user has a permission (crates/web/src/perm.rs lists them).
+ * The server checks each request too; this only decides what to show. */
+const can = (perm) => !!state.session && state.session.permissions.includes(perm);
+// Where this user stands against the scanner's monthly data budget (the
+// server says "ok" to those it doesn't hold for).
+const budgetSpent = () => state.budget === 'spent';
+const canPlay = () => can('recordings.play') && !budgetSpent();
+const canListen = () => can('live.listen') && !budgetSpent();
+
+// The tabs, and the permissions of which any one shows each.
+const ADMIN_PERMS = ['admin.users', 'admin.storage', 'admin.traffic', 'admin.audit', 'admin.tokens'];
+const TABS = {
+  live: ['live.view'],
+  recordings: ['recordings.view'],
+  packets: ['packets.view', 'winlink.view'],
+  ft8: ['ft8.view'],
+  node: ['node.view'],
+  channels: ['channels.view'],
+  admin: ADMIN_PERMS,
+};
+const canOpen = (name) => !TABS[name] || TABS[name].some(can);
+/** The page to start on: the first tab this user has. */
+const homeView = () => Object.keys(TABS).find((n) => canOpen(n) && (n !== 'node' || state.hasNode)) || 'account';
+function renderTabs() {
+  document.querySelectorAll('.tabs [data-view]').forEach((a) => {
+    const name = a.dataset.view;
+    a.hidden = !canOpen(name) || (name === 'node' && !state.hasNode);
+  });
+}
 const budgetBanner = h('div', { class: 'budget-banner', role: 'status', hidden: true });
 function setBudget(level) {
   const was = state.budget;
-  state.budget = isAdmin() ? 'ok' : (level || 'ok');
+  state.budget = level || 'ok';
   const resets = state.session && state.session.budget_resets_ns;
   const back = resets ? ` on ${dateTimeFmt.format(nsDate(resets))}` : ' next month';
   budgetBanner.hidden = state.budget === 'ok';
   budgetBanner.textContent = state.budget === 'spent'
-    ? `This scanner has used its data allowance for visitors this month. Live audio, recordings and the spectrum are back${back}.`
-    : 'This scanner is close to its monthly data allowance for visitors, so the spectrum updates once a second.';
+    ? `This scanner has used its shared data allowance for this month. Live audio, recordings and the spectrum are back${back}.`
+    : 'This scanner is close to its shared monthly data allowance, so the spectrum updates once a second.';
   if (was !== undefined && was !== state.budget && state.view) route();
 }
 
@@ -133,13 +161,14 @@ async function loadSession() {
   try { state.session = await api('/auth/session'); } catch (_) { state.session = null; }
   setBudget(state.session && state.session.budget);
   renderWho();
+  renderTabs();
 }
 
 async function loadChannels() {
   try { state.channels = await api('/channels'); } catch (_) { state.channels = []; }
 }
 
-/** Lock out / prioritise a frequency (admin), then refresh the channel list. */
+/** Lock out / prioritise a frequency, then refresh the channel list. */
 async function editChannel(freqHz, body) {
   await api(`/channels/${Math.round(freqHz)}`, { method: 'PATCH', body });
   await loadChannels();
@@ -188,9 +217,9 @@ function channelName(hz) {
 function renderWho() {
   renderHelpDot();   // logged in, What's new seen is the account's
   const who = $('#who');
-  if (isAdmin()) {
+  if (signedIn()) {
     who.textContent = state.session.username;
-    who.title = 'Signed in';
+    who.title = 'Your account';
   } else {
     who.textContent = 'Log in';
     who.title = '';

@@ -59,7 +59,10 @@ pub(crate) async fn list_qsos(
     UrlQuery(p): UrlQuery<ListParams>,
     UrlQuery(w): UrlQuery<QsoParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    let c = s.caller(&headers).await?;
+    c.require(perm::RECORDINGS_VIEW)?;
+    let sees = Sees::of(&c);
+    sees.check_filters(&p)?;
     let mut q = list_query(p, 0);
     let now = now_ns();
     let end = [w.before.map(|t| (t * 1e9) as i64), q.until_ns, Some(now)]
@@ -124,7 +127,9 @@ pub(crate) async fn list_qsos(
                     .takes
                     .iter()
                     .map(|t| TakeJson {
-                        rec: rows.remove(&t.ids[0]).map(|r| recording(r, ids.as_ref())),
+                        rec: rows
+                            .remove(&t.ids[0])
+                            .map(|r| recording(r, ids.as_ref(), sees)),
                         alts: t.ids[1..]
                             .iter()
                             .map(|id| {
@@ -139,12 +144,13 @@ pub(crate) async fn list_qsos(
             .collect();
         let mut items = items;
         let ids: Vec<i64> = items.iter().map(|g| g.id).collect();
-        let mut sums: std::collections::HashMap<i64, _> = ix
-            .summaries(&ids)
-            .map_err(db_err)?
-            .into_iter()
-            .map(|s| (s.qso_id, s))
-            .collect();
+        let found = if sees.transcripts {
+            ix.summaries(&ids).map_err(db_err)?
+        } else {
+            Vec::new()
+        };
+        let mut sums: std::collections::HashMap<i64, _> =
+            found.into_iter().map(|s| (s.qso_id, s)).collect();
         for g in &mut items {
             g.summary = sums.remove(&g.id);
         }
@@ -172,7 +178,7 @@ pub(crate) struct SummaryRequest {
     ids: Vec<i64>,
 }
 
-/// Summarize a QSO (admin: it costs an API call) from its overs' transcripts:
+/// Summarize a QSO (it costs an API call) from its overs' transcripts:
 /// who was on, what about. Kept under the QSO's id and returned; asking again
 /// replaces it (say, once more overs are transcribed).
 pub(crate) async fn summarize_qso(
@@ -183,7 +189,7 @@ pub(crate) async fn summarize_qso(
     Json(req): Json<SummaryRequest>,
 ) -> Result<Json<scanner_store::transcripts::Summary>, ApiError> {
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::SUMMARIES_REQUEST, &headers)?;
     let Some(t) = s.transcriber.clone() else {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,

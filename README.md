@@ -27,7 +27,7 @@ mode  = "usb"            # bandwidth 2.7 kHz and a 2.7 kHz grid unless set
 
 A USB signal found by that grid is recorded on its carrier, worked out from where its speech starts (about 300 Hz above the carrier), to the nearest 100 Hz. Listed channels inside a segment take its mode unless they set their own. The 2 m example profiles now record 144.100–144.275 as USB, with 144.200 listed.
 
-FT8 channels (`mode = "ft8"`, `freq` the USB dial frequency, 144.174 MHz on 2 m) are decoded rather than recorded. FT8 signals are usually too weak to open the detector, so the channel is demodulated all the time: its USB audio (100–3100 Hz above the dial) is cut into 15 s slots on UTC :00/:15/:30/:45 by the sample clock, and each slot is decoded on a thread of its own with [ft8_lib](https://github.com/kgoba/ft8_lib) (MIT, vendored in `crates/core/ft8_lib`). Each message is stored in the index (`ft8` table: slot time, SNR, DT, audio frequency, message, and the to/from callsigns, grid and report picked out of it), listed on the FT8 page and served at `/api/v1/ft8` (`?call=` filters by callsign). The slot timing comes from the host clock, so keep it on NTP: the decoder tolerates about ±1.5 s. SSB grid slots stay out of an FT8 channel's passband. Decoding runs all the time, so an admin can switch it off with the "Decode FT8" switch on the FT8 page; that locks the channel out (a saved override, like any lockout), and a locked-out FT8 channel is neither demodulated nor decoded. `scanner ft8 <wav>...` decodes 15 s WAV files (as WSJT-X saves them) for testing. ft8_lib finds about three quarters of what WSJT-X does on the same audio (it has no signal subtraction or a-priori decoding); its SNR reads within a few dB of WSJT-X's.
+FT8 channels (`mode = "ft8"`, `freq` the USB dial frequency, 144.174 MHz on 2 m) are decoded rather than recorded. FT8 signals are usually too weak to open the detector, so the channel is demodulated all the time: its USB audio (100–3100 Hz above the dial) is cut into 15 s slots on UTC :00/:15/:30/:45 by the sample clock, and each slot is decoded on a thread of its own with [ft8_lib](https://github.com/kgoba/ft8_lib) (MIT, vendored in `crates/core/ft8_lib`). Each message is stored in the index (`ft8` table: slot time, SNR, DT, audio frequency, message, and the to/from callsigns, grid and report picked out of it), listed on the FT8 page and served at `/api/v1/ft8` (`?call=` filters by callsign). The slot timing comes from the host clock, so keep it on NTP: the decoder tolerates about ±1.5 s. SSB grid slots stay out of an FT8 channel's passband. Decoding runs all the time, so anyone who may change channels can switch it off with the "Decode FT8" switch on the FT8 page; that locks the channel out (a saved override, like any lockout), and a locked-out FT8 channel is neither demodulated nor decoded. `scanner ft8 <wav>...` decodes 15 s WAV files (as WSJT-X saves them) for testing. ft8_lib finds about three quarters of what WSJT-X does on the same audio (it has no signal subtraction or a-priori decoding); its SNR reads within a few dB of WSJT-X's.
 
 ## Run
 
@@ -63,7 +63,7 @@ With the lists in place the Recordings page's Callsign search also finds DMR cal
 
 The Recordings page's **Group by QSO** gathers calls into conversations: overs on a frequency (or on a repeater's input and output, or on channels that keep carrying the same audio) each within a minute of the last. A QSO plays as one timeline with the quiet left out, and **Hide orphans** leaves out lone transmissions.
 
-Transcripts (speech to text, with Mistral's API) are on when `MISTRAL_API_KEY` is set, in the environment or in `out/.env`. An admin can then transcribe one recording, or a whole QSO, which keeps transcribing new overs as the QSO goes on. Text shows under each call, the player shows the line being said, and SRT saves it as subtitles. `--transcribe-model` picks the model (default `voxtral-mini-latest`).
+Transcripts (speech to text, with Mistral's API) are on when `MISTRAL_API_KEY` is set, in the environment or in `out/.env`. Anyone with the permission can then transcribe one recording, or a whole QSO, which keeps transcribing new overs as the QSO goes on. Text shows under each call, the player shows the line being said, and SRT saves it as subtitles. `--transcribe-model` picks the model (default `voxtral-mini-latest`).
 
 To pick gain and thresholds for your antenna, stop `serve` and run `scanner calibrate --config config/rainier.toml`. It sweeps the radio's gain for about two minutes and prints the flags to use.
 
@@ -72,9 +72,10 @@ Useful `serve` flags:
 | Flag | Default | |
 |---|---|---|
 | `--http` | `127.0.0.1:8080` | `0.0.0.0:8080` to listen on the LAN, `off` for no web UI |
-| `--public-recordings`, `--public-audio` | off | let visitors who aren't logged in browse and play |
+| `--public-recordings`, `--public-audio` | off | what visitors may do on a new accounts database; after that it's set on the Admin page |
+| `--client-ip-header` | off | behind a proxy on the same machine, the header with the visitor's address (`CF-Connecting-IP` for cloudflared), so that login and sign-up limits count each visitor and not the proxy |
 | `--disk-budget-gb` | 8 | oldest recordings are deleted past 95 % |
-| `--anon-egress-gb` | 3 | monthly data allowance for visitors |
+| `--anon-egress-gb` | 3 | monthly data allowance for visitors and accounts without "No data limit" |
 | `--noise-squelch` | 8 | dB of quieting needed to play audio; 0 for power squelch only |
 | `--spur-secs` | 300 | a carrier steady this long is dropped and locked out; 0 to turn off |
 | `--background-secs` | 300 | comb guard: channels learn steady interference over this long and must rise above it to open; 0 to turn off |
@@ -83,6 +84,17 @@ Useful `serve` flags:
 | `--lna`, `--gr` | 3, 40 | RSP1A gain; use 9 and 59 near a strong transmitter |
 
 `scanner <command> --help` lists the rest.
+
+## Users and permissions
+
+Every tab, and each thing a tab can do, has its own permission. Users get them from groups or directly, and whatever the Visitors group has, everyone has. The Admin page manages users, groups and sign-ups. Sign-ups are closed until you open them there, either with approval or without.
+
+Groups, permissions and who is in what can be kept in a file, in version control or for another scanner. It holds no passwords:
+
+```sh
+scanner admin acl export --db out/auth.sqlite > access.toml
+scanner admin acl import access.toml --db out/auth.sqlite --dry-run
+```
 
 ## Test
 
