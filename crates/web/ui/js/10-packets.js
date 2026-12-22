@@ -44,7 +44,7 @@ function packetViews(params) {
     if (view) p.set('view', view);
     return h('a', { class: 'chip', href: `#/packets?${p}`, 'aria-pressed': String((params.get('view') || '') === view) }, label);
   };
-  return h('div', { class: 'chips' }, link('', 'All packets'), link('winlink', 'Winlink mail'));
+  return h('div', { class: 'chips' }, can('packets.view') ? link('', 'All packets') : null, can('winlink.view') ? link('winlink', 'Winlink mail') : null);
 }
 
 /** A packet's text; one without any says what it is for. */
@@ -94,11 +94,10 @@ function packetFilters(params, hint) {
 }
 
 function viewPackets(root, params) {
+  // Someone may have the mail and not the packets.
+  if (!params.get('view') && !can('packets.view')) params.set('view', 'winlink');
   root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Packets'), helpLink(params.get('view') === 'winlink' ? 'winlink' : 'packets'), packetViews(params), h('span', { class: 'muted', id: 'pk-count' })));
-  if (!canRecordings()) {
-    root.append(notice('Packets are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
-    return null;
-  }
+  if (!can(params.get('view') === 'winlink' ? 'winlink.view' : 'packets.view')) { root.append(privateNotice()); return null; }
   if (params.get('view') === 'winlink') return viewWinlink(root, params);
   const { form, copy } = packetFilters(params, 'Matches anywhere in SRC>DEST,PATH:info, any case');
 
@@ -426,10 +425,6 @@ function viewWinlink(root, params) {
 // ----- FT8 -----
 function viewFt8(root, params) {
   root.append(h('div', { class: 'page-title' }, h('h1', {}, 'FT8'), helpLink('ft8'), h('span', { class: 'muted', id: 'ft8-count' })));
-  if (!canRecordings()) {
-    root.append(notice('FT8 messages are private', 'The operator hasn’t made recordings public on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
-    return null;
-  }
   // FT8 decoding runs all the time, so it can be switched off: that locks
   // the FT8 channel out (an override, like any lockout), which stops its
   // demodulation and decoding until it is switched back on.
@@ -438,7 +433,7 @@ function viewFt8(root, params) {
     const chans = state.channels.filter((c) => c.mode === 'ft8');
     fill(decodeCtl, chans.map((c) => {
       const label = chans.length > 1 ? `Decode ${MHZ(c.freq_hz, 3)}` : 'Decode FT8';
-      if (!isAdmin()) {
+      if (!can('channels.edit')) {
         return h('span', { class: `badge${c.locked_out ? ' lock' : ''}` }, c.locked_out ? `${label}: off` : `${label}: on`);
       }
       const box = h('input', { type: 'checkbox', checked: !c.locked_out });

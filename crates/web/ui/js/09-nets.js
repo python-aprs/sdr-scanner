@@ -43,10 +43,6 @@ function netHref(n) {
 
 function viewNets(root, params) {
   let stopped = false, stop = null;
-  if (!canRecordings()) {
-    root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Nets')), notice('Recordings are private', 'Log in to see the nets heard on this scanner.', h('a', { href: '#/admin' }, 'Log in')));
-    return null;
-  }
   const status = h('div', { class: 'empty' }, 'Looking through the last weeks’ recordings…');
   root.append(status);
   (async () => {
@@ -75,7 +71,7 @@ function netList(root, all, f) {
   const known = all.nets.filter((n) => n.is_net).sort((a, b) => b.on_now - a.on_now || a.next_ms - b.next_ms);
   const others = all.nets.filter((n) => !n.is_net);
   const adding = h('div', { hidden: true });
-  const add = isAdmin() ? h('button', { type: 'button', onclick: () => {
+  const add = can('nets.edit') ? h('button', { type: 'button', onclick: () => {
     adding.hidden = !adding.hidden;
     adding.replaceChildren(adding.hidden ? '' : netForm({ id: null, name: '', is_net: true, days: 0, start_min: 19 * 60, minutes: 30, freqs: [], talkgroup: null, auto_transcribe: false, note: '' }, () => { adding.hidden = true; }));
   } }, 'Add a net') : null;
@@ -84,7 +80,7 @@ function netList(root, all, f) {
       h('span', { class: 'muted' }, all.since_ms ? `Heard since ${f.day.format(new Date(all.since_ms))}. Times are the scanner’s${f.zoneName ? ` (${f.zoneName})` : ''}.` : ''),
       h('span', { class: 'spacer' }), add),
     adding,
-    netTable('Known nets', known, f, isAdmin() ? 'None yet. Add one, or save one from the list below.' : 'None yet.'),
+    netTable('Known nets', known, f, can('nets.edit') ? 'None yet. Add one, or save one from the list below.' : 'None yet.'),
     netTable('Might be nets', all.maybe, f, 'Nothing else repeats at the same time each week.',
       'Not identified yet: the same channel is busy at the same time on the same weekday, at least three weeks. Open one to compare the weeks and listen.'));
   if (others.length) {
@@ -152,14 +148,14 @@ function netPage(root, params, all, f) {
     } catch (e) { problem.textContent = e.message; }
   };
   const toList = () => { location.hash = '#/nets'; };
-  const buttons = !isAdmin() ? [] : net.id === null
+  const buttons = !can('nets.edit') ? [] : net.id === null
     ? [h('button', { type: 'button', class: 'primary', onclick: () => edit({}) }, 'Save as a net'),
       h('button', { type: 'button', title: 'Take it off the list of what might be a net', onclick: () => setNet({ is_net: false }, toList) }, 'Not a net')]
     : net.is_net ? [h('button', { type: 'button', onclick: () => edit({}) }, 'Edit')]
       : [h('button', { type: 'button', onclick: () => edit({ is_net: true }) }, 'It is a net'),
         confirmButton('Forget', 'Forget it?', async () => { await api(`/nets/${net.id}`, { method: 'DELETE' }); toList(); })];
   let auto = null;
-  if (canTranscribe() && net.id !== null && net.is_net) {
+  if (can('nets.edit') && canTranscribe() && net.id !== null && net.is_net) {
     const box = h('input', { type: 'checkbox', checked: net.auto_transcribe });
     box.onchange = () => setNet({ auto_transcribe: box.checked }, () => { net.auto_transcribe = box.checked; }).then(() => { box.checked = net.auto_transcribe; });
     auto = h('label', { class: 'check net-auto', title: 'Speech to text for each session as it’s heard, one copy of each call, for as long as the net usually runs' }, box,
@@ -190,6 +186,7 @@ function netPage(root, params, all, f) {
     h('div', { class: 'panel-head' }, h('h2', {}, 'Each time it was due')),
     h('div', { class: 'net-axis', 'aria-hidden': 'true' }, h('span', {}), h('div', { class: 'net-ticks' },
       ticks.map((m) => { const t = h('span', {}, netTime((net.start_min + m) % 1440)); t.style.left = pct(m); return t; }))),
+    can('recordings.view') ? null : h('p', { class: 'muted net-facts' }, 'The calls themselves aren’t open to you, only when the net was heard.'),
     list, status, h('div', { class: 'more' }, more)));
 
   const recsOf = (s) => s.takes.map((t) => t.rec).filter(Boolean);
@@ -214,7 +211,7 @@ function netPage(root, params, all, f) {
     const bars = recsOf(s).map((r, k) => {
       const at = (r.start_ns / 1e6 - s.due_ms) / 60000;
       const when = f.time.format(nsDate(r.start_ns));
-      const b = h('i', { class: `net-bar${canAudio() ? ' clickable' : ''}`, dataset: { rec: r.id }, title: `${when}, ${fmtSecs(r.audio_secs)}${callLabel(r) ? ` · ${callLabel(r)}` : ''}`, onclick: canAudio() ? () => play(s, k) : null });
+      const b = h('i', { class: `net-bar${canPlay() ? ' clickable' : ''}`, dataset: { rec: r.id }, title: `${when}, ${fmtSecs(r.audio_secs)}${callLabel(r) ? ` · ${callLabel(r)}` : ''}`, onclick: canPlay() ? () => play(s, k) : null });
       b.style.left = pct(at);
       b.style.width = `${((r.audio_secs || 0) / 60 / span * 100).toFixed(3)}%`;
       return b;
@@ -252,7 +249,7 @@ function netPage(root, params, all, f) {
       }
       out.push(h('button', { type: 'button', class: 'mini', onclick: (e) => ask(s, left, e.currentTarget) }, done.length || pending.length ? 'Transcribe the rest' : 'Transcribe'));
     }
-    if (done.length && canTranscribe() && !(s.summary && s.summary.overs >= done.length)) {
+    if (done.length && canSummarize() && !(s.summary && s.summary.overs >= done.length)) {
       out.push(h('button', { type: 'button', class: 'mini', onclick: async (e) => {
         const b = e.currentTarget;
         b.disabled = true; b.textContent = 'Summarizing…';
@@ -262,7 +259,7 @@ function netPage(root, params, all, f) {
     return h('div', { class: 'net-tools' }, out);
   }
   function calls(s) {
-    return h('ul', { class: 'net-calls' }, recsOf(s).map((r, k) => h('li', { class: canAudio() ? 'clickable' : '', dataset: { rec: r.id }, onclick: canAudio() ? () => play(s, k) : null },
+    return h('ul', { class: 'net-calls' }, recsOf(s).map((r, k) => h('li', { class: canPlay() ? 'clickable' : '', dataset: { rec: r.id }, onclick: canPlay() ? () => play(s, k) : null },
       h('span', { class: 'mono muted' }, f.secs.format(nsDate(r.start_ns))),
       h('span', { class: 'mono muted num' }, fmtSecs(r.audio_secs)),
       h('div', {}, transcripts.said(r) || h('span', { class: 'muted' }, callLabel(r) || r.channel || `${MHZ(r.freq_hz, 4)} MHz`)))));
@@ -271,7 +268,7 @@ function netPage(root, params, all, f) {
     const recs = recsOf(s);
     return h('li', { class: 'net-session' },
       h('div', { class: 'net-session-head' },
-        canAudio() && recs.length ? h('button', { type: 'button', class: 'icon-btn', title: 'Play it straight through', 'aria-label': `Play ${f.day.format(new Date(s.due_ms))}`, onclick: () => play(s) }, '▶') : h('span', { class: 'net-noplay' }),
+        canPlay() && recs.length ? h('button', { type: 'button', class: 'icon-btn', title: 'Play it straight through', 'aria-label': `Play ${f.day.format(new Date(s.due_ms))}`, onclick: () => play(s) }, '▶') : h('span', { class: 'net-noplay' }),
         h('div', {}, h('strong', {}, f.day.format(new Date(s.due_ms))),
           h('div', { class: 'muted call' }, recs.length ? `${f.time.format(new Date(s.start_ms))}, ${fmtSecs(s.talk_secs)} of talk` : HEARD[s.heard]))),
       lane(s),

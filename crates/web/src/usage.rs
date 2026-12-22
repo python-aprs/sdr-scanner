@@ -1,13 +1,13 @@
-//! Disk and bandwidth use, for admins.
+//! Disk and bandwidth use, for whoever runs the scanner.
 
 use super::*;
 
-/// Data sent this month and in earlier ones (admin).
+/// Data sent this month and in earlier ones.
 pub(crate) async fn egress_report(
     State(s): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(false)?;
+    s.caller(&headers).await?.require(perm::ADMIN_TRAFFIC)?;
     let current = s.egress.as_ref().map(|e| e.status());
     let settings = s.settings.clone();
     let history = blocking(move || {
@@ -28,7 +28,7 @@ pub(crate) async fn storage(
     State(s): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(false)?;
+    s.caller(&headers).await?.require(perm::ADMIN_STORAGE)?;
     let retention = s.storage.as_ref().map(|u| u.snapshot());
     let (used, oldest) = blocking(move || {
         let ix = s.index()?;

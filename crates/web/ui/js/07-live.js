@@ -413,7 +413,7 @@ function viewLive(root) {
   // A click opens recordings on that frequency; on the waterfall, around
   // the time that row arrived, with the nearest call picked out.
   function openRecordings(c, e) {
-    if (!frame || !canRecordings()) return;
+    if (!frame || !can('recordings.view')) return;
     const pt = pointAt(c, e);
     const hz = frame.start + (pt.x / c.getBoundingClientRect().width) * (frame.stop - frame.start);
     const ch = channelAt(hz);
@@ -499,14 +499,14 @@ function viewLive(root) {
   const quiet = h('li', { class: 'empty' }, 'Quiet. Nothing on the air right now.');
   function makeRow(r) {
     const e = {};
-    const audio = canAudio() && listen.supported;
+    const audio = canListen() && listen.supported;
     e.hp = audio ? h('button', { type: 'button', class: 'icon-btn hp', onclick: () => listen.togglePin(r.key) }, '\u{1F3A7}') : null;
     // Mute is this tab's own; a lockout (for everyone) is on the Channels
     // page, which the channel name links to.
     e.mute = audio ? chMuteButton(() => r.key) : null;
     e.dot = h('i', { class: 'air-dot', 'aria-hidden': 'true' });
     // The frequency opens this channel's recordings, where they're visible.
-    e.freq = canRecordings()
+    e.freq = can('recordings.view')
       ? h('a', { class: 'freq-link', href: `#/recordings?freq=${MHZ(r.key, 4)}`, title: 'Recordings on this channel' })
       : h('span', {});
     e.name = h('a', { class: 'n', href: `#/channels?freq=${MHZ(r.key, 4)}` });
@@ -532,7 +532,7 @@ function viewLive(root) {
     e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
     e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
     e.name.textContent = c && c.name ? c.name : (c ? kindLabel[c.kind] : '');
-    e.name.title = e.name.textContent ? `${e.name.textContent}: show in Channels${isAdmin() ? ' (lock out there)' : ''}` : '';
+    e.name.title = e.name.textContent ? `${e.name.textContent}: show in Channels${can('channels.edit') ? ' (lock out there)' : ''}` : '';
     e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
       : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';
     const m = r.mode || (c && c.mode);
@@ -571,8 +571,8 @@ function viewLive(root) {
   const airTimer = setInterval(renderAir, 1000);
 
   async function loadRecent() {
-    if (!canRecordings()) {
-      recentBody.replaceChildren(h('div', { class: 'empty' }, isAdmin() ? '' : 'Recordings are private on this scanner. Log in to see them.'));
+    if (!can('recordings.view')) {
+      recentBody.replaceChildren(h('div', { class: 'empty' }, signedIn() ? 'Recordings aren’t open to your account.' : 'Recordings are private on this scanner. Log in to see them.'));
       return;
     }
     try {
@@ -581,7 +581,7 @@ function viewLive(root) {
       recentBody.replaceChildren(items.length ? h('ul', { class: 'rec-list' }, items.map((r, i) => {
         const when = nsDate(r.start_ns);
         return h('li', { dataset: { rec: r.id } },
-          canAudio() ? playButton(items, i, { label: 'Latest recordings', title: 'Previous and next follow the latest recordings on the Live page' }) : null,
+          canPlay() ? playButton(items, i, { label: 'Latest recordings', title: 'Previous and next follow the latest recordings on the Live page' }) : null,
           h('span', { class: 'f' }, MHZ(r.freq_hz, 4)),
           h('span', { class: 'meta' }, [timeFmt.format(when), r.channel || channelName(r.freq_hz), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')));
       })) : h('div', { class: 'empty' }, 'No recordings yet.'));

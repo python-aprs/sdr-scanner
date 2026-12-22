@@ -1231,7 +1231,7 @@ async fn egress_is_counted_by_role_and_the_budget_stops_visitors() {
     assert!(eg.status().admin_bytes > 0);
 
     // Spend the budget: visitors lose audio, the admin keeps it.
-    eg.add(Role::Anonymous, 2000);
+    eg.add(egress::Class::Limited, 2000);
     let (st, _) = get(&state, &audio, None, None).await;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
     let (st, _) = get(&state, &audio, Some(&token), None).await;
@@ -1292,8 +1292,11 @@ async fn channels_and_session_report_what_the_ui_needs() {
     let (_, body) = get(&state, "/api/v1/auth/session", None, None).await;
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["role"], "anonymous");
-    assert_eq!(v["public"]["live"], true);
-    assert_eq!(v["public"]["recordings"], false);
+    assert_eq!(
+        v["permissions"],
+        serde_json::json!(["channels.view", "live.view", "node.view"])
+    );
+    assert_eq!(v["sign_ups"], "closed");
 }
 
 #[tokio::test]
@@ -1863,4 +1866,654 @@ async fn nets_are_written_down_and_lined_up() {
     let gone = || call("DELETE", format!("{nets}/{id}"), None, true);
     assert_eq!(gone().await.status, S::NO_CONTENT);
     assert_eq!(gone().await.status, S::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn nets_show_no_more_than_the_recordings_tab_and_cost_nothing_unasked() {
+    let (_dir, mut state, _, _) = setup(CLOSED);
+    state.settings = Some(Arc::new(Settings::in_memory().unwrap()));
+    // One conversation, at the net's time yesterday.
+    let ix = Index::open(&state.recordings.join("index.sqlite")).unwrap();
+    let tz = state.time_zone.clone();
+    let day = jiff::Timestamp::now().to_zoned(tz.clone()).date();
+    let day = day.checked_sub(jiff::Span::new().days(1)).unwrap();
+    let noon = day.at(12, 0, 0, 0).to_zoned(tz).unwrap().timestamp();
+    for i in 0..20 {
+        let id = ix
+            .insert(&NewRow {
+                freq_hz: 146.88e6,
+                channel: Some("N7EI"),
+                origin: "repeater_output",
+                mode: "nbfm",
+                start_ns: noon.as_nanosecond() as i64 + i * 45_000_000_000,
+                audio_rate: 8000,
+                wav_path: "x.wav",
+            })
+            .unwrap();
+        ix.complete(id, 0, 30.0, 30.0, 20.0, 15.0, "x.wav", 14)
+            .unwrap();
+        ix.set_dtmf(id, Some("*88 123456")).unwrap();
+    }
+    let sessions = "/api/v1/nets/sessions?freqs=146880000&start_min=720";
+    let look = async |name: &str, perms: &[&str]| {
+        let (_, cookie, _) = account(&state, name, perms);
+        let req = json_req("GET", sessions, serde_json::json!({}), Some(&cookie), None);
+        let r = send(&state, req).await;
+        assert_eq!(r.status, StatusCode::OK);
+        let v = r.json();
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["heard"] == "yes")
+            .unwrap()
+            .clone()
+    };
+    let v = look("nets", &[perm::NETS_VIEW]).await;
+    assert_eq!(v["overs"], 20);
+    assert!(v["takes"].as_array().unwrap().is_empty() && v["id"].is_null());
+    let v = look("calls", &[perm::NETS_VIEW, perm::RECORDINGS_VIEW]).await;
+    assert_eq!(v["takes"].as_array().unwrap().len(), 20);
+    assert!(!v.to_string().contains("123456"));
+    let all = [perm::NETS_VIEW, perm::RECORDINGS_VIEW, perm::DTMF_VIEW];
+    assert!(look("digits", &all).await.to_string().contains("123456"));
+
+    // Transcribing by itself takes the permission to ask for transcripts.
+    let (_, edit, edit_csrf) = account(&state, "edit", &[perm::NETS_EDIT]);
+    let both = [perm::NETS_EDIT, perm::TRANSCRIPTS_REQUEST];
+    let (_, pay, pay_csrf) = account(&state, "pay", &both);
+    let put = async |method: &str, uri: &str, v: &serde_json::Value, pays: bool| {
+        let (cookie, csrf) = if pays {
+            (&pay, &pay_csrf)
+        } else {
+            (&edit, &edit_csrf)
+        };
+        send(
+            &state,
+            json_req(method, uri, v.clone(), Some(cookie), Some(csrf)),
+        )
+        .await
+    };
+    let nets = "/api/v1/nets";
+    let mut net = serde_json::json!({ "name": "Noon net", "days": 127, "start_min": 720,
+        "minutes": 30, "freqs": [146_880_000], "auto_transcribe": true });
+    assert_eq!(
+        put("POST", nets, &net, false).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let r = put("POST", nets, &net, true).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let one = format!("{nets}/{}", r.json()["id"]);
+    net["name"] = "Lunch net".into();
+    assert_eq!(put("PUT", &one, &net, false).await.status, StatusCode::OK);
+    net["minutes"] = 300.into();
+    assert_eq!(
+        put("PUT", &one, &net, false).await.status,
+        StatusCode::FORBIDDEN
+    );
+    net["auto_transcribe"] = false.into();
+    assert_eq!(put("PUT", &one, &net, false).await.status, StatusCode::OK);
+    net["auto_transcribe"] = true.into();
+    assert_eq!(
+        put("PUT", &one, &net, false).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// An account with exactly `perms` (visitors have none); its session's
+/// cookie and CSRF token.
+fn account(state: &AppState, name: &str, perms: &[&str]) -> (i64, String, String) {
+    let auth = state.auth.as_ref().unwrap();
+    let id = auth.create_user(name, PASSWORD, &[], now_ns()).unwrap();
+    auth.edit_user(
+        id,
+        &accounts::UserEdit {
+            permissions: Some(perms.iter().map(|p| p.to_string()).collect()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let s = auth.create_session(id, now_ns()).unwrap();
+    (id, s.secret, s.csrf)
+}
+
+const CLOSED: Public = Public {
+    live: false,
+    recordings: false,
+    audio: false,
+};
+
+/// Every route that isn't open to all, with the permissions of which any
+/// one lets a caller in, and none of the others do. A new route must be
+/// added here.
+#[tokio::test]
+async fn each_route_needs_its_permission_and_no_other_will_do() {
+    let (_dir, state, _, _) = setup(CLOSED);
+    let names = &[
+        perm::CHANNELS_VIEW,
+        perm::LIVE_VIEW,
+        perm::RECORDINGS_VIEW,
+        perm::NETS_VIEW,
+        perm::PACKETS_VIEW,
+        perm::FT8_VIEW,
+    ][..];
+    let socket = &[
+        perm::LIVE_VIEW,
+        perm::RECORDINGS_VIEW,
+        perm::PACKETS_VIEW,
+        perm::FT8_VIEW,
+    ][..];
+    // Recording 99 doesn't exist, so nothing here changes anything.
+    let routes: &[(&str, &str, &[&str])] = &[
+        ("GET", "/status", &[perm::LIVE_VIEW]),
+        ("GET", "/channels", names),
+        ("GET", "/live", socket),
+        ("GET", "/audio", &[perm::LIVE_LISTEN]),
+        ("GET", "/recordings", &[perm::RECORDINGS_VIEW]),
+        ("GET", "/recordings/timeline", &[perm::RECORDINGS_VIEW]),
+        ("GET", "/recordings/99", &[perm::RECORDINGS_VIEW]),
+        ("GET", "/qsos", &[perm::RECORDINGS_VIEW]),
+        ("GET", "/nets", &[perm::NETS_VIEW]),
+        ("GET", "/nets/sessions?id=99", &[perm::NETS_VIEW]),
+        ("POST", "/nets", &[perm::NETS_EDIT]),
+        ("PUT", "/nets/99", &[perm::NETS_EDIT]),
+        ("DELETE", "/nets/99", &[perm::NETS_EDIT]),
+        ("GET", "/recordings/99/audio", &[perm::RECORDINGS_PLAY]),
+        ("PATCH", "/recordings/99", &[perm::RECORDINGS_STAR]),
+        ("DELETE", "/recordings/99", &[perm::RECORDINGS_DELETE]),
+        ("GET", "/transcripts?ids=1", &[perm::TRANSCRIPTS_VIEW]),
+        ("GET", "/recordings/99/srt", &[perm::TRANSCRIPTS_VIEW]),
+        ("POST", "/transcripts", &[perm::TRANSCRIPTS_REQUEST]),
+        ("POST", "/qsos/99/summary", &[perm::SUMMARIES_REQUEST]),
+        ("GET", "/packets", &[perm::PACKETS_VIEW]),
+        ("GET", "/packets/timeline", &[perm::PACKETS_VIEW]),
+        ("GET", "/winlink", &[perm::WINLINK_VIEW]),
+        ("GET", "/winlink/messages/x", &[perm::WINLINK_VIEW]),
+        ("GET", "/ft8", &[perm::FT8_VIEW]),
+        ("PATCH", "/channels/1", &[perm::CHANNELS_EDIT]),
+        ("DELETE", "/channels/1/override", &[perm::CHANNELS_EDIT]),
+        ("GET", "/node", &[perm::NODE_VIEW]),
+        ("GET", "/storage", &[perm::ADMIN_STORAGE]),
+        ("GET", "/egress", &[perm::ADMIN_TRAFFIC]),
+        (
+            "GET",
+            "/auth/tokens",
+            &[perm::ACCOUNT_TOKENS, perm::ADMIN_TOKENS],
+        ),
+        ("POST", "/auth/tokens", &[perm::ACCOUNT_TOKENS]),
+        (
+            "DELETE",
+            "/auth/tokens/99",
+            &[perm::ACCOUNT_TOKENS, perm::ADMIN_TOKENS],
+        ),
+        ("GET", "/admin/access", &[perm::ADMIN_USERS]),
+        ("POST", "/admin/users", &[perm::ADMIN_USERS]),
+        ("PATCH", "/admin/users/99", &[perm::ADMIN_USERS]),
+        ("DELETE", "/admin/users/99", &[perm::ADMIN_USERS]),
+        ("PUT", "/admin/users/99/password", &[perm::ADMIN_USERS]),
+        ("POST", "/admin/groups", &[perm::ADMIN_USERS]),
+        ("PATCH", "/admin/groups/nope", &[perm::ADMIN_USERS]),
+        ("DELETE", "/admin/groups/nope", &[perm::ADMIN_USERS]),
+        ("PUT", "/admin/registration", &[perm::ADMIN_USERS]),
+        ("GET", "/admin/acl", &[perm::ADMIN_USERS]),
+        ("GET", "/admin/audit", &[perm::ADMIN_AUDIT]),
+    ];
+    let body = |route: &str| match route {
+        "/recordings/99" => serde_json::json!({"starred": true}),
+        "/transcripts" | "/qsos/99/summary" => serde_json::json!({"ids": [99]}),
+        "/auth/tokens" => serde_json::json!({"name": "t"}),
+        "/admin/users" => serde_json::json!({"username": "x", "password": "short"}),
+        "/admin/users/99/password" => serde_json::json!({"password": "short"}),
+        "/admin/groups" => serde_json::json!({"name": "NOT VALID"}),
+        "/admin/registration" => serde_json::json!({"mode": "closed", "groups": ["nope"]}),
+        // Read before the permission is checked, so it must be a net; on no
+        // day of the week, so it isn't saved.
+        "/nets" | "/nets/99" => serde_json::json!({"name": "x", "days": 0, "start_min": 0,
+            "minutes": 30, "freqs": [1]}),
+        _ => serde_json::json!({}),
+    };
+    let every: Vec<&str> = perm::CATALOG.iter().map(|c| c.0).collect();
+    for (method, route, any) in routes {
+        let uri = format!("/api/v1{route}");
+        let r = send(&state, json_req(method, &uri, body(route), None, None)).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {route}");
+        // With only the ones that open it, one at a time; then with all
+        // the others together.
+        let others: Vec<&str> = every.iter().copied().filter(|p| !any.contains(p)).collect();
+        let tries = any
+            .iter()
+            .map(|p| (vec![*p], true))
+            .chain([(others, false)]);
+        for (i, (perms, open)) in tries.enumerate() {
+            let name = format!("{}{i}", route.replace(['/', '?', '='], "-")) + method;
+            let (_, cookie, csrf) = account(&state, &name, &perms);
+            let send_as = |csrf: Option<&str>| {
+                send(
+                    &state,
+                    json_req(method, &uri, body(route), Some(&cookie), csrf),
+                )
+            };
+            let r = send_as(Some(&csrf)).await;
+            let refused = r.status == StatusCode::FORBIDDEN;
+            assert_eq!(refused, !open, "{method} {route} {perms:?}: {}", r.status);
+            if open && *method != "GET" {
+                let r = send_as(None).await;
+                assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {route} no CSRF");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn tones_digits_and_transcripts_are_hidden_without_their_permission() {
+    let (_dir, state, id, _) = setup(CLOSED);
+    let ix = Index::open(&state.recordings.join("index.sqlite")).unwrap();
+    ix.set_dtmf(id, Some("*88 123456")).unwrap();
+    ix.request_transcripts(&[id], false, now_ns()).unwrap();
+    let (_, plain, _) = account(&state, "plain", &[perm::RECORDINGS_VIEW]);
+    let (_, full, _) = account(
+        &state,
+        "full",
+        &[
+            perm::RECORDINGS_VIEW,
+            perm::TONES_VIEW,
+            perm::DTMF_VIEW,
+            perm::TRANSCRIPTS_VIEW,
+        ],
+    );
+    let fetch = async |uri: String, cookie: &str| {
+        send(
+            &state,
+            json_req("GET", &uri, serde_json::json!({}), Some(cookie), None),
+        )
+        .await
+    };
+    let one = format!("/api/v1/recordings/{id}");
+    let r = fetch(one.clone(), &full).await.json();
+    assert_eq!(
+        (&r["dtmf"], &r["transcript"]),
+        (&"*88 123456".into(), &"pending".into())
+    );
+    for uri in [
+        one,
+        "/api/v1/recordings".into(),
+        "/api/v1/qsos?orphans=true&hours=168".into(),
+    ] {
+        let r = fetch(uri.clone(), &plain).await;
+        assert_eq!(r.status, StatusCode::OK);
+        let text = String::from_utf8(r.body).unwrap();
+        assert!(
+            !text.contains("123456") && !text.contains("pending"),
+            "{uri}: {text}"
+        );
+    }
+    // Nor can a filter be used to guess them.
+    for list in ["recordings", "recordings/timeline", "qsos"] {
+        for filter in ["dtmf=88", "dtmf=any", "tone=100.0"] {
+            let uri = format!("/api/v1/{list}?{filter}");
+            assert_eq!(
+                fetch(uri.clone(), &plain).await.status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(fetch(uri, &full).await.status, StatusCode::OK);
+        }
+        let uri = format!("/api/v1/{list}?dtmf=&tone=");
+        assert_eq!(fetch(uri, &plain).await.status, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn a_helper_cannot_hand_out_more_than_they_have() {
+    let (_dir, state, _, _) = setup(CLOSED);
+    let auth = state.auth.clone().unwrap();
+    let masen = auth.user_named("masen").unwrap().id;
+    let (me, cookie, csrf) = account(
+        &state,
+        "helper",
+        &[perm::ADMIN_USERS, perm::RECORDINGS_VIEW],
+    );
+    let (sam, _, _) = account(&state, "sam", &[]);
+    auth.create_group(
+        "listeners",
+        &accounts::GroupEdit {
+            permissions: Some(vec![perm::RECORDINGS_VIEW.into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let call = async |method: &str, uri: String, body: serde_json::Value| {
+        send(
+            &state,
+            json_req(
+                method,
+                &format!("/api/v1/admin/{uri}"),
+                body,
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await
+        .status
+    };
+    use serde_json::json;
+    let no = StatusCode::FORBIDDEN;
+    for (method, uri, body) in [
+        (
+            "PATCH",
+            format!("users/{me}"),
+            json!({"groups": ["admins"]}),
+        ),
+        (
+            "PATCH",
+            format!("users/{me}"),
+            json!({"permissions": ["admin.users", "recordings.view", "channels.edit"]}),
+        ),
+        (
+            "PATCH",
+            format!("users/{sam}"),
+            json!({"groups": ["members"]}),
+        ),
+        (
+            "PATCH",
+            format!("users/{masen}"),
+            json!({"status": "disabled"}),
+        ),
+        (
+            "PUT",
+            format!("users/{masen}/password"),
+            json!({"password": "a brand new password"}),
+        ),
+        ("DELETE", format!("users/{masen}"), json!({})),
+        (
+            "POST",
+            "users".into(),
+            json!({"username": "x", "password": PASSWORD, "groups": ["admins"]}),
+        ),
+        (
+            "PATCH",
+            "groups/listeners".into(),
+            json!({"permissions": ["channels.edit"]}),
+        ),
+        (
+            "PATCH",
+            "groups/anonymous".into(),
+            json!({"permissions": ["live.view"]}),
+        ),
+        (
+            "POST",
+            "groups".into(),
+            json!({"name": "x", "permissions": ["channels.edit"]}),
+        ),
+        ("DELETE", "groups/members".into(), json!({})),
+        (
+            "PUT",
+            "registration".into(),
+            json!({"mode": "open", "groups": ["members"]}),
+        ),
+        ("POST", "acl".into(), json!({})),
+    ] {
+        assert_eq!(
+            call(method, uri.clone(), body.clone()).await,
+            no,
+            "{method} {uri} {body}"
+        );
+    }
+    let ok = StatusCode::OK;
+    let done = StatusCode::NO_CONTENT;
+    assert_eq!(
+        call(
+            "PATCH",
+            format!("users/{sam}"),
+            json!({"groups": ["listeners"]})
+        )
+        .await,
+        ok
+    );
+    assert_eq!(
+        call(
+            "PATCH",
+            "groups/anonymous".into(),
+            json!({"permissions": ["recordings.view"]})
+        )
+        .await,
+        done
+    );
+    assert_eq!(
+        call(
+            "PUT",
+            "registration".into(),
+            json!({"mode": "approval", "groups": ["listeners"]})
+        )
+        .await,
+        done
+    );
+    // Visitors have it at once.
+    assert_eq!(get(&state, "/api/v1/recordings", None, None).await.0, ok);
+    assert_eq!(
+        call("DELETE", format!("users/{sam}"), json!({})).await,
+        done
+    );
+    // What was done is in the log.
+    let log = auth.recent_audit(20).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.actor == "helper" && e.detail == "anonymous: +recordings.view")
+    );
+}
+
+#[tokio::test]
+async fn sign_up_waits_for_approval_then_logs_in() {
+    let (_dir, mut state, _, _) = setup(Public::default());
+    state.client_ip_header = Some(header::HeaderName::from_static("cf-connecting-ip"));
+    let auth = state.auth.clone().unwrap();
+    // Everyone comes through the tunnel, so from loopback.
+    let up = async |name: &str, pw: &str, ip: &str| {
+        let mut req = json_req(
+            "POST",
+            "/api/v1/auth/register",
+            serde_json::json!({"username": name, "password": pw, "callsign": "w7abc", "note": "hi"}),
+            None,
+            None,
+        );
+        req.headers_mut()
+            .insert("cf-connecting-ip", ip.parse().unwrap());
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        send(&state, req).await
+    };
+    let r = up("sam", PASSWORD, "192.0.2.1").await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "closed until an admin opens it"
+    );
+    let mut reg = accounts::Registration {
+        mode: accounts::SignUps::Approval,
+        ..Default::default()
+    };
+    auth.set_registration(&reg).unwrap();
+    let r = up("sam", PASSWORD, "192.0.2.1").await;
+    assert_eq!((r.status, r.cookie()), (StatusCode::ACCEPTED, None));
+    let r = login(&state, "sam", PASSWORD).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(r.json()["error"].as_str().unwrap().contains("waiting"));
+    assert_eq!(
+        login(&state, "sam", "wrong password").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let id = auth.user_named("sam").unwrap().id;
+    auth.edit_user(
+        id,
+        &accounts::UserEdit {
+            status: Some(accounts::Status::Active),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let r = login(&state, "Sam", PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "the name's case doesn't matter");
+    let me = r.json();
+    assert_eq!(
+        (&me["role"], &me["username"]),
+        (&"user".into(), &"sam".into())
+    );
+    assert!(
+        me["permissions"]
+            .as_array()
+            .unwrap()
+            .contains(&"recordings.play".into())
+    );
+
+    // Three a day from one network; mistakes don't count, and another
+    // network isn't affected. An IPv6 network is its /64.
+    reg.mode = accounts::SignUps::Open;
+    auth.set_registration(&reg).unwrap();
+    assert_eq!(
+        up("a1", "short", "2001:db8::1").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    for n in ["a1", "a2", "a3"] {
+        let r = up(n, PASSWORD, "2001:db8::1").await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert!(r.cookie().is_some(), "logged in at once");
+    }
+    assert_eq!(
+        up("a4", PASSWORD, "2001:db8::2").await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        up("a4", PASSWORD, "2001:db8:0:1::2").await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn client_address_header_is_believed_only_from_this_machine() {
+    let (_dir, mut state, _, _) = setup(CLOSED);
+    let of = async |state: &AppState, peer: &str, told: &str| {
+        let mut req = Request::get("/")
+            .header("cf-connecting-ip", told)
+            .body(())
+            .unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        let (mut parts, _) = req.into_parts();
+        Client::from_request_parts(&mut parts, state)
+            .await
+            .unwrap()
+            .0
+    };
+    assert_eq!(of(&state, "127.0.0.1:9", "192.0.2.1").await, "127.0.0.1");
+    state.client_ip_header = Some(header::HeaderName::from_static("cf-connecting-ip"));
+    assert_eq!(of(&state, "127.0.0.1:9", "192.0.2.1").await, "192.0.2.1");
+    assert_eq!(of(&state, "127.0.0.1:9", "nonsense").await, "127.0.0.1");
+    assert_eq!(
+        of(&state, "198.51.100.7:9", "192.0.2.1").await,
+        "198.51.100.7"
+    );
+}
+
+#[tokio::test]
+async fn tokens_do_what_their_owner_may_or_less() {
+    let (_dir, state, _, _) = setup(CLOSED);
+    let auth = state.auth.clone().unwrap();
+    let (id, cookie, csrf) = account(
+        &state,
+        "sam",
+        &[
+            perm::ACCOUNT_TOKENS,
+            perm::RECORDINGS_VIEW,
+            perm::PACKETS_VIEW,
+        ],
+    );
+    let make = async |body: serde_json::Value| {
+        send(
+            &state,
+            json_req(
+                "POST",
+                "/api/v1/auth/tokens",
+                body,
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await
+    };
+    let r = make(serde_json::json!({"name": "all"})).await.json();
+    let all = r["token"].as_str().unwrap().to_string();
+    let r = make(serde_json::json!({"name": "some", "scope": ["packets.view"]}))
+        .await
+        .json();
+    let some = r["token"].as_str().unwrap().to_string();
+    let r = make(serde_json::json!({"name": "more", "scope": ["channels.edit"]})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let code = async |uri: &str, t: &str| get(&state, uri, Some(t), None).await.0;
+    assert_eq!(code("/api/v1/recordings", &all).await, StatusCode::OK);
+    assert_eq!(code("/api/v1/storage", &all).await, StatusCode::FORBIDDEN);
+    assert_eq!(code("/api/v1/packets", &some).await, StatusCode::OK);
+    assert_eq!(
+        code("/api/v1/recordings", &some).await,
+        StatusCode::FORBIDDEN
+    );
+    // Sam sees two tokens, not the scanner's own; and can't revoke that.
+    let (_, body) = get(&state, "/api/v1/auth/tokens", Some(&all), None).await;
+    let mine: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(mine.as_array().unwrap().len(), 2);
+    let r = send(
+        &state,
+        json_req(
+            "DELETE",
+            "/api/v1/auth/tokens/1",
+            serde_json::json!({}),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // The owner loses a permission: so does the token.
+    auth.edit_user(
+        id,
+        &accounts::UserEdit {
+            permissions: Some(vec![]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(code("/api/v1/packets", &some).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn access_file_over_the_web() {
+    let (_dir, state, _, token) = setup(CLOSED);
+    let (_, text) = get(&state, "/api/v1/admin/acl", Some(&token), None).await;
+    let text = String::from_utf8(text).unwrap();
+    assert!(
+        text.contains("[groups.members]") && !text.contains("argon2"),
+        "{text}"
+    );
+    let post = async |uri: &str, text: String| {
+        let req = Request::post(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(text))
+            .unwrap();
+        send(&state, req).await
+    };
+    let edited = format!("{text}\n[groups.ops]\npermissions = [\"channels.edit\"]\n");
+    let auth = state.auth.clone().unwrap();
+    for (uri, groups) in [
+        ("/api/v1/admin/acl?dry_run=true", 3),
+        ("/api/v1/admin/acl", 4),
+    ] {
+        let r = post(uri, edited.clone()).await;
+        assert_eq!(
+            r.json()["changes"],
+            serde_json::json!(["new group ops: +channels.edit"])
+        );
+        assert_eq!(auth.groups().unwrap().len(), groups);
+    }
+    let r = post("/api/v1/admin/acl", "version = 1\nnope = 2".into()).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }

@@ -183,7 +183,7 @@ pub(crate) async fn list_nets(
     State(s): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::NETS_VIEW)?;
     let v = blocking(move || {
         let known = match &s.settings {
             Some(st) => st.nets().map_err(settings_err)?,
@@ -230,13 +230,16 @@ pub(crate) struct SessionParams {
 }
 
 /// What was heard each time a net was due, newest first, with its
-/// recordings. `next_before` pages back (null when there's nothing older).
+/// recordings if the caller may see those. `next_before` pages back (null when there's nothing older).
 pub(crate) async fn net_sessions(
     State(s): State<AppState>,
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<SessionParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    let c = s.caller(&headers).await?;
+    c.require(perm::NETS_VIEW)?;
+    let calls = c.has(perm::RECORDINGS_VIEW);
+    let sees = Sees::of(&c);
     let v = blocking(move || {
         let when = match p.id {
             Some(id) => find_net(&s, id)?.info.when,
@@ -306,16 +309,19 @@ pub(crate) async fn net_sessions(
             .iter()
             .map(|x| FullSession {
                 session: session_json(x),
-                id: first(x),
+                id: first(x).filter(|_| calls),
                 freqs: when.freqs.clone(),
                 takes: x
                     .takes
                     .iter()
-                    .map(|t| take_json(t, &mut rows, &snr, ids.as_ref()))
+                    .filter(|_| calls)
+                    .map(|t| take_json(t, &mut rows, &snr, ids.as_ref(), sees))
                     // Deleted since the recordings were read.
                     .filter(|t| t.rec.is_some())
                     .collect(),
-                summary: first(x).and_then(|id| sums.remove(&id)),
+                summary: first(x)
+                    .filter(|_| calls && sees.transcripts)
+                    .and_then(|id| sums.remove(&id)),
             })
             .collect();
         Ok(serde_json::json!({ "items": items, "next_before": next }))
@@ -353,9 +359,19 @@ async fn save(
     n: NetInfo,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::NETS_EDIT, &headers)?;
     check(&n)?;
     let st = settings(&s)?;
+    // Each transcript costs money, so having more of them made takes the
+    // permission to ask for them. A new name or note doesn't.
+    if n.is_net && n.auto_transcribe && !c.has(perm::TRANSCRIPTS_REQUEST) {
+        let old = id.map(|id| find_net(&s, id)).transpose()?;
+        let same =
+            old.is_some_and(|o| o.info.is_net && o.info.auto_transcribe && o.info.when == n.when);
+        if !same {
+            c.require(perm::TRANSCRIPTS_REQUEST)?;
+        }
+    }
     let actor = c.actor();
     let by = actor.clone();
     let what = format!(
@@ -415,7 +431,7 @@ pub(crate) async fn delete_net(
     UrlPath(id): UrlPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::NETS_EDIT, &headers)?;
     let st = settings(&s)?;
     if !blocking(move || st.delete_net(id).map_err(settings_err)).await? {
         return Err(no_net());

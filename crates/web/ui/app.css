@@ -801,3 +801,34 @@ a.chip:hover { border-color: var(--accent); text-decoration: none; }
   table.ft8 th:nth-child(4), table.ft8 td:nth-child(4) { display: none; }
   table.ft8 td.grow { min-width: 0; white-space: normal; overflow-wrap: break-word; }
 }
+
+/* Account and Admin */
+.admin > * + * { margin-top: 16px; }
+.account .form { max-width: 420px; }
+.perms { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px 20px; align-items: start; }
+.perms[hidden] { display: none; }
+.perms fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
+.perms legend { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.02em; color: var(--muted); padding: 0 0 4px; }
+.form label.perm, label.perm { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--text); cursor: pointer; }
+.perm input { margin-top: 3px; }
+.perm .muted { display: block; font-size: 12px; }
+.perm .badge { margin-left: 6px; }
+.filters .perms { flex: 1 1 100%; }
+.group-picks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; }
+.form .group-picks label.check { display: inline-flex; }
+details.group > summary { padding: 12px 16px; cursor: pointer; }
+details.group > summary .muted { margin-left: 10px; font-size: 12.5px; }
+details.group .form, .user-edit .form { max-width: none; }
+details.group .form > label { max-width: 420px; }
+.group-del { margin-top: 12px; }
+.user-edit { padding: 8px 4px; white-space: normal; }
+.user-edit h3 { margin: 6px 0 0; font-size: 13px; }
+.user-edit p { margin: 0; }
+.user-more { display: grid; gap: 14px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.user-more .form { max-width: 380px; }
+.user-more > .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+tr.edit-row:hover td { background: none; }
+.access-file { display: grid; gap: 12px; justify-items: start; }
+.access-file p { margin: 0; }
+.access-file label { display: grid; gap: 6px; font-size: 12.5px; }
+.plan { margin: 0 0 10px; padding-left: 18px; font-size: 12.5px; overflow-wrap: anywhere; }

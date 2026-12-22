@@ -1058,7 +1058,9 @@ pub(crate) async fn node_status(
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<NodeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.live)?;
+    let c = s.caller(&headers).await?;
+    c.require(perm::NODE_VIEW)?;
+    let dtmf = c.has(perm::DTMF_VIEW);
     let Some(mon) = s.node.clone() else {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
@@ -1069,7 +1071,10 @@ pub(crate) async fn node_status(
     blocking(move || {
         let now = now_ms();
         let day0 = p.day0.unwrap_or(now - now.rem_euclid(86_400_000));
-        let snapshot = mon.now();
+        let mut snapshot = mon.now();
+        if !dtmf {
+            snapshot.counters.retain(|(k, _)| !k.contains("Dtmf"));
+        }
         let hist = if p.history == Some(false) {
             None
         } else {

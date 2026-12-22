@@ -63,7 +63,52 @@ pub(crate) struct DmrNames {
     dst_user: Option<DmrUser>,
 }
 
-pub(crate) fn recording(r: Row, ids: Option<&DmrIds>) -> Recording {
+/// The parts of a recording that need a permission of their own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sees {
+    tones: bool,
+    dtmf: bool,
+    pub(crate) transcripts: bool,
+}
+
+impl Sees {
+    pub(crate) fn of(c: &Caller) -> Self {
+        Sees {
+            tones: c.has(perm::TONES_VIEW),
+            dtmf: c.has(perm::DTMF_VIEW),
+            transcripts: c.has(perm::TRANSCRIPTS_VIEW),
+        }
+    }
+
+    /// Refuse a filter on something the caller can't see: what it finds
+    /// would tell.
+    pub(crate) fn check_filters(self, p: &ListParams) -> Result<(), ApiError> {
+        let set = |f: &Option<String>| f.as_deref().is_some_and(|t| !t.trim().is_empty());
+        for (used, may, key) in [
+            (set(&p.tone), self.tones, perm::TONES_VIEW),
+            (set(&p.dtmf), self.dtmf, perm::DTMF_VIEW),
+        ] {
+            if used && !may {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    format!("that filter needs the permission {key}").into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn recording(mut r: Row, ids: Option<&DmrIds>, sees: Sees) -> Recording {
+    if !sees.tones {
+        r.tone = None;
+    }
+    if !sees.dtmf {
+        r.dtmf = None;
+    }
+    if !sees.transcripts {
+        r.transcript = None;
+    }
     let names = ids.map(|ids| dmr_names(&r, ids)).unwrap_or_default();
     Recording {
         audio_url: format!("/api/v1/recordings/{}/audio", r.id),
@@ -139,7 +184,10 @@ pub(crate) async fn list_recordings(
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<ListParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    let c = s.caller(&headers).await?;
+    c.require(perm::RECORDINGS_VIEW)?;
+    let sees = Sees::of(&c);
+    sees.check_filters(&p)?;
     let mut q = list_query(p, 100);
     let (items, next, open) = blocking(move || {
         let ix = s.index()?;
@@ -150,7 +198,7 @@ pub(crate) async fn list_recordings(
         let next = rows.last().map(|r| r.id);
         let items: Vec<Recording> = rows
             .into_iter()
-            .map(|r| recording(r, ids.as_ref()))
+            .map(|r| recording(r, ids.as_ref(), sees))
             .collect();
         Ok((items, next, open))
     })
@@ -226,7 +274,9 @@ pub(crate) async fn recordings_timeline(
     UrlQuery(p): UrlQuery<ListParams>,
     UrlQuery(t): UrlQuery<TimelineParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    let c = s.caller(&headers).await?;
+    c.require(perm::RECORDINGS_VIEW)?;
+    Sees::of(&c).check_filters(&p)?;
     let mut q = list_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
     let (spans, open) = blocking(move || {
@@ -246,10 +296,12 @@ pub(crate) async fn get_recording(
     headers: HeaderMap,
     UrlPath(id): UrlPath<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    let c = s.caller(&headers).await?;
+    c.require(perm::RECORDINGS_VIEW)?;
+    let sees = Sees::of(&c);
     let rec = blocking(move || {
         let row = s.index()?.get(id).map_err(db_err)?;
-        Ok(row.map(|r| recording(r, s.dmr_ids().as_ref())))
+        Ok(row.map(|r| recording(r, s.dmr_ids().as_ref(), sees)))
     })
     .await?;
     match rec {
@@ -264,7 +316,7 @@ pub(crate) struct RecordingEdit {
     starred: bool,
 }
 
-/// Star or unstar a recording (admin). Starred recordings are never
+/// Star or unstar a recording. Starred recordings are never
 /// deleted by retention.
 pub(crate) async fn edit_recording(
     State(s): State<AppState>,
@@ -274,7 +326,7 @@ pub(crate) async fn edit_recording(
     Json(req): Json<RecordingEdit>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::RECORDINGS_STAR, &headers)?;
     let s2 = s.clone();
     let row = blocking(move || {
         let ix = s2.index()?;
@@ -299,11 +351,12 @@ pub(crate) async fn edit_recording(
         );
     }
     Ok(Json(
-        serde_json::to_value(recording(row, s.dmr_ids().as_ref())).unwrap_or_default(),
+        serde_json::to_value(recording(row, s.dmr_ids().as_ref(), Sees::of(&c)))
+            .unwrap_or_default(),
     ))
 }
 
-/// Delete a recording's files and its row (admin), starred or not.
+/// Delete a recording's files and its row, starred or not.
 pub(crate) async fn delete_recording(
     State(s): State<AppState>,
     Client(client): Client,
@@ -312,7 +365,7 @@ pub(crate) async fn delete_recording(
 ) -> Result<StatusCode, ApiError> {
     use scanner_store::retention::DeleteError;
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::RECORDINGS_DELETE, &headers)?;
     let s2 = s.clone();
     let (freq, freed) = blocking(move || {
         let ix = s2.index()?;
@@ -352,8 +405,8 @@ pub(crate) async fn get_audio(
     UrlQuery(p): UrlQuery<AudioParams>,
 ) -> Result<Response, ApiError> {
     let caller = s.caller(&headers).await?;
-    caller.require(s.public.audio)?;
-    if s.egress_level(caller.role) == egress::Level::Spent {
+    caller.require(perm::RECORDINGS_PLAY)?;
+    if s.egress_level(caller.class) == egress::Level::Spent {
         return Err(budget_spent());
     }
     let want_amb = p.format.as_deref() == Some("amb");
@@ -446,5 +499,3 @@ pub(crate) fn parse_range(v: &str, total: usize) -> Option<(usize, usize)> {
     };
     (start <= end && start < total).then_some((start, end))
 }
-
-// ---- accounts ----

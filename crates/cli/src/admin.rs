@@ -1,9 +1,11 @@
-//! `scanner admin`: accounts, API tokens and sessions for the web API.
+//! `scanner admin`: accounts, their groups, API tokens and sessions for the
+//! web interface.
 //!
 //! Works on the same `auth.sqlite` that `scanner serve` uses, and is safe to
 //! run while the scanner is serving (SQLite handles the locking).
 
 use anyhow::{Context, Result, bail};
+use scanner_web::accounts::{ADMINS, Acl, Status, UserEdit};
 use scanner_web::auth::{AuthStore, MIN_PASSWORD_LEN, now_ns};
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -19,24 +21,40 @@ pub struct AdminArgs {
 
 #[derive(clap::Subcommand)]
 enum AdminCmd {
-    /// Create an admin account (prompts for the password).
+    /// Create an account (prompts for the password): an admin, unless
+    /// --group says otherwise.
     Create {
         username: String,
+        /// Put it in this group instead of `admins` (can be repeated).
+        #[arg(long = "group", value_name = "GROUP")]
+        groups: Vec<String>,
         /// Read the password from the first line of stdin instead of
         /// prompting (for scripts).
         #[arg(long)]
         password_stdin: bool,
     },
-    /// Set a new password for an admin; ends their browser sessions.
+    /// Set a new password for someone; ends their browser sessions.
     Passwd {
         username: String,
         #[arg(long)]
         password_stdin: bool,
     },
-    /// List admin accounts.
+    /// List accounts and their groups.
     List,
-    /// Delete an admin account and its sessions.
+    /// Delete an account with its sessions and tokens.
     Delete { username: String },
+    /// Say which groups an account is in, replacing the ones it was in, and
+    /// let it log in. `scanner admin groups rick admins` makes rick an admin.
+    Groups {
+        username: String,
+        groups: Vec<String>,
+    },
+    /// Groups, permissions and who is in what, as a file to keep in version
+    /// control or copy to another scanner.
+    Acl {
+        #[command(subcommand)]
+        cmd: AclCmd,
+    },
     /// API tokens for scripts (`Authorization: Bearer scn_...`).
     Token {
         #[command(subcommand)]
@@ -52,8 +70,23 @@ enum AdminCmd {
 }
 
 #[derive(clap::Subcommand)]
+enum AclCmd {
+    /// Print the access file.
+    Export,
+    /// Load an access file ("-" for stdin) and say what changed. Groups it
+    /// leaves out are deleted; users it leaves out keep theirs.
+    Import {
+        file: PathBuf,
+        /// Only say what would change.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(clap::Subcommand)]
 enum TokenCmd {
-    /// Create a token; its secret is shown once.
+    /// Create a token that may do everything; its secret is shown once.
+    /// (Someone's own, limited ones are made on their Account page.)
     Create {
         name: String,
         /// Days until it stops working (default: never).
@@ -101,12 +134,18 @@ pub fn run(a: AdminArgs) -> Result<()> {
     match a.cmd {
         AdminCmd::Create {
             username,
+            mut groups,
             password_stdin,
         } => {
+            if groups.is_empty() {
+                groups.push(ADMINS.into());
+            }
             let pw = read_password(password_stdin)?;
-            store.create_admin(&username, &pw, now_ns())?;
-            store.audit(now_ns(), "cli", "admin_created", &username, "local");
-            println!("created admin {username:?} in {}", a.db.display());
+            store.create_user(&username, &pw, &groups, now_ns())?;
+            let groups = groups.join(", ");
+            let what = format!("{username} in {groups}");
+            store.audit(now_ns(), "cli", "user_created", &what, "local");
+            println!("created {username:?} ({groups}) in {}", a.db.display());
         }
         AdminCmd::Passwd {
             username,
@@ -118,19 +157,70 @@ pub fn run(a: AdminArgs) -> Result<()> {
             println!("password changed; {username}'s browser sessions have ended");
         }
         AdminCmd::List => {
-            let admins = store.admins()?;
-            if admins.is_empty() {
-                println!("no admin accounts (create one with `scanner admin create <name>`)");
+            let users = store.users()?;
+            if users.is_empty() {
+                println!("no accounts (create one with `scanner admin create <name>`)");
             }
-            for adm in admins {
-                println!("{:<20} created {}", adm.username, time(adm.created_ns));
+            for u in users {
+                let mut what = u.groups.join(", ");
+                if !u.permissions.is_empty() {
+                    what += &format!(" + {}", u.permissions.join(", "));
+                }
+                match u.status {
+                    Status::Active => {}
+                    Status::Pending => what += "  (waiting for approval)",
+                    Status::Disabled => what += "  (disabled)",
+                }
+                println!("{:<20} created {}  {what}", u.username, time(u.created_ns));
             }
         }
         AdminCmd::Delete { username } => {
-            store.delete_admin(&username)?;
-            store.audit(now_ns(), "cli", "admin_deleted", &username, "local");
-            println!("deleted admin {username:?}");
+            let u = store.user_named(&username)?;
+            store.delete_user(u.id)?;
+            store.audit(now_ns(), "cli", "user_deleted", &username, "local");
+            println!("deleted {username:?}");
         }
+        AdminCmd::Groups { username, groups } => {
+            let u = store.user_named(&username)?;
+            let u = store.edit_user(
+                u.id,
+                &UserEdit {
+                    status: Some(Status::Active),
+                    groups: Some(groups),
+                    ..Default::default()
+                },
+            )?;
+            let what = format!("{username}; groups: {}", u.groups.join(", "));
+            store.audit(now_ns(), "cli", "user_changed", &what, "local");
+            println!("{what}");
+        }
+        AdminCmd::Acl { cmd } => match cmd {
+            AclCmd::Export => print!("{}", store.acl()?.to_toml()?),
+            AclCmd::Import { file, dry_run } => {
+                let text = if file.as_os_str() == "-" {
+                    std::io::read_to_string(std::io::stdin())?
+                } else {
+                    std::fs::read_to_string(&file)
+                        .with_context(|| format!("reading {}", file.display()))?
+                };
+                let done = store.import_acl(&Acl::from_toml(&text)?, dry_run)?;
+                for c in &done.changes {
+                    println!("{c}");
+                }
+                if done.changes.is_empty() {
+                    println!("nothing to change");
+                }
+                if !done.missing_users.is_empty() {
+                    println!("no account here yet: {}", done.missing_users.join(", "));
+                }
+                if dry_run {
+                    println!("(dry run: nothing was changed)");
+                } else {
+                    let what = done.changes.join(", ");
+                    store.audit(now_ns(), "cli", "access_imported", &what, "local");
+                }
+            }
+        },
         AdminCmd::Token { cmd } => match cmd {
             TokenCmd::Create { name, expires_days } => {
                 let now = now_ns();
@@ -167,9 +257,10 @@ pub fn run(a: AdminArgs) -> Result<()> {
                             .unwrap_or_else(|| "no expiry".into())
                     };
                     println!(
-                        "{:>4}  {:<24} created {}  last used {}  {state}",
+                        "{:>4}  {:<24} {:<12} created {}  last used {}  {state}",
                         t.id,
                         t.name,
+                        t.owner.as_deref().unwrap_or("everything"),
                         time(t.created_ns),
                         t.last_used_ns.map(time).unwrap_or_else(|| "never".into())
                     );

@@ -61,7 +61,7 @@ impl Web {
             .with_context(|| format!("opening {}", o.auth_db.display()))?;
         if !auth.has_admins().unwrap_or(false) {
             eprintln!(
-                "note: no admin accounts yet, so admin-only routes are closed; create one with \
+                "note: no admin account yet, so only what visitors may see is open; create one with \
                  `scanner admin create <name> --db {}`",
                 o.auth_db.display()
             );
@@ -73,6 +73,12 @@ impl Web {
             Some(Arc::new(auth)),
         );
         state.secure_cookies = !o.insecure_cookies;
+        state.client_ip_header = o
+            .client_ip_header
+            .as_deref()
+            .map(|h| h.parse())
+            .transpose()
+            .context("--client-ip-header")?;
         state.spectrum = web.spectrum.clone();
         state.channels = channels.list.clone();
         state.settings = Some(channels.settings.clone());

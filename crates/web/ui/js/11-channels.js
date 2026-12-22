@@ -17,7 +17,7 @@ function viewChannels(root, params) {
     h('section', { class: 'panel' },
       h('div', { class: 'panel-head' }, chips, h('span', { class: 'spacer' }), search),
       h('div', { class: 'table-wrap' }, h('table', { class: 'stack channels-table' },
-        h('thead', {}, h('tr', {}, ['Frequency', 'Name', 'Type', 'Mode', 'Bandwidth', '', 'Pair', isAdmin() ? 'Change' : ''].map((t) => h('th', {}, t)))),
+        h('thead', {}, h('tr', {}, ['Frequency', 'Name', 'Type', 'Mode', 'Bandwidth', '', 'Pair', can('channels.edit') ? 'Change' : ''].map((t) => h('th', {}, t)))),
         tbody))));
   search.oninput = render;
 
@@ -43,9 +43,9 @@ function viewChannels(root, params) {
     $('#ch-count').textContent = `${fmtCount(rows.length)} of ${fmtCount(state.channels.length)} watched`;
     tbody.replaceChildren(...(rows.length ? rows.map((c) => h('tr', {
       id: `ch-${Math.round(c.freq_hz)}`,
-      class: `${canRecordings() ? 'clickable' : ''}${active.has(c.freq_hz) ? ' is-active' : ''}${c.freq_hz === selectedHz ? ' selected' : ''}`,
-      title: canRecordings() ? 'Show recordings' : null,
-      onclick: canRecordings() ? () => { location.hash = `#/recordings?freq=${MHZ(c.freq_hz, 4)}`; } : null,
+      class: `${can('recordings.view') ? 'clickable' : ''}${active.has(c.freq_hz) ? ' is-active' : ''}${c.freq_hz === selectedHz ? ' selected' : ''}`,
+      title: can('recordings.view') ? 'Show recordings' : null,
+      onclick: can('recordings.view') ? () => { location.hash = `#/recordings?freq=${MHZ(c.freq_hz, 4)}`; } : null,
     },
     h('td', { class: 'mono' }, MHZ(c.freq_hz, 4)),
     h('td', { class: 'grow' }, c.name || h('span', { class: 'muted' }, '–'),
@@ -61,8 +61,8 @@ function viewChannels(root, params) {
       c.spur ? h('span', { class: 'badge', title: 'Locked out automatically: a carrier that stayed on with a steady level, like a birdie or a beacon. Reset or Remove to unlock.' }, 'Spur') : null,
       c.overridden && !c.spur ? h('span', { class: 'badge', title: 'Changed in the web UI; Reset goes back to the config file' }, 'Edited') : null),
     h('td', { class: 'mono' }, c.pair_hz ? h('a', { href: `#/channels`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); jump(c.pair_hz); } }, `${c.kind === 'repeater_output' ? 'in' : 'out'} ${MHZ(c.pair_hz, 4)}`) : null),
-    h('td', { class: 'actions' }, isAdmin() ? actions(c) : null))) :
-      [h('tr', {}, h('td', { colspan: 8, class: 'empty' }, state.channels.length ? 'No channels match.' : 'No channel list (is live status private?).'))]));
+    h('td', { class: 'actions' }, can('channels.edit') ? actions(c) : null))) :
+      [h('tr', {}, h('td', { colspan: 8, class: 'empty' }, 'No channels match.'))]));
   }
 
   function actions(c) {

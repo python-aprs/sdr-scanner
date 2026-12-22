@@ -5,15 +5,17 @@
 //! Wire format (server to client):
 //!
 //! - Text `{"type":"hello", ...}` once, then `{"type":"status", ...}` (the
-//!   [`LiveStatus`](crate::LiveStatus) fields) about once a second.
+//!   [`LiveStatus`](crate::LiveStatus) fields) about once a second. Callers
+//!   who can't see the Live tab but can see another that updates live get
+//!   no status and no spectrum, only `{"type":"budget","level":"ok"}`.
 //! - Text `{"type":"packet", ...}` (the `/api/v1/packets` row fields) as
 //!   each AX.25 frame is decoded, to callers allowed to see packets
 //!   (`"packets": true` in the hello) while not paused.
 //! - Text `{"type":"stored","recordings":12,"packets":34,"ft8":5}` at most
 //!   once a second, naming the newest row of each kind the recorder has
 //!   stored since the last one (kinds with nothing new are left out), to
-//!   callers allowed to see recordings, paused or not: the Recordings and
-//!   Packets pages fetch what's new when it comes.
+//!   callers allowed to see that kind, paused or not: the Recordings,
+//!   Packets and FT8 pages fetch what's new when it comes.
 //! - Binary spectrum frames, little-endian: `u8` kind (1), three reserved
 //!   bytes, `f64` start Hz, `f64` stop Hz, `f32` dB of value 0, `f32` dB per
 //!   step of 255, then one `u8` per bin from start to stop.
@@ -23,6 +25,7 @@
 //! hidden tab) gets status only, so it costs almost nothing.
 
 use crate::egress::Level;
+use crate::perm::{self, Perms};
 use crate::{ApiError, AppState, Caller};
 use axum::extract::State;
 use axum::extract::ws::{
@@ -97,7 +100,7 @@ pub const SPECTRUM_BINS: usize = 1024;
 const HEADER_LEN: usize = 28;
 const MAX_RATE: u32 = 5;
 const DEFAULT_RATE: u32 = 2;
-/// How often a connection that isn't public re-checks its login.
+/// How often a connection re-checks what it may see.
 const RECHECK: Duration = Duration::from_secs(30);
 
 /// Encode a spectrum frame (see the module docs).
@@ -154,13 +157,29 @@ struct ClientMsg {
     paused: Option<bool>,
 }
 
+/// Any of these is a reason to connect.
+const SHOWN: &[&str] = &[
+    perm::LIVE_VIEW,
+    perm::RECORDINGS_VIEW,
+    perm::PACKETS_VIEW,
+    perm::FT8_VIEW,
+];
+
+fn may_see(perms: &Perms, r: &Stored) -> bool {
+    perms.has(match r {
+        Stored::Recording(_) => perm::RECORDINGS_VIEW,
+        Stored::Packet(_) => perm::PACKETS_VIEW,
+        Stored::Ft8(_) => perm::FT8_VIEW,
+    })
+}
+
 pub(crate) async fn live_ws(
     State(s): State<AppState>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
     let caller = s.caller(&headers).await?;
-    caller.require(s.public.live)?;
+    caller.require_any(SHOWN)?;
     if !same_origin(&headers) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -187,17 +206,14 @@ async fn run(
     headers: HeaderMap,
     caller: Caller,
 ) -> Result<(), axum::Error> {
-    let mut sock = crate::egress::Sock::new(sock, s.meter(caller.role));
+    let mut sock = crate::egress::Sock::new(sock, s.meter(caller.class));
+    let perms = caller.perms;
     // Packets are shown to whoever may read the packet list.
-    let mut packets = caller
-        .require(s.public.recordings)
-        .is_ok()
-        .then(|| s.packets.subscribe());
-    let mut stored = packets.as_ref().map(|_| s.stored.subscribe());
+    let mut packets = perms.has(perm::PACKETS_VIEW).then(|| s.packets.subscribe());
+    let mut stored = Some(s.stored.subscribe());
     let mut news = News::default();
     let hello = serde_json::json!({
         "type": "hello",
-        "role": caller.role,
         "bins": SPECTRUM_BINS,
         "max_rate": MAX_RATE,
         "rate": DEFAULT_RATE,
@@ -251,34 +267,36 @@ async fn run(
                 Err(broadcast::error::RecvError::Closed) => packets = None,
             },
             row = next_stored(&mut stored) => match row {
-                Ok(r) => news.add(r),
+                Ok(r) if may_see(&perms, &r) => news.add(r),
+                Ok(_) => {}
                 // Missed some: the next one names a later row anyway.
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => stored = None,
             },
             _ = tick.tick() => {
                 let now = tokio::time::Instant::now();
-                let private_packets = packets.is_some() && !s.public.recordings;
-                if (!s.public.live || private_packets) && now >= next_check {
+                if now >= next_check {
                     next_check = now + RECHECK;
-                    let c = s.caller(&headers).await.ok();
-                    let allowed = |public| c.as_ref().is_some_and(|c| c.require(public).is_ok());
-                    if !allowed(s.public.live) {
+                    let new = s.caller(&headers).await.map(|c| c.perms).unwrap_or_default();
+                    // Something changed (a logout, a group edited): the
+                    // page reconnects and shows what it now may.
+                    if new != perms {
                         let _ = sock.send(Message::Close(None)).await;
                         return Ok(());
-                    }
-                    if !allowed(s.public.recordings) {
-                        packets = None;
-                        stored = None;
-                        news = News::default();
                     }
                 }
                 if now >= next_status {
                     next_status = now + Duration::from_secs(1);
-                    let snap = s.status.read().map(|g| g.clone()).unwrap_or_default();
-                    let mut v = serde_json::to_value(&snap).unwrap_or_default();
-                    v["type"] = "status".into();
-                    v["budget"] = serde_json::to_value(sock.meter.level()).unwrap_or_default();
+                    let level = sock.meter.level();
+                    let v = if perms.has(perm::LIVE_VIEW) {
+                        let snap = s.status.read().map(|g| g.clone()).unwrap_or_default();
+                        let mut v = serde_json::to_value(&snap).unwrap_or_default();
+                        v["type"] = "status".into();
+                        v["budget"] = serde_json::to_value(level).unwrap_or_default();
+                        v
+                    } else {
+                        serde_json::json!({ "type": "budget", "level": level })
+                    };
                     sock.send(Message::Text(v.to_string().into())).await?;
                     if let Some(v) = news.take()
                         && sock.meter.level() != Level::Spent
@@ -286,10 +304,14 @@ async fn run(
                         sock.send(Message::Text(v.to_string().into())).await?;
                     }
                 }
-                // Near the data budget, anonymous viewers get one frame a
+                // Near the data budget, those it holds for get one frame a
                 // second; once it is spent, none.
                 let level = sock.meter.level();
-                if !paused && level != Level::Spent && now >= next_spectrum {
+                if !paused
+                    && level != Level::Spent
+                    && now >= next_spectrum
+                    && perms.has(perm::LIVE_VIEW)
+                {
                     let rate = if level == Level::Low { 1 } else { rate };
                     next_spectrum = now + Duration::from_millis(1000 / rate as u64);
                     let frame = s

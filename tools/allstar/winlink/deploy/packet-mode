@@ -165,6 +165,8 @@ def switch(packet):
     if not packet:
         rpt(f"ilink 1 {PACKET_NODE}")
         rpt("cop 20")  # back to the normal hang time
+    else:
+        run("systemctl", "stop", "voice-agent.service")  # it can't share the channel
     if configure(packet):
         restart_asterisk()
     if packet:

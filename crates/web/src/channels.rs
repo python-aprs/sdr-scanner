@@ -1,4 +1,4 @@
-//! Live status, the channel list and admin channel overrides.
+//! Live status, the channel list and channel overrides.
 
 use super::*;
 
@@ -67,7 +67,7 @@ pub(crate) async fn edit_channel(
     Json(req): Json<ChannelEdit>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::CHANNELS_EDIT, &headers)?;
     let settings = s.settings()?;
     if req.locked_out.is_none() && req.priority.is_none() {
         return Err(ApiError(
@@ -133,7 +133,7 @@ pub(crate) async fn reset_channel(
     UrlPath(freq_hz): UrlPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::CHANNELS_EDIT, &headers)?;
     let settings = s.settings()?;
     let st = settings.clone();
     if !blocking(move || st.clear(freq_hz).map_err(settings_err)).await? {
@@ -156,17 +156,33 @@ pub(crate) async fn channels(
     State(s): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ChannelInfo>>, ApiError> {
-    s.caller(&headers).await?.require(s.public.live)?;
-    Ok(Json(
-        s.channels.read().map(|g| g.clone()).unwrap_or_default(),
-    ))
+    let c = s.caller(&headers).await?;
+    // The other pages name frequencies from this list.
+    c.require_any(&[
+        perm::CHANNELS_VIEW,
+        perm::LIVE_VIEW,
+        perm::RECORDINGS_VIEW,
+        perm::NETS_VIEW,
+        perm::PACKETS_VIEW,
+        perm::FT8_VIEW,
+    ])?;
+    let mut list = s.channels.read().map(|g| g.clone()).unwrap_or_default();
+    if !c.has(perm::CHANNELS_VIEW) {
+        list.retain(|ch| ch.kind != "lockout");
+        for ch in &mut list {
+            ch.overridden = false;
+            ch.spur = false;
+            ch.sites.clear();
+        }
+    }
+    Ok(Json(list))
 }
 
 pub(crate) async fn status(
     State(s): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<LiveStatus>, ApiError> {
-    s.caller(&headers).await?.require(s.public.live)?;
+    s.caller(&headers).await?.require(perm::LIVE_VIEW)?;
     let snap = s.status.read().map(|g| g.clone()).unwrap_or_default();
     Ok(Json(snap))
 }

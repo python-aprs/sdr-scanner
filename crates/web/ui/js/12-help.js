@@ -51,11 +51,12 @@ const HELP = [
         ['[Packets](#/packets)', 'Decoded APRS and other AX.25 packets.'],
         ['[FT8](#/ft8)', 'FT8 messages decoded on 144.174 MHz.'],
         ['[Channels](#/channels)', 'Every frequency the scanner watches: repeaters, simplex channels and the grid between them.'],
-        ['[Admin](#/admin)', 'Log in, and for the operator: storage, data use and API tokens.'],
+        ['[Account](#/account)', 'Log in, sign up where that is open, and change your password.'],
+        ['[Admin](#/admin)', 'For whoever runs the scanner: users and what they may do, storage and data use.'],
       ] },
       { h: 'What visitors can see' },
-      'The operator chooses what is public. Visitors always get the live spectrum and status unless the operator has made those private too; recordings, packets and recording audio may need a login. A page that is private says so and links to the login.',
-      'The scanner sits on a small uplink with a monthly data cap, so visitors share a monthly data allowance. Close to the limit the spectrum slows to one frame a second; once it is used up, live audio, recordings and the spectrum stop for visitors until the date shown in the banner. Logged-in users aren’t counted against it.',
+      'The operator chooses what visitors can see and do, and what an account adds to that. Tabs and buttons you don’t have aren’t shown, and a link to one says so. If something here isn’t on your pages, that is why.',
+      'The scanner sits on a small uplink with a monthly data cap, so visitors and most accounts share a monthly data allowance. Close to the limit the spectrum slows to one frame a second; once it is used up, live audio, recordings and the spectrum stop until the date shown in the banner. The operator can take accounts out of it.',
       { tip: 'Each page has a **?** next to its title that opens its part of this help. [What’s new](#/news) lists features as they arrive.' },
     ],
   },
@@ -93,7 +94,7 @@ const HELP = [
       ] },
       { ul: [
         'The **headphone** button on a row cycles **pinned** (always plays, even in Selected) → **muted** (never plays) → back to normal.',
-        'The **Mute** button on a row mutes just that channel. It only affects you, in this tab; it doesn’t stop the scanner recording it. To stop a channel for everyone, an admin locks it out on [Channels](#/channels).',
+        'The **Mute** button on a row mutes just that channel. It only affects you, in this tab; it doesn’t stop the scanner recording it. To stop a channel for everyone, someone with that permission locks it out on [Channels](#/channels).',
         'The **speaker** next to the mode buttons mutes all live audio in this tab; the slider beside it is the live volume.',
         'Pins, mutes and the mode belong to this browser tab, so two tabs can listen to different things. They survive a reload.',
         'Packet bursts (the APRS screech) are muted automatically.',
@@ -127,7 +128,7 @@ const HELP = [
         ['DTMF', 'Touch-tone digits heard on the call, or `any` for calls with any DTMF.'],
         ['CW', 'Morse text heard, such as a repeater’s ID, or `any`.'],
         ['Talkgroup / Radio ID / Callsign', 'Digital calls: the DMR talkgroup (or the radio a private call went to), the calling DMR radio id, or the calling callsign (System Fusion, D-STAR, or DMR by the ids registered to it).'],
-        ['Starred only', 'Only recordings an admin starred.'],
+        ['Starred only', 'Only recordings that were starred.'],
       ] },
       '**Clear** drops every filter. Filters live in the page address, so the browser’s back button and bookmarks work.',
       { h: 'In each row' },
@@ -169,10 +170,10 @@ const HELP = [
       ] },
       { h: 'Transcripts and summaries' },
       { ul: [
-        'An admin can **Transcribe** a QSO (or a single recording): speech to text for each over. **Transcribe the rest** also transcribes new overs while the conversation goes on.',
+        'With that permission you can **Transcribe** a QSO (or a single recording): speech to text for each over. **Transcribe the rest** also transcribes new overs while the conversation goes on.',
         'The transcript shows under each over and as captions in the player while the QSO plays.',
         '**SRT** downloads the transcript as subtitles timed to the QSO played straight through. A transcribed recording has its own SRT download too.',
-        'An admin can **Summarize** a transcribed QSO: a short overview of who was on and what about.',
+        'With that permission you can **Summarize** a transcribed QSO: a short overview of who was on and what about.',
       ] },
       { tip: 'Speech to text is automatic and makes mistakes, especially with callsigns and weak signals. Check the audio before you rely on it.' },
     ],
@@ -192,7 +193,7 @@ const HELP = [
         '▶ plays a session straight through with the quiet left out. Click anywhere on its bars to start from there.',
         '**Calls** lists each call, with what was said where it has been transcribed.',
       ] },
-      { h: 'Admins' },
+      { h: 'With permission' },
       { ul: [
         '**Save as a net** gives a find its name; **Not a net** takes it off the list. **Transcribe opening** turns the first two minutes into text, which is usually enough to tell what it is.',
         '**Transcribe each session automatically** transcribes a net as it is heard, up to its usual length. Each one costs money and data, so the page shows about how much audio a week it sends.',
@@ -234,7 +235,7 @@ const HELP = [
         ['Grid', 'The Maidenhead locator, when the message has one.'],
       ] },
       'Click a callsign in a message, or type one in the search box, to see only messages from or to that station.',
-      'An admin can switch **Decode FT8** off, which locks the FT8 channel out until it is switched back on.',
+      'Someone who may change channels can switch **Decode FT8** off, which locks the FT8 channel out until it is switched back on.',
     ],
   },
   {
@@ -299,15 +300,38 @@ const HELP = [
     ],
   },
   {
-    id: 'admin', title: 'Logging in and Admin',
+    id: 'account', title: 'Your account',
     blocks: [
-      'Accounts are made on the scanner itself by its operator. There is no sign-up. Once logged in, you see everything regardless of what is public, and visitor data limits don’t apply to you.',
+      'Log in from the top right. If the scanner takes sign-ups, the same page has a form for them. Some scanners let you in at once; on others someone approves your request first, and until then logging in says it is waiting.',
       { dl: [
-        ['What visitors can see', 'Which of the live spectrum, recordings and recording audio are public.'],
+        ['Groups', 'What you can see and do comes from the groups you are in, on top of what every visitor has.'],
+        ['Password', 'Change it on your account page. Other browsers logged in as you are logged out. If you have forgotten it, ask the operator to set a new one.'],
+        ['API tokens', 'If you may make them, for scripts: everything the web pages do is in the API at `/api/v1`. A token can do what you can, or only what you tick. It is shown once, when it is made.'],
+      ] },
+    ],
+  },
+  {
+    id: 'admin', title: 'Users, groups and Admin',
+    blocks: [
+      'The Admin tab shows the parts you have a permission for.',
+      { h: 'Who may do what' },
+      { ul: [
+        'Each tab, and each thing a tab can do, has its own permission. Playing recordings is apart from seeing the list, and reading a transcript is apart from asking for one.',
+        '**Visitors** is the group for anyone who isn’t signed in. Whatever it has, everyone has.',
+        'A user has what their groups have. You can also tick permissions for one user alone.',
+        '**admins** can do everything, always. The last active admin can’t be removed.',
+        'Someone with **Manage users and groups** can only hand out permissions they have themselves, and can’t change an account that can do more than they can.',
+        'Changes work at once. Open pages follow within half a minute.',
+      ] },
+      { h: 'Sign-ups' },
+      'Sign-ups are closed until you open them. **Ask** puts each one on the Users page for you to approve; **Open** lets people straight in. Either way new accounts start in the groups you choose, and there are limits: 3 a day from one network, and a daily total you set.',
+      { h: 'Access file' },
+      'Groups, permissions, who is in what and the sign-up settings can be downloaded as a file and loaded on another scanner, or kept in version control. Loading one shows what would change first. People in the file who have no account on that scanner are skipped.',
+      { h: 'The rest' },
+      { dl: [
         ['Storage', 'Disk used by recordings against the budget. Near the budget, the oldest recordings are deleted (starred ones are kept).'],
-        ['Data sent', 'Data served this month, and how much of the visitor allowance is used.'],
-        ['Password', 'Change it here. Other browsers logged in as you are logged out.'],
-        ['API tokens', 'For scripts: everything the web pages do is in the API at `/api/v1`. A token is shown once, when it is made.'],
+        ['Data sent', 'Data served this month, and how much of the shared allowance is used. **No data limit** takes an account out of it.'],
+        ['Activity', 'Logins, failed logins and changes, with who made them and from where.'],
       ] },
     ],
   },
@@ -352,10 +376,12 @@ function helpHead(which) {
 // ----- What's new -----
 // Features as they reached the scanner, newest first, from the merged
 // pull requests (dates are Pacific time). `help` points at the section
-// that explains the feature; `admin` marks what only admins can use.
+// that explains the feature; `admin` marks what visitors usually can't use.
 const NEWS = [
   { date: '2026-12-22', title: 'Nets', help: 'nets', prs: [97],
     text: 'A new Nets page lists the nets heard here and, for each, what was recorded every time it was due, lined up week by week and ready to play. It also points out conversations that repeat at the same time each week and may be nets nobody has named yet. A known net can be transcribed automatically.' },
+  { date: '2026-12-22', title: 'Accounts for everyone', help: 'account', prs: [95],
+    text: 'Accounts are no longer only for admins. The operator can open sign-ups, put people in groups and choose what each group, and every visitor, can see and do. Your username at the top right opens your account.' },
   { date: '2026-12-16', title: 'Fits on a phone', help: 'start', prs: [88, 89],
     text: 'On a phone nothing needs sideways scrolling any more. All the tabs show, on two lines when they don’t fit on one. Packets, Channels, FT8, the Node page and API tokens list each row as a block that fits the screen. When many stations are on the air at once, the live calls at the bottom scroll in their own short list instead of covering the waterfall.' },
   { date: '2026-12-15', title: 'AllStar node page', help: 'node', prs: [86],
@@ -482,7 +508,7 @@ function viewNews(root) {
         h('div', { class: 'news-title' },
           h('strong', {}, n.title),
           seen && n.date > seen ? h('span', { class: 'badge live' }, 'New') : null,
-          n.admin ? h('span', { class: 'badge', title: 'Only logged-in users can use this' }, 'Admins') : null),
+          n.admin ? h('span', { class: 'badge', title: 'Needs a permission' }, 'By permission') : null),
         h('p', {}, n.text),
         h('div', { class: 'news-links muted' },
           n.help ? h('a', { href: `#/help?s=${n.help}` }, 'How to use it') : null,

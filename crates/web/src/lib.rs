@@ -1,37 +1,39 @@
 //! Web API built into the scanner binary (PLAN.md 3.5a).
 //!
-//! The browser UI ([`ui`]) and `/api/v1` with role guards.
+//! The browser UI ([`ui`]) and `/api/v1`, each route behind a permission
+//! (see [`perm`]). "Needs" is the permission; visitors have those of the
+//! `anonymous` group.
 //!
 //! | Route | Needs |
 //! |---|---|
-//! | `GET /api/v1/status` | anonymous if `public.live` (default on), else admin |
-//! | `GET /api/v1/recordings` | anonymous if `public.recordings` (default off), else admin |
+//! | `GET /api/v1/status` | `live.view` |
+//! | `GET /api/v1/recordings` | `recordings.view`; tones, digits and transcripts are left out without `tones.view`, `dtmf.view` and `transcripts.view` |
 //! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together), and a `cursor` (Unix ms): rows from there on are all a browser that cached these must fetch again (`since`) |
 //! | `GET /api/v1/qsos` | same as the list, same filters: the recordings grouped into QSOs (see [`scanner_store::qso`]) that start in a window (`before` Unix seconds, `hours` default 12), lone overs only with `orphans=true`, `gap` seconds between overs (default 60); `next_before` pages back |
-//! | `GET /api/v1/nets` | same as the list: nets written down, with each time they were due in the last weeks (`sessions`), and conversations that look like one (see [`scanner_store::nets`]) |
-//! | `GET /api/v1/nets/sessions` | same: what was heard each time a net was due, with its recordings, newest first: a net's `id`, or a schedule (`days`, `start_min`, `minutes`, `freqs` in Hz, `talkgroup`); `before` and `since` Unix seconds, `limit` default 5 |
-//! | `POST /api/v1/nets`, `PUT`/`DELETE /api/v1/nets/{id}` | admin (+ CSRF): write down a net, or that something isn't one (`is_net` false); `auto_transcribe` transcribes it as it comes in |
-//! | `GET /api/v1/transcripts?ids=1,2` | same as the list: those recordings' transcripts (`status`, `text`, `segments`) |
-//! | `POST /api/v1/transcripts` | admin (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
-//! | `POST /api/v1/qsos/{id}/summary` | admin (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
-//! | `GET /api/v1/recordings/{id}/srt` | same as the list: the transcript as a SubRip file |
+//! | `GET /api/v1/nets` | `nets.view`: nets written down, with each time they were due in the last weeks (`sessions`), and conversations that look like one (see [`scanner_store::nets`]) |
+//! | `GET /api/v1/nets/sessions` | `nets.view`: what was heard each time a net was due, newest first, with its recordings for those with `recordings.view`: a net's `id`, or a schedule (`days`, `start_min`, `minutes`, `freqs` in Hz, `talkgroup`); `before` and `since` Unix seconds, `limit` default 5 |
+//! | `POST /api/v1/nets`, `PUT`/`DELETE /api/v1/nets/{id}` | `nets.edit` (+ CSRF): write down a net, or that something isn't one (`is_net` false); `auto_transcribe` transcribes it as it comes in, and setting it up takes `transcripts.request` too |
+//! | `GET /api/v1/transcripts?ids=1,2` | `transcripts.view`: those recordings' transcripts (`status`, `text`, `segments`) |
+//! | `POST /api/v1/transcripts` | `transcripts.request` (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
+//! | `POST /api/v1/qsos/{id}/summary` | `summaries.request` (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
+//! | `GET /api/v1/recordings/{id}/srt` | `transcripts.view`: the transcript as a SubRip file |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
-//! | `PATCH /api/v1/recordings/{id}` | admin (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
-//! | `DELETE /api/v1/recordings/{id}` | admin (+ CSRF): delete the recording's files and its row |
-//! | `GET /api/v1/recordings/{id}/audio` | anonymous if `public.audio` (default off), else admin: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
-//! | `GET /api/v1/packets` | same as the recordings list: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `after_id`, `limit`) |
+//! | `PATCH /api/v1/recordings/{id}` | `recordings.star` (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
+//! | `DELETE /api/v1/recordings/{id}` | `recordings.delete` (+ CSRF): delete the recording's files and its row |
+//! | `GET /api/v1/recordings/{id}/audio` | `recordings.play`: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
+//! | `GET /api/v1/packets` | `packets.view`: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `after_id`, `limit`) |
 //! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
-//! | `GET /api/v1/winlink` | same as the packets list: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
+//! | `GET /api/v1/winlink` | `winlink.view`: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
-//! | `GET /api/v1/ft8` | same as the recordings list: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
-//! | `GET /api/v1/channels` | same as status |
-//! | `GET /api/v1/node` | same as status: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, and names for the nodes in them (see [`node`]); 404 without `serve --node` (`limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
-//! | `GET /api/v1/storage` | admin: disk usage, budget, free space and what retention deleted |
-//! | `GET /api/v1/egress` | admin: bytes sent per role this month and earlier ones (see [`egress`]) |
-//! | `PATCH /api/v1/channels/{freq_hz}` | admin (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
-//! | `DELETE /api/v1/channels/{freq_hz}/override` | admin (+ CSRF): back to the config file |
-//! | `GET /api/v1/live` (WebSocket) | same as status; see [`live`] |
-//! | `GET /api/v1/audio` (WebSocket) | same as recording audio; see [`audio`] |
+//! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
+//! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view` or `ft8.view` for the list without lockouts |
+//! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, and names for the nodes in them (see [`node`]); 404 without `serve --node` (`limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
+//! | `GET /api/v1/storage` | `admin.storage`: disk usage, budget, free space and what retention deleted |
+//! | `GET /api/v1/egress` | `admin.traffic`: bytes sent per class this month and earlier ones (see [`egress`]) |
+//! | `PATCH /api/v1/channels/{freq_hz}` | `channels.edit` (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
+//! | `DELETE /api/v1/channels/{freq_hz}/override` | `channels.edit` (+ CSRF): back to the config file |
+//! | `GET /api/v1/live` (WebSocket) | `live.view`, `recordings.view`, `packets.view` or `ft8.view`, each for its own part; see [`live`] |
+//! | `GET /api/v1/audio` (WebSocket) | `live.listen`; see [`audio`] |
 //! | `GET /`, `/assets/*` | anyone: the browser UI (see [`ui`]) |
 //!
 //! DMR recordings carry `src_user` (the calling radio's registration:
@@ -40,20 +42,28 @@
 //! them (see [`scanner_store::dmr_ids`]). The list's `callsign` filter also
 //! finds DMR calls from the radio ids registered to that callsign.
 //!
-//! Accounts (see [`auth`]):
+//! Accounts (see [`auth`] and [`accounts`]):
 //!
 //! | Route | Needs |
 //! |---|---|
 //! | `POST /api/v1/auth/login` | anyone (rate limited); sets the session cookie |
 //! | `POST /api/v1/auth/logout` | session + CSRF header |
-//! | `GET /api/v1/auth/session` | anyone: who am I, plus the CSRF token |
+//! | `GET /api/v1/auth/session` | anyone: who am I and what may I do, plus the CSRF token |
+//! | `POST /api/v1/auth/register` | anyone, while sign-ups are on (rate limited): `{"username", "password", "callsign", "note"}` |
 //! | `POST /api/v1/auth/password` | session + CSRF header + current password |
 //! | `PUT /api/v1/auth/news-seen` | session + CSRF header: `{"date":"YYYY-MM-DD"}`, What's new read up to then |
-//! | `GET /api/v1/auth/tokens` | admin |
-//! | `POST /api/v1/auth/tokens` | admin (+ CSRF header when using a session) |
-//! | `DELETE /api/v1/auth/tokens/{id}` | admin (+ CSRF header when using a session) |
+//! | `GET /api/v1/auth/tokens` | `account.tokens`: your own; `admin.tokens`: everyone's |
+//! | `POST /api/v1/auth/tokens` | `account.tokens` (+ CSRF): `{"name", "expires_days", "scope": [..]}`, can do no more than you |
+//! | `DELETE /api/v1/auth/tokens/{id}` | `account.tokens` for your own, `admin.tokens` for anyone's (+ CSRF) |
+//! | `GET /api/v1/admin/access` | `admin.users`: users, groups, the permissions there are and the sign-up settings |
+//! | `POST /api/v1/admin/users`, `PATCH`/`DELETE .../users/{id}`, `PUT .../users/{id}/password` | `admin.users` (+ CSRF) |
+//! | `POST /api/v1/admin/groups`, `PATCH`/`DELETE .../groups/{name}` | `admin.users` (+ CSRF) |
+//! | `PUT /api/v1/admin/registration` | `admin.users` (+ CSRF): who can sign up, into which groups, how many |
+//! | `GET /api/v1/admin/acl` | `admin.users`: the access file (TOML) |
+//! | `POST /api/v1/admin/acl` | everything (+ CSRF): load one; `?dry_run=true` says what would change |
+//! | `GET /api/v1/admin/audit` | `admin.audit`: logins and changes, newest first (`limit`) |
 //!
-//! Admin is either a browser session (an `HttpOnly`, `SameSite=Strict`,
+//! A caller is signed in by either a browser session (an `HttpOnly`, `SameSite=Strict`,
 //! `Secure` cookie) or an API token (`Authorization: Bearer scn_...`).
 //! Requests that change something and are authenticated by the cookie must
 //! also send the session's CSRF token in `X-CSRF-Token`.
@@ -62,11 +72,14 @@
 //! recordings come from the SQLite index, opened per request on a blocking
 //! thread so the async runtime never waits on disk.
 
+mod access;
+pub mod accounts;
 pub mod audio;
 pub mod auth;
 pub mod egress;
 pub mod live;
 pub mod node;
+pub mod perm;
 pub mod transcribe;
 pub mod ui;
 
@@ -89,6 +102,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use perm::Perms;
 use scanner_store::dmr_ids::{DmrIds, Talkgroup, User as DmrUser};
 use scanner_store::settings::{Override, Settings};
 use scanner_store::{Index, PacketQuery, Query, Row, Span, merge_spans};
@@ -97,6 +111,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
+use access::*;
 use channels::*;
 pub use nets::NetCache;
 use nets::*;
@@ -115,16 +130,9 @@ pub const SESSION_COOKIE: &str = "scanner_session";
 /// Header carrying the session's CSRF token on state-changing requests.
 pub const CSRF_HEADER: &str = "x-csrf-token";
 
-/// Roles recognised by the API. Each route declares the minimum role it needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Anonymous,
-    Admin,
-}
-
-/// What anonymous visitors may do. Fresh-install defaults: live status on,
-/// recordings and audio off (PLAN.md 3.5a).
+/// What anonymous visitors may do on a new install: live status on,
+/// recordings and audio off (PLAN.md 3.5a). It fills the `anonymous` group
+/// once (see [`accounts`]); after that the group is what counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Public {
     pub live: bool,
@@ -139,6 +147,32 @@ impl Default for Public {
             recordings: false,
             audio: false,
         }
+    }
+}
+
+impl Public {
+    pub fn perms(self) -> Perms {
+        let live: &[&str] = &[perm::LIVE_VIEW, perm::CHANNELS_VIEW, perm::NODE_VIEW];
+        let recordings: &[&str] = &[
+            perm::RECORDINGS_VIEW,
+            perm::NETS_VIEW,
+            perm::TONES_VIEW,
+            perm::DTMF_VIEW,
+            perm::TRANSCRIPTS_VIEW,
+            perm::PACKETS_VIEW,
+            perm::WINLINK_VIEW,
+            perm::FT8_VIEW,
+        ];
+        let audio: &[&str] = &[perm::RECORDINGS_PLAY, perm::LIVE_LISTEN];
+        [
+            (self.live, live),
+            (self.recordings, recordings),
+            (self.audio, audio),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .flat_map(|(_, keys)| keys.iter().copied())
+        .collect()
     }
 }
 
@@ -180,11 +214,19 @@ pub struct AppState {
     pub status: StatusHandle,
     /// Recordings folder (holds `index.sqlite`).
     pub recordings: PathBuf,
+    /// What visitors may do when there are no accounts (`auth` is `None`).
     pub public: Public,
-    /// Accounts, sessions and tokens; `None` means nobody can be admin over
-    /// HTTP.
+    /// Accounts, sessions and tokens; `None` means nobody can log in.
     pub auth: Option<Arc<AuthStore>>,
     pub limiter: Arc<Mutex<LoginLimiter>>,
+    /// Sign-ups per client address.
+    pub sign_ups: Arc<Mutex<access::SignUpLimiter>>,
+    /// Password hashing is made to be slow: only this many at once, so
+    /// strangers can't starve the DSP threads.
+    pub hashing: Arc<tokio::sync::Semaphore>,
+    /// The header a reverse proxy on this machine puts the visitor's address
+    /// in, such as `CF-Connecting-IP`. Believed only from loopback.
+    pub client_ip_header: Option<header::HeaderName>,
     /// Mark the session cookie `Secure` (browsers then send it only over
     /// HTTPS, or to localhost). Off only for plain-HTTP setups on a LAN.
     pub secure_cookies: bool,
@@ -255,12 +297,20 @@ impl AppState {
         public: Public,
         auth: Option<Arc<AuthStore>>,
     ) -> Self {
+        if let Some(auth) = &auth
+            && let Err(e) = auth.seed_anonymous(&public.perms())
+        {
+            eprintln!("accounts: {e}");
+        }
         AppState {
             status,
             recordings,
             public,
             auth,
             limiter: Default::default(),
+            sign_ups: Default::default(),
+            hashing: Arc::new(tokio::sync::Semaphore::new(1)),
+            client_ip_header: None,
             secure_cookies: true,
             spectrum: Default::default(),
             channels: Default::default(),
@@ -294,7 +344,8 @@ enum Via {
 
 #[derive(Debug, Clone)]
 struct Caller {
-    role: Role,
+    perms: Perms,
+    class: egress::Class,
     via: Via,
 }
 
@@ -307,21 +358,39 @@ impl Caller {
         }
     }
 
-    /// Guard: the route is open to anonymous callers, or the caller is admin.
-    fn require(&self, public: bool) -> Result<(), ApiError> {
-        if public || self.role >= Role::Admin {
-            Ok(())
-        } else if matches!(self.via, Via::Rejected) {
-            Err(ApiError(StatusCode::FORBIDDEN, "not allowed".into()))
-        } else {
-            Err(ApiError(StatusCode::UNAUTHORIZED, "login required".into()))
-        }
+    fn has(&self, key: &str) -> bool {
+        self.perms.has(key)
     }
 
-    /// Guard for requests that change something: admin, and when the
-    /// session cookie is what authenticates, its CSRF token in the header.
-    fn require_write(&self, headers: &HeaderMap) -> Result<(), ApiError> {
-        self.require(false)?;
+    /// Guard: the caller has the permission `key`.
+    fn require(&self, key: &str) -> Result<(), ApiError> {
+        self.require_any(&[key])
+    }
+
+    /// Guard: the caller has at least one of these permissions.
+    fn require_any(&self, keys: &[&str]) -> Result<(), ApiError> {
+        if self.perms.has_any(keys) {
+            return Ok(());
+        }
+        Err(match self.via {
+            Via::Nothing => ApiError(StatusCode::UNAUTHORIZED, "login required".into()),
+            Via::Rejected => ApiError(StatusCode::FORBIDDEN, "not allowed".into()),
+            _ => ApiError(
+                StatusCode::FORBIDDEN,
+                format!("this needs the permission {}", keys.join(" or ")).into(),
+            ),
+        })
+    }
+
+    /// Guard for requests that change something: the permission `key`, and
+    /// when the session cookie is what authenticates, its CSRF token in the
+    /// header.
+    fn require_write(&self, key: &str, headers: &HeaderMap) -> Result<(), ApiError> {
+        self.require(key)?;
+        self.require_csrf(headers)
+    }
+
+    fn require_csrf(&self, headers: &HeaderMap) -> Result<(), ApiError> {
         if let Via::Session { session, .. } = &self.via {
             check_csrf(session, headers)?;
         }
@@ -366,69 +435,128 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 /// The client address (for rate limiting and the audit log).
 struct Client(String);
 
-impl<S: Send + Sync> FromRequestParts<S> for Client {
+impl FromRequestParts<AppState> for Client {
     type Rejection = std::convert::Infallible;
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Self::Rejection> {
+        let peer = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|c| c.0.ip());
+        let told = s
+            .client_ip_header
+            .as_ref()
+            .filter(|_| peer.is_some_and(|p| p.is_loopback()))
+            .and_then(|h| parts.headers.get(h))
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
         Ok(Client(
-            parts
-                .extensions
-                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                .map(|c| c.0.ip().to_string())
-                .unwrap_or_else(|| "unknown".into()),
+            told.or(peer)
+                .map_or_else(|| "unknown".into(), |ip| ip.to_string()),
         ))
     }
 }
 
-impl AppState {
-    /// Who is calling. A bearer token wins over a cookie.
-    async fn caller(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
-        let anonymous = |via| Caller {
-            role: Role::Anonymous,
-            via,
-        };
-        let Some(auth) = self.auth.clone() else {
-            return Ok(anonymous(if headers.contains_key(header::AUTHORIZATION) {
-                Via::Rejected
-            } else {
-                Via::Nothing
-            }));
-        };
-        if let Some(tok) = bearer(headers) {
-            let now = now_ns();
-            let t = blocking(move || auth.token(&tok, now).map_err(auth_err)).await?;
-            return Ok(match t {
-                Some(t) => Caller {
-                    role: Role::Admin,
-                    via: Via::Token(t),
-                },
-                None => anonymous(Via::Rejected),
-            });
-        }
-        if let Some(secret) = session_cookie(headers) {
-            let now = now_ns();
-            let s2 = secret.clone();
-            let found = blocking(move || auth.session(&s2, now).map_err(auth_err)).await?;
-            if let Some(session) = found {
-                return Ok(Caller {
-                    role: Role::Admin,
-                    via: Via::Session { secret, session },
-                });
+impl Client {
+    /// What to count this client under when limiting it: an IPv6 customer
+    /// has a whole /64 to pick addresses from.
+    fn limit_key(&self) -> String {
+        match self.0.parse::<std::net::Ipv6Addr>() {
+            Ok(ip) if ip.to_ipv4_mapped().is_none() => {
+                let s = ip.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
             }
+            _ => self.0.clone(),
         }
-        Ok(anonymous(Via::Nothing))
+    }
+}
+
+impl AppState {
+    /// Who is calling, and what they may do. A bearer token wins over a
+    /// cookie.
+    async fn caller(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
+        let token = bearer(headers);
+        let Some(auth) = self.auth.clone() else {
+            return Ok(Caller {
+                perms: self.public.perms(),
+                class: egress::Class::Limited,
+                via: if token.is_some() {
+                    Via::Rejected
+                } else {
+                    Via::Nothing
+                },
+            });
+        };
+        let cookie = session_cookie(headers);
+        blocking(move || {
+            let now = now_ns();
+            let (via, user) = if let Some(tok) = token {
+                match auth.token(&tok, now).map_err(auth_err)? {
+                    Some(t) => {
+                        let owner = t.owner_id;
+                        (Via::Token(t), owner)
+                    }
+                    None => (Via::Rejected, None),
+                }
+            } else {
+                match cookie
+                    .map(|secret| {
+                        auth.session(&secret, now)
+                            .map(|s| s.map(|session| Via::Session { secret, session }))
+                    })
+                    .transpose()
+                    .map_err(auth_err)?
+                    .flatten()
+                {
+                    Some(via) => {
+                        let user = match &via {
+                            Via::Session { session, .. } => Some(session.user_id),
+                            _ => None,
+                        };
+                        (via, user)
+                    }
+                    None => (Via::Nothing, None),
+                }
+            };
+            let mut perms = match &via {
+                // A token from the command line, tied to nobody.
+                Via::Token(t) if t.owner_id.is_none() => Perms::all(),
+                _ => auth.permissions(user).map_err(auth_err)?,
+            };
+            // Someone's scripts have the data allowance they have.
+            let class = if perms.has(perm::BUDGET_EXEMPT) {
+                egress::Class::Exempt
+            } else {
+                egress::Class::Limited
+            };
+            if let Via::Token(Token {
+                scope: Some(scope), ..
+            }) = &via
+            {
+                perms = perms.and(&scope.iter().cloned().collect());
+            }
+            Ok(Caller { perms, class, via })
+        })
+        .await
     }
 
-    fn egress_level(&self, role: Role) -> egress::Level {
+    fn egress_level(&self, class: egress::Class) -> egress::Level {
         self.egress
             .as_ref()
-            .map_or(egress::Level::Ok, |e| e.level(role))
+            .map_or(egress::Level::Ok, |e| e.level(class))
     }
 
-    /// A counter for one connection by `role`.
-    fn meter(&self, role: Role) -> egress::Meter {
+    /// A counter for one connection by `class`.
+    fn meter(&self, class: egress::Class) -> egress::Meter {
         match &self.egress {
-            Some(e) => e.meter(role),
-            None => egress::Meter::none(role),
+            Some(e) => e.meter(class),
+            None => egress::Meter::none(class),
+        }
+    }
+
+    /// Note a change in the activity log.
+    fn audit(&self, c: &Caller, action: &str, detail: &str, client: &Client) {
+        if let Some(auth) = &self.auth {
+            auth.audit(now_ns(), &c.actor(), action, detail, &client.0);
         }
     }
 
@@ -522,12 +650,33 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/recordings/{id}/audio", get(get_audio))
         .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/register", post(sign_up))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/session", get(session_info))
         .route("/api/v1/auth/password", post(change_password))
         .route("/api/v1/auth/news-seen", put(set_news_seen))
         .route("/api/v1/auth/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/auth/tokens/{id}", delete(revoke_token))
+        .route("/api/v1/admin/access", get(access))
+        .route("/api/v1/admin/users", post(create_user))
+        .route(
+            "/api/v1/admin/users/{id}",
+            axum::routing::patch(edit_user).delete(delete_user),
+        )
+        .route("/api/v1/admin/users/{id}/password", put(reset_password))
+        .route("/api/v1/admin/groups", post(create_group))
+        .route(
+            "/api/v1/admin/groups/{name}",
+            axum::routing::patch(edit_group).delete(delete_group),
+        )
+        .route("/api/v1/admin/registration", put(set_registration))
+        .route(
+            "/api/v1/admin/acl",
+            get(export_acl)
+                .post(import_acl)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route("/api/v1/admin/audit", get(audit_log))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(axum::middleware::from_fn(ui::security_headers))
         .layer(axum::middleware::from_fn_with_state(
@@ -537,7 +686,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Count each HTTP response against its caller's role. WebSockets count
+/// Count each HTTP response against its caller's class. WebSockets count
 /// their own messages (see [`egress::Sock`]).
 async fn count_egress(
     State(s): State<AppState>,
@@ -547,15 +696,16 @@ async fn count_egress(
     let Some(eg) = s.egress.clone() else {
         return next.run(req).await;
     };
-    // Only a real login counts as admin, so a made-up cookie can't move
-    // anonymous traffic off the anonymous budget.
+    // Only a real login can be exempt, so a made-up cookie can't move
+    // traffic off the budget. (Visitors never are; asking the database
+    // about each of their requests would be a waste.)
     let creds = bearer(req.headers()).is_some() || session_cookie(req.headers()).is_some();
-    let role = if creds {
+    let class = if creds {
         s.caller(req.headers())
             .await
-            .map_or(Role::Anonymous, |c| c.role)
+            .map_or(egress::Class::Limited, |c| c.class)
     } else {
-        Role::Anonymous
+        egress::Class::Limited
     };
     let resp = next.run(req).await;
     if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
@@ -568,7 +718,7 @@ async fn count_egress(
                 .iter()
                 .map(|(k, v)| k.as_str().len() + v.len() + 4)
                 .sum::<usize>();
-        eg.add(role, body + head as u64);
+        eg.add(class, body + head as u64);
     }
     resp
 }

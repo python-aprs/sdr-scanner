@@ -12,7 +12,7 @@ pub(crate) struct TranscriptRequest {
     follow: bool,
 }
 
-/// Ask for recordings' transcripts (admin: each costs an API call).
+/// Ask for recordings' transcripts (each costs an API call).
 pub(crate) async fn request_transcripts(
     State(s): State<AppState>,
     Client(client): Client,
@@ -20,7 +20,7 @@ pub(crate) async fn request_transcripts(
     Json(req): Json<TranscriptRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let c = s.caller(&headers).await?;
-    c.require_write(&headers)?;
+    c.require_write(perm::TRANSCRIPTS_REQUEST, &headers)?;
     let Some(t) = s.transcriber.clone() else {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -69,7 +69,7 @@ pub(crate) async fn list_transcripts(
     headers: HeaderMap,
     UrlQuery(p): UrlQuery<TranscriptIds>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::TRANSCRIPTS_VIEW)?;
     let ids: Vec<i64> = p
         .ids
         .split(',')
@@ -86,7 +86,7 @@ pub(crate) async fn get_srt(
     headers: HeaderMap,
     UrlPath(id): UrlPath<i64>,
 ) -> Result<Response, ApiError> {
-    s.caller(&headers).await?.require(s.public.recordings)?;
+    s.caller(&headers).await?.require(perm::TRANSCRIPTS_VIEW)?;
     let t = blocking(move || s.index()?.transcripts(&[id]).map_err(db_err)).await?;
     let Some(t) = t.into_iter().find(|t| t.status == "done") else {
         return Err(ApiError(StatusCode::NOT_FOUND, "no transcript".into()));
