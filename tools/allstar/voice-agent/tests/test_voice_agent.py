@@ -353,11 +353,11 @@ def test_a_net_is_told_by_what_was_said_at_its_opening(va, world, eight):
     s.transcripts = opening
     found = s.find_nets(**evening)
     [net] = found["long_conversations"]
-    assert found["nets"][0].startswith("Monday Night Net, 147.26, ")
+    assert found["nets"][0].startswith("Monday Night Net on 147.26 at ")
     assert world.asked == [100, 101, 102]  # its opening only
     assert net["verdict"] == "a net, going by what was said"
     assert net["channel"] == "N7DEM" and net["call_signs"] == ["W7DG"]
-    assert net["opened_about"].endswith("8:00 PM") and net["names_heard"] == ["Monday Night Net"]
+    assert net["opened_about"].endswith("8:00 PM") and net["name"] == "Monday Night Net"
 
 
 def test_a_net_that_nobody_transcribed(va, world, eight):
@@ -385,13 +385,16 @@ def test_nets_at_the_same_time_stay_apart(va, world, eight):
     more = {"mhz": 146.5, "overs": 300, "every": 6}
     world.recs += talk_at(at, first=1000, dst_id=1, talkgroup={"name": "One"}, **more)
     world.recs += talk_at(at, first=2000, dst_id=2, talkgroup={"name": "Two"}, **more)
+    # One of them on another repeater too, a little later.
+    lag = at + va.datetime.timedelta(seconds=2)
+    world.recs += talk_at(lag, 146.85, first=4000, dst_id=2, overs=200, every=6)
     # The same talk on a linked repeater.
     link = at + va.datetime.timedelta(milliseconds=300)
     world.recs += talk_at(link, 147.04, first=3000, overs=19)
     found = va.Scanner().find_nets(**evening)["long_conversations"]
     assert sorted((x["mhz"], x.get("talkgroup"), x["overs"]) for x in found) == [
         ([146.5], "One", 300),
-        ([146.5], "Two", 300),
+        ([146.5, 146.85], "Two", 300),
         ([146.73], None, 20),
         ([147.26, 147.04], None, 20),
     ]
@@ -405,6 +408,39 @@ def test_a_repeaters_input_and_a_pause(va, world, eight):
     world.recs += talk_at(at + va.datetime.timedelta(seconds=620), 147.86, first=400)
     [net] = va.Scanner().find_nets(**evening)["long_conversations"]
     assert net["mhz"] == [147.26, 147.86] and net["overs"] == 28
+
+
+def test_the_operators_list_of_nets(va, world, eight):
+    at, evening = eight
+    day = va.DAYS[at.weekday()]
+    with open(va.NOTES, "w") as f:
+        f.write(f"Coffee is on.\nnet: Example ARC | {day[:3]} | 20:00 | 147.26\n")
+        f.write("net: Every Day | daily | 19:30 | 146.72 and 147.04\nnet: broken | Mon\n")
+        f.write("net: Work | weekdays | 10:00 | 145.41\n")
+    text, nets = va.notes()
+    assert text == "Coffee is on.\nnet: broken | Mon" and len(nets) == 3
+    lines = va.schedule(nets).splitlines()
+    want = "Every Day at 7:30 PM on 146.72 and 147.04; Example ARC at 8:00 PM on 147.26"
+    assert want in lines[at.weekday()] and "(yesterday)" in lines[at.weekday()]
+    assert "Work" in lines[4] and "Work" not in lines[5]
+    va.TOKEN = ""
+    world.recs = talk_at(at)
+    found = va.Scanner().find_nets(**evening)["nets"]
+    assert len(found) == 1 and found[0].startswith("Example ARC on 147.26 at ")
+    world.replies = ["Two."]
+    va.Agent().answer("W7DG, which nets are on?")
+    system = world.chats[-1]["messages"][0]["content"]
+    assert want in system and "Coffee is on." in system
+
+
+def test_a_name_from_the_opening(va, world, eight):
+    at, evening = eight
+    world.recs = talk_at(at, overs=30)
+    said = {100: "Welcome to the County ACS net.", 125: "The 44 Net. The Other Net. The Other Net."}
+    for i, text in said.items():
+        world.transcripts[i] = {"id": i, "status": "done", "text": text}
+    [net] = va.Scanner().find_nets(**evening)["long_conversations"]
+    assert net["name"] == "County ACS net" and "other_names_heard" not in net
 
 
 def test_a_time_still_to_come(va):

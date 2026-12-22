@@ -305,6 +305,64 @@ def duration(secs):
     return " ".join(parts[:2]) or f"{int(secs)} seconds"
 
 
+# ---- the operator's notes, and the nets in them ----
+
+DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+
+
+def notes():
+    """The operator's notes, and the nets listed there in lines such as
+    `net: Example ARC | Mon Wed | 20:00 | 147.26`."""
+    try:
+        with open(NOTES) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return "", []
+    text, nets = [], []
+    for line in lines:
+        if not line.lower().startswith("net:"):
+            text.append(line)
+            continue
+        try:
+            name, days, at, where = (x.strip() for x in line[4:].split("|"))
+            minutes = datetime.time.fromisoformat(at)
+            on = {i for i, d in enumerate(DAYS) if d[:3].lower() in days.lower()}
+            on |= set(range(5)) if "weekdays" in days.lower() else set()
+            on |= set(range(7)) if "daily" in days.lower() else set()
+            if not on:
+                raise ValueError("no days")
+        except ValueError as e:
+            log.warning("%s: not understood: %s (%s)", NOTES, line, e)
+            text.append(line)
+            continue
+        mhz = [float(x) for x in re.findall(r"\d{2,3}\.\d+", where)]
+        nets.append({"name": name, "days": on, "at": minutes, "where": where, "mhz": mhz})
+    return "\n".join(text).strip(), nets
+
+
+def schedule(nets):
+    """The nets day by day: the model is poor at working that out."""
+    today = datetime.date.today().weekday()
+    named = {today: " (today)", (today - 1) % 7: " (yesterday)", (today + 1) % 7: " (tomorrow)"}
+    out = []
+    for i, day in enumerate(DAYS):
+        on = sorted((n for n in nets if i in n["days"]), key=lambda n: n["at"])
+        each = [f"{n['name']} at {n['at']:%-I:%M %p} on {n['where']}" for n in on]
+        out.append(f"{day}{named.get(i, '')}, {len(on)}: {'; '.join(each) or 'none'}")
+    return "\n".join(out)
+
+
+def scheduled(nets, freqs, opened):
+    """The listed net that a conversation on `freqs` (Hz) would be."""
+    t = datetime.datetime.fromtimestamp(opened)
+    for n in nets:
+        late = t - datetime.datetime.combine(t.date(), n["at"])
+        near = any(abs(f / 1e6 - m) < 0.0026 for f in freqs for m in n["mhz"])
+        if near and t.weekday() in n["days"] and abs(late.total_seconds()) <= 1200:
+            return n["name"]
+    return None
+
+
 # ---- HTTP ----
 
 
@@ -761,7 +819,7 @@ class Scanner:
 
     @tool(
         "This AllStarLink node: linked nodes now, recent links, uptime, and how much it has "
-        "transmitted and received in the last hour, day and week."
+        "transmitted and received in the last hour, day and week. Phone apps count as links."
     )
     def node_status(self):
         d = self.get("node", limit=1)
@@ -937,12 +995,13 @@ class Scanner:
         listen = [r for sample in samples[:NET_LOOK] for r in sample]
         done = self.transcribe(listen, NET_LOOK * NET_LISTEN) if listen else {}
         found = sorted(zip(long, samples, strict=False), key=lambda x: x[0]["start_ms"])
-        found = [self.judge(q, sample, done) for q, sample in found]
+        known = notes()[1]
+        found = [self.judge(q, sample, done, known) for q, sample in found]
         nets = [x for x in found if "a net," in x["verdict"]]
         return {
             "window": f"{local(since * 1000)} to {local(until * 1000)}",
             "nets": [
-                f"{(x['names_heard'] or ['a net whose name was not heard'])[0]}, {x['mhz'][0]}, "
+                f"{x.get('name') or 'a net'} on {x['mhz'][0]} at "
                 f"{x.get('opened_about') or x['talk_from']}"
                 + (" (probably)" if x["verdict"].startswith("probably") else "")
                 for x in nets
@@ -981,12 +1040,14 @@ class Scanner:
                 continue
             if end / 1e9 > since:
                 q = {"freqs": [run[0]["freq_hz"]], "recs": run, "talk_secs": sum(secs)}
+                q["copies"] = []
                 found.append({**q, "start_ms": run[0]["start_ns"] / 1e6, "end_ms": end / 1e6})
         # Linked repeaters, and a repeater's input: keep the fullest copy.
         out = []
         for q in sorted(found, key=lambda q: -q["talk_secs"]):
-            same = next((o for o in out if self.same(o["recs"], q["recs"])), None)
+            same = next((o for o in out if self.same(o, q)), None)
             if same:
+                same["copies"] += q["recs"]
                 same["freqs"] += [f for f in q["freqs"] if f not in same["freqs"]]
             else:
                 out.append(q)
@@ -1001,23 +1062,27 @@ class Scanner:
         return r["start_ns"] + int(cls.secs(r) * 1e9)
 
     @classmethod
-    def same(cls, a, b):
-        """Whether these are copies of each other: most overs of the shorter
-        one start and end about when one of the other's does. A repeater's
-        output runs on a little past its input."""
+    def same(cls, p, q):
+        """Whether these are copies of each other."""
+        a, b = sorted((p["recs"], q["recs"]), key=len)
+        group = a[0].get("dst_id")
         apart = abs(a[0]["freq_hz"] - b[0]["freq_hz"])
-        if not apart or a[0].get("dst_id") != b[0].get("dst_id"):
+        if not apart or group != b[0].get("dst_id"):
             return False
-        # A repeater's input is heard only from stations nearby.
-        pair = min(abs(apart - 600e3), abs(apart - 5e6)) < 2500
-        a, b = sorted((a, b), key=len)
+        # A talkgroup is the same everywhere. A repeater's input is heard only
+        # from stations nearby, so its overs needn't match.
+        if group or min(abs(apart - 600e3), abs(apart - 5e6)) < 2500:
+            overlap = min(p["end_ms"], q["end_ms"]) - max(p["start_ms"], q["start_ms"])
+            return overlap > 0.5 * min(x["end_ms"] - x["start_ms"] for x in (p, q))
+        # Linked repeaters: most overs of the shorter one start and end about
+        # when one of the other's does.
         starts = [r["start_ns"] for r in b]
         hits = 0
         for r in a:
             i = bisect.bisect_left(starts, r["start_ns"] - 10**9)
             near = itertools.takewhile(lambda x: x["start_ns"] <= r["start_ns"] + 10**9, b[i:])
             hits += any(abs(cls.secs(x) - cls.secs(r)) < 6 for x in near)
-        return hits >= (NET_SAME / 2 if pair else NET_SAME) * len(a)
+        return hits >= NET_SAME * len(a)
 
     @staticmethod
     def outline(q):
@@ -1073,7 +1138,7 @@ class Scanner:
                 days.append(then.strftime("%a %b %-d"))
         return days
 
-    def judge(self, q, sample, done):
+    def judge(self, q, sample, done, nets):
         # Whatever else has been transcribed already counts too.
         everything = self.overs(q["recs"], 0, float("inf"))[:200]
         done = {**self.transcripts(everything), **done} if everything else done
@@ -1084,9 +1149,12 @@ class Scanner:
         radios, before = len(self.speakers(q)), None
         opens, on_time = self.opening(q)
         sure = len(signs) >= 2 or re.search(NET_TALK_OF[NET_OPENS], opening, re.IGNORECASE)
-        if on_time and not signs:  # it takes a while, so only if it matters
+        listed = scheduled(nets, q["freqs"], opens)
+        if on_time and not signs and not listed:  # it takes a while, so only if it matters
             before = self.busy_before(q)
-        if sure:
+        if listed:
+            verdict = "a net, on the operator's list for this time"
+        elif sure:
             verdict = "a net, going by what was said"
         elif signs or (on_time and (radios >= 8 or before)):
             verdict = "probably a net, but not certain"
@@ -1094,11 +1162,21 @@ class Scanner:
             verdict = "can't tell: too little of it is transcribed"
         else:
             verdict = "no sign of a net in what was transcribed"
-        names = collections.Counter(NET_NAME.findall(text)).most_common(3)
+        # Its opening names it best, on any of its frequencies; later talk may
+        # be about other nets.
+        until = (opens + 600) * 1e9
+        copies = self.overs(q["copies"], opens, opens + 600)[:200]
+        said = [t for r, t in heard if r["start_ns"] < until]
+        if copies and not listed:
+            also = self.texts(copies, self.transcripts(copies))
+            said += [t for _, t in also]
+        names = [n for t in said for n in NET_NAME.findall(t) if re.search("[A-Za-z]{2}.* ", n)]
+        names = [n for n, _ in collections.Counter(names).most_common(3)]
         out = {
             **self.outline(q),
             "verdict": verdict,
-            "names_heard": [n for n, _ in names],
+            "name": listed or (names[0] if names else None),
+            "other_names_heard": names[1:] or None,
             "net_talk_heard": signs,
             "opened_about": local(-(-(opens - 300) // 1800) * 1800000) if on_time else None,
             "also_busy_at_this_time_on": before,
@@ -1421,11 +1499,12 @@ and go by its verdict. Say "probably" or "I can't tell" when it does. Say there 
 when find_nets found nothing in that window, and say it's as far as the scanner heard.
 - "Any nets last night?" asks for all of them: name every one in "nets", each with its own \
 frequency and time, in up to 60 words.
-- Which nets there are on some day, or when a net is: that is a schedule. Give every match from \
-the operator's list below, without a lookup. find_nets is for whether one was really on.
+- Which nets there are on some day, or when a net is: that is a schedule. Read out that day's \
+whole line of the operator's list below, without a lookup. "Any nets tonight?" means today's line, \
+from now on; before 5 AM say which day you mean. find_nets is for whether one was really on.
 - Each entry find_nets gives is one conversation: keep its frequency, times and name together, \
-and name every net it found. "names_heard" comes from rough transcripts; correct it from the \
-operator's list below if there is one. Several frequencies in one entry are linked repeaters.
+and name every net it found. A net without a name is given by frequency and \
+time. Names come from rough transcripts. Several frequencies in one entry are linked repeaters.
 - Say which day or evening you mean when it isn't the one they asked about.
 - APRS (position and weather packets) is on 144.39. Winlink is email by packet, on other \
 frequencies: use winlink_activity. A beacon that mentions Winlink isn't Winlink traffic.
@@ -1659,12 +1738,11 @@ class Agent:
     # -- turns --
 
     def system(self, reminder=""):
-        try:
-            with open(NOTES) as f:
-                notes = f"\nAbout this station, from its operator:\n{f.read().strip()}\n"
-        except OSError:
-            notes = ""
-        text = PROMPT.format(station=STATION, node=NODE, silent=SILENT, notes=notes, mhz=NODE_MHZ)
+        about, nets = notes()
+        extra = f"\nAbout this station, from its operator:\n{about}\n" if about else ""
+        if nets:
+            extra += f"\nThe operator's list of nets, by day:\n{schedule(nets)}\n"
+        text = PROMPT.format(station=STATION, node=NODE, silent=SILENT, notes=extra, mhz=NODE_MHZ)
         text += f"\nNow: {datetime.datetime.now():%A %Y-%m-%d %H:%M} local time.\n"
         now = time.monotonic()
         ids = [f"{c} {duration(now - t)} ago" for c, t in self.calls.items()]

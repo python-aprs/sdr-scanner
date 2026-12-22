@@ -41,7 +41,7 @@ Here nothing is sent between overs, and the Pi only waits on HTTP.
 - It looks things up in the scanner's web API, with a login. So it tells
   anyone on the air about recordings that the web page may keep behind a login.
   Transcribing is limited to 10 minutes of audio a question and
-  30 a session, for the site's data cap: about 2 MB a minute.
+  30 a session, for the site's data cap: about 1 MB a minute.
 
 ## Nets and other traffic
 
@@ -142,8 +142,13 @@ fail unless the scanner shows them to everyone.
 is, and read again for every question. It is the place for local nets:
 
 ```
-Nets: Example ARC net, Mondays 8 PM, 147.26 (N7DEM).
+net: Example ARC | Mon Wed | 20:00 | 147.26
+net: Example Traffic Net | daily | 19:30 | 146.72 and 147.04
 ```
+
+Days are `Mon` to `Sun`, `weekdays` or `daily`. The assistant gets such lines
+sorted by day, and `find_nets` names a net from them. Other lines are passed
+on as they are.
 
 ## Try it off the air
 
