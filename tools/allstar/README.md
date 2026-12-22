@@ -152,3 +152,8 @@ report took 36 s of CPU and the scanner dropped samples.
 
 `*84` puts Dire Wolf and a Winlink RMS gateway on the node, and `*85` takes
 them off. See [winlink/README.md](winlink/README.md).
+
+## One-time codes
+
+Commands that link nodes, turn packet mode on or make phone calls can require
+a one-time code. See [otp/README.md](otp/README.md).

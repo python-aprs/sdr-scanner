@@ -1,0 +1,16 @@
+#!/bin/sh
+# What the node says when it refuses a code, made once with pico2wave.
+set -e
+out=/usr/local/share/radio-otp
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+say() {
+    pico2wave -l en-US -w "$tmp/t.wav" "$2"
+    sox "$tmp/t.wav" -r 8000 -c 1 -b 16 "$out/$1.wav" gain -n -4
+    chmod 644 "$out/$1.wav"
+}
+say bad "Code not accepted."
+say clock "Code not accepted. The clock is not set, so use a backup code."
+say locked "Too many wrong codes. Codes are locked for now."
+say unknown "Unknown command."
+say error "The code check failed."
