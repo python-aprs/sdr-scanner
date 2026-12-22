@@ -1,0 +1,152 @@
+--- a/addons/chan_mobile.c	2026-12-22 02:15:21
++++ b/addons/chan_mobile.c	2026-12-22 02:15:21
+@@ -78,7 +78,10 @@
+ #define MBL_CONFIG "chan_mobile.conf"
+ #define MBL_CONFIG_OLD "mobile.conf"
+ 
+-#define DEVICE_FRAME_SIZE 48
++#define DEVICE_FRAME_SIZE 48		/* until the first packet of a call shows the real size */
++#define DEVICE_FRAME_SIZE_MAX 240
++#define TX_QUEUE_MAX 1920			/* 120 ms of 8 kHz slin waiting for the radio */
++#define TX_QUEUE_START 640			/* 40 ms queued before sending starts */
+ #define DEVICE_FRAME_FORMAT ast_format_slin
+ #define CHANNEL_FRAME_SIZE 80
+ 
+@@ -131,7 +134,13 @@
+ 	int rfcomm_port;				/* rfcomm port number */
+ 	int rfcomm_socket;				/* rfcomm socket descriptor */
+ 	char rfcomm_buf[256];
+-	char io_buf[CHANNEL_FRAME_SIZE + AST_FRIENDLY_OFFSET];
++	char io_buf[DEVICE_FRAME_SIZE_MAX + AST_FRIENDLY_OFFSET];
++	int sco_frame_size;					/* SCO packet size seen on this call */
++	char tx_queue[TX_QUEUE_MAX];				/* audio waiting to go out, one packet per packet received */
++	int tx_queued;
++	int tx_started;
++	unsigned int tx_underruns;
++	unsigned int tx_dropped;
+ 	struct ast_smoother *bt_out_smoother;			/* our bt_out_smoother, for making 48 byte frames */
+ 	struct ast_smoother *bt_in_smoother;			/* our smoother, for making "normal" CHANNEL_FRAME_SIZEed byte frames */
+ 	int sco_socket;					/* sco socket descriptor */
+@@ -857,6 +866,11 @@
+ 	else
+ 		pvt->do_alignment_detection = 0;
+ 
++	pvt->sco_frame_size = DEVICE_FRAME_SIZE;
++	pvt->tx_queued = 0;
++	pvt->tx_started = 0;
++	pvt->tx_underruns = 0;
++	pvt->tx_dropped = 0;
+ 	ast_smoother_reset(pvt->bt_out_smoother, DEVICE_FRAME_SIZE);
+ 	ast_smoother_reset(pvt->bt_in_smoother, CHANNEL_FRAME_SIZE);
+ 	ast_dsp_digitreset(pvt->dsp);
+@@ -1037,6 +1051,7 @@
+ 	pvt = ast_channel_tech_pvt(ast);
+ 
+ 	ast_debug(1, "[%s] hanging up device\n", pvt->id);
++	ast_log(LOG_NOTICE, "[%s] call audio: %u send underruns, %u bytes dropped\n", pvt->id, pvt->tx_underruns, pvt->tx_dropped);
+ 
+ 	ast_mutex_lock(&pvt->lock);
+ 	ast_channel_set_fd(ast, 0, -1);
+@@ -1106,6 +1121,49 @@
+ 	return 0;
+ }
+ 
++/* Send exactly one SCO packet. Called once per packet received, because both
++ * directions of the link run on the same clock. Writing whole 20 ms frames at
++ * once overruns controllers that buffer only a packet or two. */
++static void tx_queue_send(struct mbl_pvt *pvt)
++{
++	char out[DEVICE_FRAME_SIZE_MAX];
++	int len = pvt->sco_frame_size;
++
++	if (!pvt->tx_started && pvt->tx_queued >= TX_QUEUE_START) {
++		pvt->tx_started = 1;
++	}
++	if (pvt->tx_started && pvt->tx_queued >= len) {
++		memcpy(out, pvt->tx_queue, len);
++		pvt->tx_queued -= len;
++		memmove(pvt->tx_queue, pvt->tx_queue + len, pvt->tx_queued);
++	} else {
++		if (pvt->tx_started) {
++			pvt->tx_started = 0;
++			pvt->tx_underruns++;
++		}
++		memset(out, 0, len);
++	}
++	sco_write(pvt->sco_socket, out, len);
++}
++
++static void tx_queue_add(struct mbl_pvt *pvt, const char *data, int len)
++{
++	int over;
++
++	if (len > TX_QUEUE_MAX) {
++		data += len - TX_QUEUE_MAX;
++		len = TX_QUEUE_MAX;
++	}
++	over = pvt->tx_queued + len - TX_QUEUE_MAX;
++	if (over > 0) {
++		pvt->tx_queued -= over;
++		memmove(pvt->tx_queue, pvt->tx_queue + over, pvt->tx_queued);
++		pvt->tx_dropped += over;
++	}
++	memcpy(pvt->tx_queue + pvt->tx_queued, data, len);
++	pvt->tx_queued += len;
++}
++
+ static struct ast_frame *mbl_read(struct ast_channel *ast)
+ {
+ 
+@@ -1134,7 +1192,7 @@
+ 	pvt->fr.data.ptr = pvt->io_buf + AST_FRIENDLY_OFFSET;
+ 
+ 	do {
+-		if ((r = read(pvt->sco_socket, pvt->fr.data.ptr, DEVICE_FRAME_SIZE)) == -1) {
++		if ((r = read(pvt->sco_socket, pvt->fr.data.ptr, DEVICE_FRAME_SIZE_MAX)) == -1) {
+ 			if (errno != EAGAIN && errno != EINTR) {
+ 				ast_debug(1, "[%s] read error %d, going to wait for new connection\n", pvt->id, errno);
+ 				close(pvt->sco_socket);
+@@ -1144,6 +1202,22 @@
+ 			goto e_return;
+ 		}
+ 
++		/* SCO is packet based: a short read loses the rest of the packet, and
++		 * packets must be sent at the size the link negotiated (ASTERISK-29606). */
++		if (r != pvt->sco_frame_size && r >= 24 && !(r & 1)) {
++			ast_log(LOG_NOTICE, "[%s] SCO packet size is %d bytes\n", pvt->id, r);
++			pvt->sco_frame_size = r;
++		}
++
++		if (r <= 0) {
++			/* 0 is end of file: the link is gone */
++			close(pvt->sco_socket);
++			pvt->sco_socket = -1;
++			ast_channel_set_fd(ast, 0, -1);
++			goto e_return;
++		}
++		tx_queue_send(pvt);
++
+ 		pvt->fr.datalen = r;
+ 		pvt->fr.samples = r / 2;
+ 
+@@ -1168,7 +1242,6 @@
+ {
+ 
+ 	struct mbl_pvt *pvt = ast_channel_tech_pvt(ast);
+-	struct ast_frame *f;
+ 
+ 	ast_debug(3, "*** mbl_write\n");
+ 
+@@ -1180,10 +1253,8 @@
+ 		CHANNEL_DEADLOCK_AVOIDANCE(ast);
+ 	}
+ 
+-	ast_smoother_feed(pvt->bt_out_smoother, frame);
+-
+-	while ((f = ast_smoother_read(pvt->bt_out_smoother))) {
+-		sco_write(pvt->sco_socket, f->data.ptr, f->datalen);
++	if (pvt->sco_socket != -1) {
++		tx_queue_add(pvt, frame->data.ptr, frame->datalen & ~1);
+ 	}
+ 
+ 	ast_mutex_unlock(&pvt->lock);
