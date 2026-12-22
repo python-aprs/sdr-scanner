@@ -53,6 +53,7 @@ class World:
         self.overs, self.replies, self.chats, self.spoken = [], [], [], []
         self.transcripts, self.asked, self.down = {}, [], False
         self.summed = []
+        self.nets = []
         self.summary = {
             "summary": "Dan asked about the net.",
             "people": [
@@ -128,6 +129,8 @@ class World:
             if "before_id" in q:
                 rows = rows[[r["id"] for r in rows].index(int(q["before_id"])) + 1 :]
             return {"items": rows[: int(q["limit"])]}
+        if path == "nets":
+            return {"nets": self.nets, "maybe": []}
         if path == "winlink":
             assert q["empty"] == "true"
             row = {"start_ns": NOW_NS, "freq_hz": 144.92e6, "refused": False}
@@ -440,6 +443,42 @@ def test_the_operators_list_of_nets(va, world, eight):
     va.Agent().answer("W7DG, which nets are on?")
     system = world.chats[-1]["messages"][0]["content"]
     assert want in system and "Coffee is on." in system
+
+
+def test_the_scanners_list_of_nets(va, world, eight):
+    at, evening = eight
+    ms = int(at.timestamp() * 1000)
+    week = {"due_ms": ms - 7 * 86400000, "start_ms": None, "end_ms": None, "overs": 0}
+    net = {
+        "id": 1,
+        "name": "County ACS",
+        "is_net": True,
+        "days": 1 << at.weekday(),
+        "start_min": 20 * 60,
+        "freqs": [147.26e6],
+        "talkgroup": None,
+        "on_now": False,
+        "next_ms": ms + 7 * 86400000,
+        "sessions": [
+            {"due_ms": ms, "start_ms": ms, "end_ms": ms + 900000, "overs": 40, "heard": "yes"},
+            {**week, "heard": "no"},
+        ],
+    }
+    world.nets = [net, {**net, "name": "Music", "is_net": False, "freqs": [147.24e6]}]
+    with open(va.NOTES, "w") as f:
+        f.write("net: Same one | daily | 20:00 | 147.26\nnet: Another | daily | 21:00 | 146.96\n")
+    s = va.Scanner()
+    assert [n["name"] for n in s.known_nets()] == ["County ACS", "Another"]
+    assert s.known_nets()[0]["days"] == {at.weekday()}
+    for name in ("the county net", "147.26"):
+        [got] = s.net_history(name)
+        assert [x["result"] for x in got["sessions"]] == ["heard", "not heard"]
+        assert got["sessions"][0]["overs"] == 40 and "from" not in got["sessions"][1]
+    with pytest.raises(ValueError):
+        s.net_history("nothing")
+    va.TOKEN = ""
+    world.recs = talk_at(at)
+    assert va.Scanner().find_nets(**evening)["nets"][0].startswith("County ACS on 147.26")
 
 
 def test_a_name_from_the_opening(va, world, eight):

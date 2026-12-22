@@ -68,6 +68,9 @@ What it gets wrong shows in `journalctl -u voice-agent`: each question, lookup
 and answer. How to handle a kind of question belongs in `PROMPT`; facts about
 local nets belong in `notes.txt` (below).
 
+The regular nets come from the scanner's Nets page, with the dates each was
+heard or missed. A net that is only in `notes.txt` counts as well.
+
 ## Memory
 
 Conversations are kept word for word in `/var/lib/voice-agent/memory.sqlite`
@@ -139,7 +142,8 @@ ask for transcripts. Without it, lookups of recordings, packets and transcripts
 fail unless the scanner shows them to everyone.
 
 `/etc/voice-agent/notes.txt`, if there is one, is given to the model as it
-is, and read again for every question. It is the place for local nets:
+is, and read again for every question. Without the scanner's Nets page, it can
+list the local nets:
 
 ```
 net: Example ARC | Mon Wed | 20:00 | 147.26

@@ -673,6 +673,7 @@ class Scanner:
 
     def __init__(self):
         self.transcribed = 0.0  # s of audio this session
+        self.nets, self.nets_read = [], float("-inf")
 
     def get(self, path, **params):
         q = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
@@ -1000,7 +1001,7 @@ class Scanner:
         listen = [r for sample in samples[:NET_LOOK] for r in sample]
         done = self.transcribe(listen, NET_LOOK * NET_LISTEN) if listen else {}
         found = sorted(zip(long, samples, strict=False), key=lambda x: x[0]["start_ms"])
-        known = notes()[1]
+        known = self.known_nets()
         found = [self.judge(q, sample, done, known) for q, sample in found]
         nets = [x for x in found if "a net," in x["verdict"]]
         return {
@@ -1015,6 +1016,79 @@ class Scanner:
             or "none long enough to be a net; the scanner hears only what it covers and receives",
             "more_not_checked": [self.outline(q) for q in long[NET_LIST:]][:6],
         }
+
+    def net_list(self):
+        """The scanner's Nets page: [] if it has none, or doesn't answer."""
+        if time.monotonic() - self.nets_read > 60:
+            self.nets_read = time.monotonic()
+            try:
+                self.nets = self.get("nets")["nets"]
+            except (Unavailable, ValueError, KeyError) as e:
+                log.info("no list of nets: %s", e)
+                self.nets = []
+        return self.nets
+
+    def known_nets(self):
+        """The nets on the Nets page, and those only in the operator's notes."""
+        known = []
+        for n in self.net_list():
+            if not n["name"] or n.get("is_net") is False:
+                continue
+            mhz = [round(f / 1e6, 4) for f in n["freqs"]]
+            where = " and ".join(f"{f:g}" for f in mhz)
+            if n.get("talkgroup"):
+                where += f", DMR {n.get('talkgroup_name') or n['talkgroup']}"
+            at = datetime.time(*divmod(n["start_min"] % 1440, 60))
+            days = {i for i in range(7) if n["days"] >> i & 1}
+            known.append({"name": n["name"], "days": days, "at": at, "where": where, "mhz": mhz})
+        for n in notes()[1]:
+            same = (k for k in known if k["at"] == n["at"] and set(k["mhz"]) & set(n["mhz"]))
+            if not next(same, None):
+                known.append(n)
+        return known
+
+    @tool(
+        "The past dates of a regular net: when it was heard, for how long, and when it was "
+        "missed. For whether or when a net ran; for what was said, call what_was_said with the "
+        "frequency and times from here.",
+        required=["name"],
+        name=string("The net's name, or part of it, or its frequency, such as 146.88"),
+    )
+    def net_history(self, name):
+        want = re.findall(r"[a-z0-9.]+", name.lower())
+        want = [w for w in want if w not in ("net", "the")]
+        hits = []
+        for n in self.net_list():
+            mhz = [f"{f / 1e6:.3f}" for f in n["freqs"]]
+            if want and all(w in " ".join([(n["name"] or "").lower(), *mhz]) for w in want):
+                hits.append((n, mhz))
+        if not hits:
+            raise ValueError("no such net is on the scanner's list; try find_nets")
+        heard = {
+            "yes": "heard",
+            "little": "only a little heard",
+            "no": "not heard",
+            "off": "unknown, the scanner was off",
+        }
+        return [
+            {
+                "name": n["name"],
+                "mhz": mhz,
+                "on_now": n.get("on_now"),
+                "next": local(n["next_ms"]) if n.get("next_ms") else None,
+                "sessions": [
+                    {"due": local(x["due_ms"]), "result": heard.get(x["heard"], x["heard"])}
+                    | (
+                        {"from": local(x["start_ms"]), "until": local(x["end_ms"])}
+                        | {"overs": x["overs"]}
+                        if x["heard"] in ("yes", "little") and x.get("start_ms")
+                        else {}
+                    )
+                    for x in n["sessions"][:8]
+                ],
+            }
+            for n, mhz in hits[:3]
+        ]
 
     def conversations(self, since, until, hz=None):
         """The long conversations that touch a window. The scanner's own QSOs
@@ -1511,7 +1585,8 @@ time, in up to 60 words. Leave out the frequencies when there are more than thre
 they can ask for them. Don't count them.
 - Which nets there are on some day, or when a net is: that is a schedule. Read out that \
 day's whole line of the operator's list below in the same way, without a lookup. For "any nets \
-tonight?" or "today?" read out the line "Still to come today and tonight". find_nets is for whether one was really on.
+tonight?" or "today?" read out the line "Still to come today and tonight". \
+For whether a net on that list was on, or when, call net_history. find_nets is for others, and for "any nets last night?".
 - Each entry find_nets gives is one conversation: keep its frequency, times and name together, \
 and name every net it found. A net without a name is given by frequency and \
 time. Names come from rough transcripts. Several frequencies in one entry are linked repeaters.
@@ -1748,7 +1823,7 @@ class Agent:
     # -- turns --
 
     def system(self, reminder=""):
-        about, nets = notes()
+        about, nets = notes()[0], self.scanner.known_nets()
         extra = f"\nAbout this station, from its operator:\n{about}\n" if about else ""
         if nets:
             extra += f"\nThe operator's list of nets, by day:\n{schedule(nets)}\n"
