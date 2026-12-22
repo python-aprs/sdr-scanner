@@ -121,6 +121,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: sudo apt-get install -y sox
+      - run: sudo apt-get update && sudo apt-get install -y sox
       - run: uvx ruff format --line-length 100 --check voice-agent tests
       - run: uvx pytest -v tests
