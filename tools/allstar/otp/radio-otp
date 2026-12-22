@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""One-time codes for the node's DTMF commands.
+
+    radio-otp check <digits>       run by Asterisk: 6-digit code + command
+    radio-otp setup                (root) first user, then lock
+    radio-otp add <name>           (root) give someone codes of their own
+    radio-otp remove <name>        (root) their codes stop working
+    radio-otp backup <name>        (root) print a fresh list of backup codes
+    radio-otp lock | unlock        (root) require codes, or stop requiring them
+    radio-otp status
+
+On the air: *88, the code, the command: `*88 123456 84`. The code is the one
+an authenticator app shows (TOTP: SHA-1, 6 digits, 30 s), or the next one on
+the printed backup list (HOTP), which works when the clock is wrong. Everyone
+can hear the digits, so a code is accepted once, and only the command keyed
+with it runs. Wrong codes lock all codes out for a while. Nobody keys who they
+are: the code tells, and the log (`journalctl -t radio-otp`) says who ran what.
+
+`check` prints one word for the dialplan (see extensions.conf):
+
+    ok            accepted; the command has been started
+    patch <n>     accepted; the dialplan goes on to speed dial <n>
+    unknown       no such command (the code isn't used up)
+    bad           wrong or used code
+    clock         wrong code, and the clock isn't set: use a backup code
+    locked        too many wrong codes
+    error         not set up, or the state can't be saved: nothing is accepted
+"""
+
+import base64
+import configparser
+import ctypes
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import syslog
+import time
+
+CONF = os.environ.get("RADIO_OTP_CONF", "/etc/radio-otp.conf")
+# Secret, last code used. Written only when a code is accepted.
+STATE_DIR = os.environ.get("RADIO_OTP_STATE", "/var/lib/radio-otp")
+# Wrong-code count, in memory (see radio-otp.tmpfiles).
+RUN_DIR = os.environ.get("RADIO_OTP_RUN", "/run/radio-otp")
+SYNCED = os.environ.get("RADIO_OTP_SYNCED", "/run/systemd/timesync/synchronized")
+# Read at the end of the node's stanza in rpt.conf; present = codes required.
+LOCK_CONF = os.environ.get("RADIO_OTP_LOCK", "/etc/asterisk/custom/radio-otp-lock.conf")
+ASTERISK = "/usr/sbin/asterisk"
+USER = "asterisk"
+FIRST_USER = "masen"
+
+DIGITS = 6
+STEP = 30  # seconds per code
+WINDOW = 1  # codes accepted before and after the current one
+LOOKAHEAD = 3  # how many of the next backup codes are accepted
+BACKUPS = 20  # codes on a printed list
+MAX_WRONG = 5
+LOCKOUT = 300  # seconds; doubles each time, until a right code
+LOCKOUT_MAX = 3600
+
+
+class Error(Exception):
+    pass
+
+
+# ---- codes ----
+
+
+def hotp(key, counter):
+    """RFC 4226."""
+    h = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return f"{(int.from_bytes(h[o : o + 4], 'big') & 0x7FFFFFFF) % 10**DIGITS:0{DIGITS}}"
+
+
+def clock_ok():
+    """Whether the clock has been set since boot. The Pi has no clock battery:
+    after a power cut it starts hours behind until it reaches a time server."""
+    if os.path.exists(SYNCED):
+        return True
+    if "RADIO_OTP_SYNCED" in os.environ:
+        return False
+    try:  # chrony, or a GPS: ask the kernel (5 is TIME_ERROR, unsynchronized)
+        return ctypes.CDLL(None).adjtimex(ctypes.create_string_buffer(512)) in range(5)
+    except (OSError, AttributeError):
+        return False
+
+
+def match_user(state, code, now, synced):
+    """One user's state after accepting `code`, or None if it isn't valid."""
+    if synced:
+        key = base64.b32decode(state["totp_secret"])
+        for step in range(int(now // STEP) - WINDOW, int(now // STEP) + WINDOW + 1):
+            if step > state["totp_last"] and hmac.compare_digest(hotp(key, step), code):
+                return {**state, "totp_last": step}
+    key = base64.b32decode(state["backup_secret"])
+    first = state["backup_next"]
+    for n in range(first, min(first + LOOKAHEAD, BACKUPS)):
+        if hmac.compare_digest(hotp(key, n), code):
+            return {**state, "backup_next": n + 1}
+    return None
+
+
+def match(state, code, now, synced):
+    """(user, state after accepting `code`), or None if it's nobody's."""
+    for name, user in state["users"].items():
+        new = match_user(user, code, now, synced)
+        if new:
+            return name, {**state, "users": {**state["users"], name: new}}
+    return None
+
+
+# ---- files ----
+
+
+def save(path, data):
+    """Replace `path`, on disk before we return: a code whose use isn't
+    recorded could be replayed."""
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.geteuid() == 0:
+        u = pwd.getpwnam(USER)
+        os.chown(tmp, u.pw_uid, u.pw_gid)
+    os.replace(tmp, path)
+    d = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+def state_path():
+    return os.path.join(STATE_DIR, "state.json")
+
+
+def load_state():
+    try:
+        with open(state_path()) as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        raise Error("not set up: run `sudo radio-otp setup`") from None
+    if "users" not in state:  # written before there were several users
+        state = {"users": {FIRST_USER: state}}
+    return state
+
+
+def exclusive():
+    """One check at a time, so one code can't be accepted twice."""
+    f = open(os.path.join(RUN_DIR, "mutex"), "w")
+    if os.geteuid() == 0:
+        u = pwd.getpwnam(USER)
+        os.chown(f.name, u.pw_uid, u.pw_gid)
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+# ---- commands ----
+
+
+def load_commands():
+    cp = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    cp.optionxform = str
+    with open(CONF) as f:
+        cp.read_file(f)
+    return dict(cp["commands"])
+
+
+def find_command(commands, digits):
+    """The argv for `digits`, ["patch", n], or None. `N` at the end of a name
+    is one or more digits, put in place of {N}; `X` is exactly one."""
+    for name, value in commands.items():
+        stem, arg = name.rstrip("NX"), ""
+        if name != stem:
+            arg = digits[len(stem) :]
+            if not digits.startswith(stem) or not arg or (name[-1] == "X" and len(arg) != 1):
+                continue
+        elif digits != name:
+            continue
+        return [w.replace("{N}", arg) for w in shlex.split(value)]
+    return None
+
+
+# ---- check ----
+
+
+def check(digits, now=None, uptime=None, run=None):
+    code, command = digits[:DIGITS], digits[DIGITS:]
+    if not (digits.isascii() and digits.isdigit() and command):
+        return "unknown"
+    argv = find_command(load_commands(), command)
+    if argv is None:
+        return "unknown"
+    now = time.time() if now is None else now
+    if uptime is None:  # not the wall clock, which jumps when it is set
+        uptime = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    with exclusive():
+        state = load_state()
+        path = os.path.join(RUN_DIR, "wrong.json")
+        try:
+            with open(path) as f:
+                wrong = json.load(f)
+        except FileNotFoundError:
+            wrong = {"count": 0, "lockouts": 0, "until": 0}
+        if uptime < wrong["until"]:
+            return "locked"
+        synced = clock_ok()
+        found = match(state, code, now, synced)
+        if found is None:
+            wrong["count"] += 1
+            if wrong["count"] >= MAX_WRONG:
+                wrong["until"] = uptime + min(LOCKOUT * 2 ** wrong["lockouts"], LOCKOUT_MAX)
+                wrong["lockouts"] += 1
+                wrong["count"] = 0
+            save(path, wrong)
+            if wrong["count"] == 0:
+                return "locked"
+            return "bad" if synced else "clock"
+        name, new = found
+        save(state_path(), new)
+        if os.path.exists(path):
+            os.unlink(path)
+    syslog.openlog("radio-otp")
+    syslog.syslog(f"{name}: {command}")
+    if argv[0] == "patch":
+        return " ".join(argv)
+    (run or start)(argv)
+    return "ok"
+
+
+def start(argv):
+    """Run a command on its own: the dialplan waits for our output to close."""
+    subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+# ---- setup ----
+
+
+def reload_node():
+    r = subprocess.run(
+        [ASTERISK, "-rx", "module reload app_rpt.so"], capture_output=True, text=True
+    )
+    if r.returncode != 0:
+        print("Asterisk isn't running; this takes effect when it starts.")
+
+
+def lock():
+    load_state()  # never lock without a secret
+    with open(LOCK_CONF + ".new", "w") as f:
+        f.write("; Written by `radio-otp lock`. `radio-otp unlock` removes it.\n")
+        for table in ("functions", "link_functions", "phone_functions"):
+            f.write(f"{table} = functions-locked\n")
+    os.chmod(LOCK_CONF + ".new", 0o644)
+    os.replace(LOCK_CONF + ".new", LOCK_CONF)
+    reload_node()
+    print("Codes are now required.")
+
+
+def unlock():
+    if os.path.exists(LOCK_CONF):
+        os.unlink(LOCK_CONF)
+    reload_node()
+    print("Codes are no longer required.")
+
+
+def print_backups(name, user):
+    key = base64.b32decode(user["backup_secret"])
+    print(f"\nBackup codes for {name}. Print or copy them now, and use them in order,")
+    print("each once. They work even when the node's clock is wrong.\n")
+    for n in range(BACKUPS):
+        c = hotp(key, n)
+        print(f"  {n + 1:2}.  {c[:3]} {c[3:]}", end="\n" if n % 2 else "    ")
+    print()
+
+
+def new_secret():
+    return base64.b32encode(secrets.token_bytes(20)).decode()
+
+
+def update_users(change):
+    """Read, change and save under the lock, so a code used meanwhile stays used."""
+    with exclusive():
+        state = load_state() if os.path.exists(state_path()) else {"users": {}}
+        change(state["users"])
+        save(state_path(), state)
+
+
+def get_user(users, name):
+    if name not in users:
+        raise Error(f"no user {name}: there is {', '.join(users) or 'nobody'}")
+    return users[name]
+
+
+def enroll(name):
+    """Show a new secret for `name`, and save it once the app gives a right code."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name):
+        raise Error("a name is lowercase letters, digits and dashes")
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    u = pwd.getpwnam(USER)
+    os.chown(STATE_DIR, u.pw_uid, u.pw_gid)
+    if os.path.exists(state_path()) and name in load_state()["users"]:
+        if input(f"{name} already has codes. Replace them? [y/N] ").strip().lower() != "y":
+            print("Nothing changed.")
+            return False
+    user = {
+        "totp_secret": new_secret(),
+        "totp_last": 0,
+        "backup_secret": new_secret(),
+        "backup_next": 0,
+    }
+    label = f"{os.environ.get('RADIO_OTP_NAME', 'KF7HVM radio')} ({name})".replace(" ", "%20")
+    uri = f"otpauth://totp/{label}?secret={user['totp_secret']}"
+    print(f"Add this to {name}'s authenticator app:\n")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", "-m", "2"], input=uri, text=True, check=True)
+    print(f"\nOr type in this key (time-based): {user['totp_secret']}\n")
+    if not clock_ok():
+        print("Warning: this machine's clock isn't set, so app codes won't work yet.")
+    key = base64.b32decode(user["totp_secret"])
+    while True:
+        code = input("Code the app shows now: ").replace(" ", "")
+        step = int(time.time() // STEP)
+        if code in [hotp(key, step + d) for d in range(-WINDOW, WINDOW + 1)]:
+            break
+        print("That doesn't match. Try the next one (Ctrl-C gives up, changing nothing).")
+    update_users(lambda users: users.update({name: user}))
+    print_backups(name, user)
+    return True
+
+
+def setup():
+    if enroll(FIRST_USER):
+        lock()
+
+
+def add(name):
+    if enroll(name):
+        print(f"{name} can use codes now.")
+
+
+def remove(name):
+    def change(users):
+        get_user(users, name)
+        if len(users) == 1:
+            raise Error(f"{name} is the only user: `radio-otp unlock` stops requiring codes")
+        del users[name]
+
+    update_users(change)
+    print(f"{name}'s codes no longer work.")
+
+
+def backup(name):
+    fresh = {"backup_secret": new_secret(), "backup_next": 0}
+    update_users(lambda users: get_user(users, name).update(fresh))
+    print_backups(name, load_state()["users"][name])
+
+
+def status():
+    print("codes required" if os.path.exists(LOCK_CONF) else "codes not required")
+    print("clock set" if clock_ok() else "clock not set: only backup codes work")
+    for name, user in load_state()["users"].items():
+        print(f"{name}: {BACKUPS - user['backup_next']} backup codes left")
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["check"] and len(args) == 2:
+        try:
+            print(check(args[1]), end="")
+        except Exception as e:  # say so on the air, and accept nothing
+            print(f"radio-otp: {type(e).__name__}: {e}", file=sys.stderr)
+            print("error", end="")
+        return 0
+    plain = {"setup": setup, "lock": lock, "unlock": unlock, "status": status}
+    named = {"add": add, "remove": remove, "backup": backup}
+    action = {1: plain, 2: named}.get(len(args), {}).get(args[0] if args else "")
+    if action is None:
+        print(__doc__)
+        return 2
+    if os.geteuid() != 0:
+        print("run with sudo", file=sys.stderr)
+        return 1
+    try:
+        action(*args[1:])
+        return 0
+    except Error as e:
+        print(e, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nNothing changed.")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,2 @@
+# /etc/tmpfiles.d/radio-otp.conf: wrong-code count, in memory
+d /run/radio-otp 0700 asterisk asterisk
