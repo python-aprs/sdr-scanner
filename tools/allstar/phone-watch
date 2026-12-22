@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Log the tethered phone's state, and power-cycle the router's USB if the
+phone is gone.
+
+Run by phone-watch.timer every 30 minutes, as the user with "router" in its
+ssh config. Each run logs one logfmt line to the journal, which shipping to
+Grafana turns into a series: `phone battery=97 status=charging ...`, or
+`phone error=phone` and the action taken.
+
+When the router answers but the phone doesn't, it switches the power of the
+hub's ports off for a few seconds (`hubpower` on the router). The phone, with
+`fastboot oem off-mode-charge 0`, boots whenever its USB power comes on, so on
+a hub that really cuts port power this boots a phone that died or sat on its
+charging screen. The GL-AR750's own hub doesn't: its ports switch together and
+the phone keeps its power, so there it only resets the USB link. HUB names a
+hub that does, if one is fitted. A cycle can take the site's internet down
+for about a minute, so it never runs twice within GAP.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+STATUS = os.environ.get("PHONE_STATUS", "/usr/local/bin/phone-status")
+# Seconds with the power off, the wait before re-checking, the least time
+# between two power cycles.
+OFF, RETRY, GAP = 5, 60, 3 * 3600
+STAMP = "/run/phone-watch/last-cycle"
+# The hub the phone hangs off, by sysfs name.
+HUB = os.environ.get("PHONE_HUB", "1-1")
+CYCLE = f"""
+d=/sys/bus/usb/devices/{HUB}
+dev=/dev/bus/usb/$(printf %03d $(cat $d/busnum))/$(printf %03d $(cat $d/devnum))
+hubpower $dev cycle 0 {OFF}
+"""
+
+
+def log(**kv):
+    print("phone " + " ".join(f"{k}={v}" for k, v in kv.items()), flush=True)
+
+
+def status():
+    try:
+        r = subprocess.run([STATUS], capture_output=True, text=True, timeout=30)
+        return json.loads(r.stdout)
+    except (subprocess.TimeoutExpired, ValueError):
+        return {"error": "router"}
+
+
+def fields(st):
+    if "error" in st:
+        return {"error": st["error"]}
+    out = {"battery": st["battery"]}
+    out["status"] = (
+        "full" if st["full"] else "charging" if st["charging"]
+        else "not_charging" if st["powered"] else "battery"
+    )
+    out["temp_c"] = st["temp_c"]
+    if "lte_dbm" in st:
+        out["lte_dbm"] = st["lte_dbm"]
+    out["uptime_s"] = int(st["uptime_s"])
+    return out
+
+
+def cycled_recently():
+    try:
+        return time.time() - os.path.getmtime(STAMP) < GAP
+    except OSError:
+        return False
+
+
+def cycle():
+    os.makedirs(os.path.dirname(STAMP), exist_ok=True)
+    open(STAMP, "w").close()
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "router", CYCLE]
+    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    ports = " ".join(r.stdout.split()).replace(" ", "_") or "none"
+    return r.returncode, ports
+
+
+def main():
+    st = status()
+    log(**fields(st))
+    if st.get("error") != "phone":
+        return  # fine, or nothing a power cycle would fix
+    time.sleep(RETRY)
+    st = status()
+    if st.get("error") != "phone":
+        log(**fields(st), retry=1)
+        return
+    if cycled_recently():
+        log(error="phone", action="wait", reason="cycled_recently")
+        return
+    rc, ports = cycle()
+    log(error="phone", action="usb_power_cycle", hub=HUB, rc=rc, ports=ports)
+    # Booting and tethering take about 40 s.
+    time.sleep(120)
+    log(**fields(status()), after="usb_power_cycle")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

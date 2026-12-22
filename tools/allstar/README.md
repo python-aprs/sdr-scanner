@@ -145,6 +145,33 @@ sudo install -m 644 phone-status.socket phone-status@.service /etc/systemd/syste
 sudo systemctl daemon-reload && sudo systemctl enable --now phone-status.socket
 ```
 
+### Keeping the phone up
+
+Set the phone to boot whenever it has power: in its bootloader (Power +
+Volume Down), from a computer, `fastboot oem off-mode-charge 0`. It works on a
+Pixel 2 with a locked bootloader. After a power failure the router's USB power
+returning then boots the phone.
+
+`phone-watch`, every 30 minutes from `phone-watch.timer`, logs one line such as
+`phone battery=97 status=charging temp_c=24.5 lte_dbm=-84 uptime_s=600` to
+the journal (in Grafana with LogsQL: `unit:phone-watch.service | unpack_logfmt`).
+If the router answers but the phone doesn't, twice a minute apart, it switches
+the router's USB port power off for 5 seconds, at most once every 3 hours.
+That needs `hubpower` on the router:
+
+```sh
+zig cc -target mips-linux-musl -mcpu=mips32r2+soft_float -Os -static -s -o hubpower hubpower.c
+ssh router 'cat > /usr/bin/hubpower && chmod 755 /usr/bin/hubpower' < hubpower
+sudo install -m 755 phone-watch /usr/local/bin/
+sudo install -m 644 phone-watch.service phone-watch.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now phone-watch.timer
+```
+
+The GL-AR750's hub switches its ports together and doesn't cut their power, so
+there it only resets the USB link, and can't boot a phone that is off. For that,
+put a hub that switches port power (see uhubctl's list) between the router and
+the phone, and set `PHONE_HUB` in the service to its sysfs name, such as `1-1.2`.
+
 Don't use Piper (`asl3-tts`) for speech on a Pi 4 that is also scanning: one
 report took 36 s of CPU and the scanner dropped samples.
 
