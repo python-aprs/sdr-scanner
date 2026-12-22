@@ -55,6 +55,12 @@ enum AdminCmd {
         #[command(subcommand)]
         cmd: AclCmd,
     },
+    /// One-time codes for node commands over the air. People set up their
+    /// own on their Account page.
+    Codes {
+        #[command(subcommand)]
+        cmd: CodesCmd,
+    },
     /// API tokens for scripts (`Authorization: Bearer scn_...`).
     Token {
         #[command(subcommand)]
@@ -81,6 +87,17 @@ enum AclCmd {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(clap::Subcommand)]
+enum CodesCmd {
+    /// Who has codes, and how many backup codes they have left.
+    List,
+    /// Someone's codes stop working.
+    Remove { username: String },
+    /// Take over the codes of accounts of the same name from radio-otp's old
+    /// state file, /var/lib/radio-otp/state.json ("-" for stdin).
+    Import { file: PathBuf },
 }
 
 #[derive(clap::Subcommand)]
@@ -127,6 +144,14 @@ fn time(ns: i64) -> String {
         &c[11..13],
         &c[13..15]
     )
+}
+
+/// A file's text, or stdin's for "-".
+fn read(file: &std::path::Path) -> Result<String> {
+    if file.as_os_str() == "-" {
+        return Ok(std::io::read_to_string(std::io::stdin())?);
+    }
+    std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))
 }
 
 pub fn run(a: AdminArgs) -> Result<()> {
@@ -197,12 +222,7 @@ pub fn run(a: AdminArgs) -> Result<()> {
         AdminCmd::Acl { cmd } => match cmd {
             AclCmd::Export => print!("{}", store.acl()?.to_toml()?),
             AclCmd::Import { file, dry_run } => {
-                let text = if file.as_os_str() == "-" {
-                    std::io::read_to_string(std::io::stdin())?
-                } else {
-                    std::fs::read_to_string(&file)
-                        .with_context(|| format!("reading {}", file.display()))?
-                };
+                let text = read(&file)?;
                 let done = store.import_acl(&Acl::from_toml(&text)?, dry_run)?;
                 for c in &done.changes {
                     println!("{c}");
@@ -218,6 +238,38 @@ pub fn run(a: AdminArgs) -> Result<()> {
                 } else {
                     let what = done.changes.join(", ");
                     store.audit(now_ns(), "cli", "access_imported", &what, "local");
+                }
+            }
+        },
+        AdminCmd::Codes { cmd } => match cmd {
+            CodesCmd::List => {
+                let list = store.code_users()?;
+                if list.is_empty() {
+                    println!("nobody has codes");
+                }
+                for (name, c) in list {
+                    println!(
+                        "{name:<20} set up {}  {} backup codes left",
+                        time(c.created_ns),
+                        c.backup_left
+                    );
+                }
+            }
+            CodesCmd::Remove { username } => {
+                if !store.remove_codes(store.user_named(&username)?.id)? {
+                    bail!("{username} has no codes");
+                }
+                store.audit(now_ns(), "cli", "codes_removed", &username, "local");
+                println!("{username}'s codes no longer work");
+            }
+            CodesCmd::Import { file } => {
+                let (taken, skipped) = store.import_codes(&read(&file)?, now_ns())?;
+                for n in &taken {
+                    store.audit(now_ns(), "cli", "codes_imported", n, "local");
+                    println!("{n}'s codes work here now");
+                }
+                for n in skipped {
+                    println!("skipped {n}: no such account, or it has codes already");
                 }
             }
         },

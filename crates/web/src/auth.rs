@@ -197,6 +197,10 @@ pub static SCHEMA: Schema = Schema {
             up: Up::Sql(crate::accounts::V3),
         },
         Migration {
+            description: "one-time codes for node commands",
+            up: Up::Sql(crate::otp::V4),
+        },
+        Migration {
             description: "the Nets tab, for all who have the Recordings tab",
             up: Up::Sql(crate::accounts::NETS_VIEW),
         },
@@ -831,7 +835,7 @@ mod tests {
     fn those_with_the_recordings_tab_get_the_nets_tab() {
         let mut db = Connection::open_in_memory().unwrap();
         let before = Schema {
-            migrations: &SCHEMA.migrations[..3],
+            migrations: &SCHEMA.migrations[..4],
             ..SCHEMA
         };
         migrate::migrate(&mut db, &before).unwrap();

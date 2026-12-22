@@ -28,6 +28,8 @@
 //! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view` or `ft8.view` for the list without lockouts |
 //! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, and names for the nodes in them (see [`node`]); 404 without `serve --node` (`limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
+//! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (see [`commands`]) |
+//! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number |
 //! | `GET /api/v1/storage` | `admin.storage`: disk usage, budget, free space and what retention deleted |
 //! | `GET /api/v1/egress` | `admin.traffic`: bytes sent per class this month and earlier ones (see [`egress`]) |
 //! | `PATCH /api/v1/channels/{freq_hz}` | `channels.edit` (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
@@ -55,8 +57,11 @@
 //! | `GET /api/v1/auth/tokens` | `account.tokens`: your own; `admin.tokens`: everyone's |
 //! | `POST /api/v1/auth/tokens` | `account.tokens` (+ CSRF): `{"name", "expires_days", "scope": [..]}`, can do no more than you |
 //! | `DELETE /api/v1/auth/tokens/{id}` | `account.tokens` for your own, `admin.tokens` for anyone's (+ CSRF) |
+//! | `GET`/`POST`/`PUT`/`DELETE /api/v1/auth/codes` | session with `node.codes` (+ CSRF): your one-time codes for commands over the air: see, start setting up (`password`), confirm (`code`), remove |
+//! | `POST /api/v1/auth/codes/backup` | the same: a fresh list of backup codes (`password`) |
 //! | `GET /api/v1/admin/access` | `admin.users`: users, groups, the permissions there are and the sign-up settings |
 //! | `POST /api/v1/admin/users`, `PATCH`/`DELETE .../users/{id}`, `PUT .../users/{id}/password` | `admin.users` (+ CSRF) |
+//! | `DELETE /api/v1/admin/users/{id}/codes` | `admin.users` (+ CSRF): someone's one-time codes stop working |
 //! | `POST /api/v1/admin/groups`, `PATCH`/`DELETE .../groups/{name}` | `admin.users` (+ CSRF) |
 //! | `PUT /api/v1/admin/registration` | `admin.users` (+ CSRF): who can sign up, into which groups, how many |
 //! | `GET /api/v1/admin/acl` | `admin.users`: the access file (TOML) |
@@ -76,9 +81,12 @@ mod access;
 pub mod accounts;
 pub mod audio;
 pub mod auth;
+pub mod commands;
 pub mod egress;
 pub mod live;
 pub mod node;
+pub mod node_control;
+pub mod otp;
 pub mod perm;
 pub mod transcribe;
 pub mod ui;
@@ -115,6 +123,7 @@ use access::*;
 use channels::*;
 pub use nets::NetCache;
 use nets::*;
+use node_control::*;
 use packets::*;
 use qsos::*;
 use recordings::*;
@@ -259,6 +268,12 @@ pub struct AppState {
     /// Where the scanner is: nets keep local time, and the machine's clock
     /// may be set to another zone.
     pub time_zone: jiff::tz::TimeZone,
+    /// What people can have the node do; `None` for nothing.
+    pub node_commands: Option<Arc<commands::Commands>>,
+    /// Held while the node is given a command.
+    pub node_turn: Arc<tokio::sync::Mutex<()>>,
+    /// One-time codes being set up.
+    pub pending_codes: node_control::PendingCodes,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -325,6 +340,9 @@ impl AppState {
             node: None,
             nets: Default::default(),
             time_zone: jiff::tz::TimeZone::system(),
+            node_commands: None,
+            node_turn: Default::default(),
+            pending_codes: Default::default(),
         }
     }
 }
@@ -356,6 +374,11 @@ impl Caller {
             Via::Token(t) => format!("token:{}", t.name),
             _ => "-".into(),
         }
+    }
+
+    /// Someone with an account, or their script.
+    fn signed_in(&self) -> bool {
+        matches!(self.via, Via::Session { .. } | Via::Token(_))
     }
 
     fn has(&self, key: &str) -> bool {
@@ -642,6 +665,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/winlink/messages/{mid}", get(winlink_message))
         .route("/api/v1/ft8", get(list_ft8))
         .route("/api/v1/node", get(node::node_status))
+        .route("/api/v1/node/commands", get(list_commands))
+        .route("/api/v1/node/commands/{id}", post(give_command))
         .route(
             "/api/v1/recordings/{id}",
             get(get_recording)
@@ -657,7 +682,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/news-seen", put(set_news_seen))
         .route("/api/v1/auth/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/auth/tokens/{id}", delete(revoke_token))
+        .route(
+            "/api/v1/auth/codes",
+            get(my_codes)
+                .post(start_codes)
+                .put(confirm_codes)
+                .delete(remove_my_codes),
+        )
+        .route("/api/v1/auth/codes/backup", post(fresh_backup_codes))
         .route("/api/v1/admin/access", get(access))
+        .route("/api/v1/admin/users/{id}/codes", delete(remove_codes))
         .route("/api/v1/admin/users", post(create_user))
         .route(
             "/api/v1/admin/users/{id}",

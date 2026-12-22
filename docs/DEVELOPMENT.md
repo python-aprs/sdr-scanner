@@ -239,6 +239,11 @@ route to the tests in `tests.rs`.
 - A token acts for the account that made it, with all its permissions or a
   `scope` of them, and stops when the account does. Tokens made with
   `scanner admin token` have no owner and can do everything.
+- Node commands come from a file (`--node-commands`), and each adds a
+  permission `node.run.<id>`. `node.codes` lets someone set up one-time codes
+  for giving them over the air; `scanner admin codes` lists, removes and
+  imports codes. Their secrets are kept readable in `auth.sqlite`, since
+  checking a code needs them, and are never in the access file.
 - Loading an access file makes the groups match it: groups it leaves out are
   deleted. Users it names get the groups and permissions in it, users it
   leaves out keep theirs, and names with no account here are skipped.

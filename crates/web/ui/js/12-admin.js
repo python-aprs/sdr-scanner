@@ -186,7 +186,8 @@ function adminUsers(el) {
           h('td', { class: 'grow' }, h('strong', {}, u.username), u.callsign ? h('span', { class: 'muted' }, ` ${u.callsign}`) : null,
             u.username === state.session.username ? h('span', { class: 'muted' }, ' (you)') : null),
           h('td', { 'data-label': 'Groups' }, u.groups.join(', ') || h('span', { class: 'muted' }, 'None'),
-            u.permissions.length ? h('span', { class: 'badge', title: u.permissions.join('\n') }, `+${u.permissions.length} own`) : null),
+            u.permissions.length ? h('span', { class: 'badge', title: u.permissions.join('\n') }, `+${u.permissions.length} own`) : null,
+            u.codes ? h('span', { class: 'badge', title: 'Has one-time codes for node commands' }, 'Codes') : null),
           h('td', {}, u.status === 'active' ? h('span', { class: 'badge live' }, 'Active') : h('span', { class: 'badge lock' }, 'Disabled')),
           h('td', { 'data-label': 'Last login' }, when(u.last_login_ns)),
           h('td', { class: 'actions' }, h('button', { type: 'button', class: 'mini', 'aria-expanded': String(open), onclick: () => { editing = open ? null : u.id; render(); } }, open ? 'Close' : 'Edit'))),
@@ -262,6 +263,7 @@ function userEditor(u, data, patch, done) {
       h('div', { class: 'row' },
         active ? confirmButton('Disable account', 'Log out and disable?', act(() => patch(u, { status: 'disabled' })), 'danger')
           : h('button', { type: 'button', onclick: act(() => patch(u, { status: 'active' })) }, 'Enable account'),
+        u.codes ? confirmButton('Turn off codes', 'Stop their codes?', act(() => api(`/admin/users/${u.id}/codes`, { method: 'DELETE' })), 'danger') : null,
         confirmButton('Delete account', 'Delete for good?', act(() => api(`/admin/users/${u.id}`, { method: 'DELETE' })), 'danger'), err)));
 }
 

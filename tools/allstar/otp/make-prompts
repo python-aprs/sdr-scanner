@@ -10,6 +10,7 @@ say() {
     chmod 644 "$out/$1.wav"
 }
 say bad "Code not accepted."
+say denied "Not allowed."
 say clock "Code not accepted. The clock is not set, so use a backup code."
 say locked "Too many wrong codes. Codes are locked for now."
 say unknown "Unknown command."

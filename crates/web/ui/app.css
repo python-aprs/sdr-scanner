@@ -832,3 +832,21 @@ tr.edit-row:hover td { background: none; }
 .access-file p { margin: 0; }
 .access-file label { display: grid; gap: 6px; font-size: 12.5px; }
 .plan { margin: 0 0 10px; padding-left: 18px; font-size: 12.5px; overflow-wrap: anywhere; }
+.qr { display: block; width: min(240px, 100%); background: #fff; border-radius: 6px; }
+.qr path { fill: #000; }
+.otp-key { overflow-wrap: anywhere; }
+.backup-codes { columns: 2; margin: 10px 0; padding-left: 32px; line-height: 1.9; }
+.account details { margin: 10px 0; }
+.account details > summary { cursor: pointer; }
+.account details > .form { margin-top: 10px; }
+.node-state + .panel { margin-bottom: 16px; }
+.account .qr + p { margin-top: 12px; }
+.account .form + button { margin-top: 8px; }
+.node-commands { display: grid; gap: 10px; padding: 14px 16px; }
+.node-commands .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.node-commands input { width: 140px; }
+.node-commands summary { cursor: pointer; }
+.node-commands .kv { margin-top: 0; }
+.node-said { margin: 0; padding: 0 16px 14px; }
+.node-said:empty { display: none; }
+.node-said.ok { color: var(--good); }

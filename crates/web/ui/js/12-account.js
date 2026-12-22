@@ -87,6 +87,7 @@ function viewMyAccount(root) {
         h('dt', {}, 'Groups'), h('dd', {}, s.groups.join(', ') || 'None'),
         h('dt', {}, 'Session ends'), h('dd', {}, s.expires_ns ? dateTimeFmt.format(nsDate(s.expires_ns)) : '–'))));
   root.append(h('div', { class: 'grid two-col account' }, [me, passwordPanel(),
+    can('node.codes') ? codesPanel() : null,
     can('account.tokens') ? tokensPanel(false) : null]));
   return null;
 }
@@ -115,6 +116,83 @@ function passwordPanel() {
   pwMsg, h('div', { class: 'row' }, h('button', { type: 'submit' }, 'Change password')));
   const password = h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Password')), h('div', { class: 'panel-body' }, pwForm));
   return password;
+}
+
+/** One-time codes for giving the node commands over the air. The panel stays
+ * hidden on a scanner without node commands. */
+function codesPanel() {
+  const body = h('div', { class: 'panel-body' });
+  const el = h('section', { class: 'panel', hidden: true },
+    h('div', { class: 'panel-head' }, h('h2', {}, 'One-time codes'), helpLink('codes')), body);
+  const password = () => h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const wrong = (ex) => (ex.status === 401 ? new Error('That isn’t your password.') : ex);
+
+  async function status() {
+    let codes;
+    try { codes = (await api('/auth/codes')).codes; } catch (ex) {
+      if (ex.status !== 404) { el.hidden = false; fill(body, h('p', { class: 'error' }, ex.message)); }
+      return;
+    }
+    el.hidden = false;
+    const about = h('p', { class: 'muted' }, 'For giving the node commands from a radio: key ', h('span', { class: 'mono' }, '*88'), ', a code, then the command. Each code works once.');
+    if (!codes) { fill(body, about, start('Set up codes')); return; }
+    fill(body, about,
+      h('p', {}, `Set up ${dateTimeFmt.format(nsDate(codes.created_ns))}. ${codes.backup_left} backup code${codes.backup_left === 1 ? '' : 's'} left.`),
+      h('details', {}, h('summary', {}, 'New backup codes'), backups()),
+      h('details', {}, h('summary', {}, 'Move to another phone'), start('Set up again')),
+      h('div', { class: 'row' }, confirmButton('Turn off', 'Stop all your codes?', async () => { await api('/auth/codes', { method: 'DELETE' }); status(); }, 'danger')));
+  }
+
+  function start(label) {
+    const pw = password();
+    return accountForm(label, [h('label', {}, 'Your password', pw)], async () => {
+      try { scan(await api('/auth/codes', { method: 'POST', body: { password: pw.value } })); } catch (ex) { pw.value = ''; throw wrong(ex); }
+    });
+  }
+
+  function scan(r) {
+    const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', required: true, maxlength: 7 });
+    fill(body,
+      h('p', {}, 'Scan this with an authenticator app, or ', h('a', { href: r.uri }, 'open it in the app on this device'), '.'),
+      qrCode(r.qr),
+      h('p', { class: 'muted' }, 'Or type in this key (time-based): ', h('code', { class: 'otp-key' }, r.secret.replace(/(.{4})(?=.)/g, '$1 '))),
+      accountForm('Finish', [h('label', {}, 'Code the app shows now', code)], async () => {
+        try { list((await api('/auth/codes', { method: 'PUT', body: { code: code.value } })).backup_codes); } catch (ex) { code.value = ''; code.focus(); throw ex; }
+      }),
+      h('button', { type: 'button', onclick: status }, 'Cancel'));
+    code.focus();
+  }
+
+  function backups() {
+    const pw = password();
+    return accountForm('Make a new list', [h('label', {}, 'Your password (the old list stops working)', pw)], async () => {
+      try { list((await api('/auth/codes/backup', { method: 'POST', body: { password: pw.value } })).backup_codes); } catch (ex) { pw.value = ''; throw wrong(ex); }
+    }, { primary: false });
+  }
+
+  function list(codes) {
+    fill(body, h('p', {}, h('strong', {}, 'Your backup codes. '), 'Print or copy them now; they aren’t shown again. Use them in order, each once. They work even when the node’s clock is wrong.'),
+      h('ol', { class: 'backup-codes mono' }, codes.map((c) => h('li', {}, `${c.slice(0, 3)} ${c.slice(3)}`))),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', onclick: status }, 'I have them')));
+  }
+
+  status();
+  return el;
+}
+
+/** A QR code from rows of "0" and "1", dark on white in either theme. */
+function qrCode(rows) {
+  const n = rows.length, quiet = 4, size = n + 2 * quiet;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+  svg.setAttribute('class', 'qr');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'QR code for an authenticator app');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', rows.map((row, y) => [...row].map((c, x) => (c === '1' ? `M${x + quiet} ${y + quiet}h1v1h-1z` : '')).join('')).join(''));
+  svg.append(path);
+  return svg;
 }
 
 /** Your API tokens, or everyone’s to look over and revoke. */

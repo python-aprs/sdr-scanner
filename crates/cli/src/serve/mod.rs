@@ -143,6 +143,8 @@ pub struct ServeOptions<'a> {
     pub insecure_cookies: bool,
     /// Header with the visitor's address, from a proxy on this machine.
     pub client_ip_header: Option<String>,
+    /// What people can have the AllStarLink node do.
+    pub node_commands: Option<PathBuf>,
     /// Mistral model for transcripts (on when there's an API key).
     pub transcribe_model: String,
     /// Mistral chat model for QSO summaries.

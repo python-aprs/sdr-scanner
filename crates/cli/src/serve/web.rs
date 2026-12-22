@@ -79,6 +79,12 @@ impl Web {
             .map(|h| h.parse())
             .transpose()
             .context("--client-ip-header")?;
+        state.node_commands = o
+            .node_commands
+            .as_deref()
+            .map(|p| scanner_web::commands::Commands::load(p).map(Arc::new))
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("--node-commands: {e}"))?;
         state.spectrum = web.spectrum.clone();
         state.channels = channels.list.clone();
         state.settings = Some(channels.settings.clone());

@@ -81,6 +81,7 @@ Useful `serve` flags:
 | `--background-secs` | 300 | comb guard: channels learn steady interference over this long and must rise above it to open; 0 to turn off |
 | `--kiss` | off | e.g. `127.0.0.1:8001`: decoded APRS/packet frames as KISS over TCP |
 | `--feed` | off | e.g. `127.0.0.1:8002`: a transmitter next to the antenna (an AllStarLink node) pauses the scanner while it is keyed and sends its own channel's audio; see [tools/allstar](tools/allstar/README.md) |
+| `--node-commands` | off | what people can have the node do, by permission: buttons on the Node page, and one-time codes over the air; see [tools/allstar/otp](tools/allstar/otp/README.md) |
 | `--lna`, `--gr` | 3, 40 | RSP1A gain; use 9 and 59 near a strong transmitter |
 
 `scanner <command> --help` lists the rest.
