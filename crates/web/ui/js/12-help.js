@@ -47,6 +47,7 @@ const HELP = [
       { dl: [
         ['[Live](#/live)', 'The spectrum and waterfall, what is on the air right now, live audio and the newest recordings.'],
         ['[Recordings](#/recordings)', 'Every transmission recorded, with filters, a timeline, and conversations grouped as QSOs.'],
+        ['[Nets](#/nets)', 'Scheduled nets, and what was heard each time one was due.'],
         ['[Packets](#/packets)', 'Decoded APRS and other AX.25 packets.'],
         ['[FT8](#/ft8)', 'FT8 messages decoded on 144.174 MHz.'],
         ['[Channels](#/channels)', 'Every frequency the scanner watches: repeaters, simplex channels and the grid between them.'],
@@ -174,6 +175,28 @@ const HELP = [
         'An admin can **Summarize** a transcribed QSO: a short overview of who was on and what about.',
       ] },
       { tip: 'Speech to text is automatic and makes mistakes, especially with callsigns and weak signals. Check the audio before you rely on it.' },
+    ],
+  },
+  {
+    id: 'nets', title: 'Nets',
+    blocks: [
+      'A net is a scheduled gathering on the air, usually with a net control station taking check-ins. [Nets](#/nets) lists the ones known here, and what the scanner heard each time they were due over the last five weeks.',
+      { dl: [
+        ['Known nets', 'Nets someone has named, the next one first.'],
+        ['Might be nets', 'Found in the recordings: the same channel is in conversation at the same time on the same weekday, at least three weeks and three times in four. Some are nets, others are friends who meet every week.'],
+        ['The squares', 'One for each time it was due, oldest first. Filled: heard. Half filled: only a few calls. Empty: nothing heard. Dashed: the scanner wasn’t recording.'],
+      ] },
+      { h: 'Finding one you missed' },
+      { ul: [
+        'Open a net to see its sessions one above the other on the same time scale. The two lines mark when it is due and when it usually ends.',
+        '▶ plays a session straight through with the quiet left out. Click anywhere on its bars to start from there.',
+        '**Calls** lists each call, with what was said where it has been transcribed.',
+      ] },
+      { h: 'Admins' },
+      { ul: [
+        '**Save as a net** gives a find its name; **Not a net** takes it off the list. **Transcribe opening** turns the first two minutes into text, which is usually enough to tell what it is.',
+        '**Transcribe each session automatically** transcribes a net as it is heard, up to its usual length. Each one costs money and data, so the page shows about how much audio a week it sends.',
+      ] },
     ],
   },
   {
@@ -331,6 +354,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what only admins can use.
 const NEWS = [
+  { date: '2026-12-22', title: 'Nets', help: 'nets', prs: [97],
+    text: 'A new Nets page lists the nets heard here and, for each, what was recorded every time it was due, lined up week by week and ready to play. It also points out conversations that repeat at the same time each week and may be nets nobody has named yet. A known net can be transcribed automatically.' },
   { date: '2026-12-16', title: 'Fits on a phone', help: 'start', prs: [88, 89],
     text: 'On a phone nothing needs sideways scrolling any more. All the tabs show, on two lines when they don’t fit on one. Packets, Channels, FT8, the Node page and API tokens list each row as a block that fits the screen. When many stations are on the air at once, the live calls at the bottom scroll in their own short list instead of covering the waterfall.' },
   { date: '2026-12-15', title: 'AllStar node page', help: 'node', prs: [86],

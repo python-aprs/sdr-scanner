@@ -67,7 +67,7 @@ function route() {
   }
   if (KEPT.includes(name)) keepQuery(name, query || '');
   const params = new URLSearchParams(query || '');
-  const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, help: viewHelp, news: viewNews };
+  const views = { live: viewLive, recordings: viewRecordings, nets: viewNets, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, help: viewHelp, news: viewNews };
   const fn = views[name] || viewLive;
   state.view = views[name] ? name : 'live';
   document.querySelectorAll('.top [data-view]').forEach((a) => {

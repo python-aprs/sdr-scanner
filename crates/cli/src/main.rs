@@ -301,6 +301,10 @@ struct ServeArgs {
     /// Mistral chat model for QSO summaries (the Summarize button).
     #[arg(long, default_value = scanner_web::transcribe::DEFAULT_SUMMARY_MODEL)]
     summary_model: String,
+    /// Time zone of the scanner's site, such as America/Los_Angeles: the
+    /// Nets page keeps local time. Default: the system's.
+    #[arg(long, value_parser = nets::time_zone)]
+    time_zone: Option<jiff::tz::TimeZone>,
 }
 
 /// Radio settings for `serve --source sdrplay|airspy`.
@@ -670,6 +674,10 @@ fn main() -> Result<()> {
                 insecure_cookies: a.insecure_cookies,
                 transcribe_model: a.transcribe_model.clone(),
                 summary_model: a.summary_model.clone(),
+                time_zone: a
+                    .time_zone
+                    .clone()
+                    .unwrap_or_else(jiff::tz::TimeZone::system),
                 scanner: a.tuning.scanner_config(&profile),
                 plan: &plan.slots,
                 span: (profile.span.start.0, profile.span.stop.0),

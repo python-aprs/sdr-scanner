@@ -15,6 +15,7 @@
 //! in the recordings folder. Without one there is no transcription.
 
 use crate::{ChannelsHandle, StoredFeed};
+use jiff::tz::TimeZone;
 use scanner_store::settings::Settings;
 use scanner_store::transcripts::Segment;
 use scanner_store::{Index, Query, Stored, qso};
@@ -107,13 +108,13 @@ fn agent() -> ureq::Agent {
 impl Transcriber {
     /// Start the worker on the recordings in `dir`. It hears of new ones
     /// from `stored` (and tells it when a transcript is done, so open pages
-    /// refresh); `channels` gives the repeater pairs a QSO spans, `settings`
-    /// the nets to transcribe.
+    /// refresh); `channels` gives the repeater pairs a QSO spans, `nets`
+    /// the nets to transcribe and the time zone they keep.
     pub fn start(
         dir: PathBuf,
         api: Api,
         channels: ChannelsHandle,
-        settings: Option<Arc<Settings>>,
+        nets: Option<(Arc<Settings>, TimeZone)>,
         stored: &StoredFeed,
     ) -> std::io::Result<Arc<Self>> {
         let (tx, rx) = channel();
@@ -144,7 +145,7 @@ impl Transcriber {
                     dir,
                     api,
                     channels,
-                    settings,
+                    nets,
                     done,
                 }
                 .run(rx)
@@ -210,7 +211,7 @@ struct Worker {
     dir: PathBuf,
     api: Api,
     channels: ChannelsHandle,
-    settings: Option<Arc<Settings>>,
+    nets: Option<(Arc<Settings>, TimeZone)>,
     done: StoredFeed,
 }
 
@@ -310,10 +311,10 @@ impl Worker {
     /// A new recording is part of a net marked to be transcribed: ask for
     /// it, unless another frequency's copy is asked for or stronger.
     fn net(&self, ix: &Index, id: i64) -> Result<(), scanner_store::index::IndexError> {
-        let (Some(settings), Some(row)) = (&self.settings, ix.get(id)?) else {
+        let (Some((settings, tz)), Some(row)) = (&self.nets, ix.get(id)?) else {
             return Ok(());
         };
-        let wanted = |freq, tg, start| crate::nets::wants_transcript(settings, freq, tg, start);
+        let wanted = |freq, tg, start| crate::nets::wants_transcript(settings, tz, freq, tg, start);
         if row.transcript.is_some() || !wanted(row.freq_hz, row.dst_id, row.start_ns) {
             return Ok(());
         }

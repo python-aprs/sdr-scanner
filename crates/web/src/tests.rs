@@ -1538,7 +1538,7 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
             state.recordings.clone(),
             api,
             state.channels.clone(),
-            state.settings.clone(),
+            Some((settings.clone(), state.time_zone.clone())),
             &state.stored,
         )
         .unwrap(),

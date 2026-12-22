@@ -29,6 +29,10 @@ enum NetsCmd {
     Find {
         #[arg(long, default_value_t = 5)]
         weeks: i64,
+        /// Time zone of the site, such as America/Los_Angeles. Default: the
+        /// system's.
+        #[arg(long, value_parser = time_zone)]
+        time_zone: Option<TimeZone>,
     },
 }
 
@@ -90,6 +94,11 @@ impl FileNet {
     }
 }
 
+/// A time zone by its IANA name, for clap.
+pub fn time_zone(name: &str) -> Result<TimeZone, String> {
+    TimeZone::get(name).map_err(|e| e.to_string())
+}
+
 pub fn read(file: &Path) -> Result<Vec<NetInfo>> {
     let text =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
@@ -112,11 +121,11 @@ pub fn run(a: NetsArgs) -> Result<()> {
                 }
             }
         }
-        NetsCmd::Find { weeks } => {
+        NetsCmd::Find { weeks, time_zone } => {
             let now = now_ns();
             let ix = Index::open_reader(&a.out.join("index.sqlite"))?;
             let overs = ix.net_overs(now - weeks * 7 * 86_400_000_000_000)?;
-            let tz = TimeZone::system();
+            let tz = time_zone.unwrap_or_else(TimeZone::system);
             println!(
                 "{} recordings, times in {}",
                 overs.len(),

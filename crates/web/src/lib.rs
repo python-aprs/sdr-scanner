@@ -214,6 +214,9 @@ pub struct AppState {
     pub node: Option<Arc<node::NodeMonitor>>,
     /// The recordings as the Nets page reads them.
     pub nets: Arc<NetCache>,
+    /// Where the scanner is: nets keep local time, and the machine's clock
+    /// may be set to another zone.
+    pub time_zone: jiff::tz::TimeZone,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -271,6 +274,7 @@ impl AppState {
             transcriber: None,
             node: None,
             nets: Default::default(),
+            time_zone: jiff::tz::TimeZone::system(),
         }
     }
 }

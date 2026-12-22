@@ -145,6 +145,8 @@ pub struct ServeOptions<'a> {
     pub transcribe_model: String,
     /// Mistral chat model for QSO summaries.
     pub summary_model: String,
+    /// Where the scanner is, for the times of nets.
+    pub time_zone: jiff::tz::TimeZone,
     pub scanner: ScannerConfig,
     pub plan: &'a [scanner_core::config::Slot],
     /// The profile's span (Hz), which the web spectrum shows.

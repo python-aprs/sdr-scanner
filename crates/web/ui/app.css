@@ -697,6 +697,71 @@ a.chip:hover { border-color: var(--accent); text-decoration: none; }
   .node-pill { font-size: 15px; }
 }
 
+/* ---- nets ---- */
+.page-title .spacer { flex: 1; }
+.nets-panel { margin-bottom: 16px; }
+.nets-about { font-size: 12.5px; flex: 1 1 24rem; }
+.nets-not summary { cursor: pointer; color: var(--muted); padding: 4px 0 10px; }
+.nets-back { display: inline-block; margin-bottom: 10px; }
+.nets-table .net-name { font-weight: 600; color: inherit; margin-right: 8px; }
+.nets-table td.net-where { white-space: normal; }
+.nets-table .net-where .call { font-family: var(--sans); }
+.heard-strip { display: inline-flex; flex-wrap: wrap; gap: 3px; max-width: 13.5rem; vertical-align: middle; }
+.heard-strip i { width: 11px; height: 11px; border-radius: 3px; border: 1.5px solid color-mix(in srgb, var(--muted) 60%, transparent); }
+.heard-strip .heard-yes { background: var(--accent); border-color: var(--accent); }
+.heard-strip .heard-little { background: linear-gradient(to top, var(--accent) 50%, transparent 50%); border-color: var(--accent); }
+.heard-strip .heard-off { border-style: dashed; opacity: 0.6; }
+.heard-count { margin-left: 8px; font-size: 12.5px; }
+.net-facts { margin: -8px 0 12px; }
+.net-auto { margin-bottom: 14px; }
+.net-sessions ~ .more:not(:has(button:not([hidden]))) { display: none; }
+.net-session:last-child { border-bottom: 0; }
+.net-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; max-width: 640px; }
+.net-form > label { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); align-content: end; }
+.net-form .wide { grid-column: 1 / -1; }
+.net-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.net-form legend { font-size: 12.5px; color: var(--muted); padding: 0 0 5px; }
+.net-form .chips { gap: 6px 14px; }
+.net-form input[type="time"] { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; }
+.net-form-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.net-form-foot .spacer { flex: 1; }
+/* A net's sessions: one under the other, on the same time scale. */
+.net-axis, .net-session { display: grid; grid-template-columns: 190px minmax(0, 1fr); column-gap: 12px; padding: 0 16px; }
+.net-axis { padding-top: 10px; }
+.net-ticks { position: relative; height: 18px; font-size: 11.5px; color: var(--muted); }
+.net-ticks span { position: absolute; white-space: nowrap; transform: translateX(-50%); }
+.net-sessions { list-style: none; margin: 0; padding: 0; }
+.net-session { padding-top: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); row-gap: 6px; }
+.net-session-head { display: flex; align-items: center; gap: 10px; }
+.net-session-head .call { font-size: 12px; }
+.net-noplay { width: 34px; }
+.net-lane { position: relative; min-height: 34px; background: var(--panel-2); border-radius: 6px; overflow: hidden; }
+.net-lane.heard-off { background: none; border: 1px dashed var(--line); }
+.net-mark { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--muted) 45%, transparent); }
+.net-bar { position: absolute; top: 5px; bottom: 5px; min-width: 2px; border-radius: 2px; background: var(--accent); opacity: 0.8; }
+.net-bar.clickable { cursor: pointer; }
+.net-bar.clickable:hover { opacity: 1; top: 2px; bottom: 2px; }
+.net-bar.playing { background: var(--good); opacity: 1; top: 2px; bottom: 2px; }
+.net-none { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12.5px; }
+.net-more { grid-column: 2; min-width: 0; }
+.net-more .summary-line { max-width: 100%; margin-bottom: 4px; }
+.net-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.net-tools .calls-toggle { margin-top: 0; }
+.net-tools .call { font-size: 12.5px; }
+.net-calls { list-style: none; margin: 8px 0 0; padding: 0; }
+.net-calls li { display: grid; grid-template-columns: auto 4.5em minmax(0, 1fr); gap: 10px; padding: 4px 8px; border-radius: 6px; font-size: 13px; }
+.net-calls li.clickable { cursor: pointer; }
+.net-calls li:hover { background: var(--panel-2); }
+.net-calls li.playing { background: var(--active); }
+@media (max-width: 640px) {
+  .net-axis, .net-session { grid-template-columns: minmax(0, 1fr); }
+  .net-axis > span:first-child { display: none; }
+  .net-more { grid-column: 1; }
+  .net-form { grid-template-columns: minmax(0, 1fr); }
+  .net-calls li { grid-template-columns: auto auto; justify-content: start; }
+  .net-calls li > div { grid-column: 1 / -1; }
+}
+
 /* ---- phones: nothing scrolls sideways ---- */
 @media (max-width: 720px) {
   /* Every tab in view: they wrap onto a second line rather than scroll. */

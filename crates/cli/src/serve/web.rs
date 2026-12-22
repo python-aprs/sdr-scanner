@@ -96,7 +96,7 @@ impl Web {
                     o.out.to_owned(),
                     api,
                     channels.list.clone(),
-                    Some(channels.settings.clone()),
+                    Some((channels.settings.clone(), o.time_zone.clone())),
                     &stored,
                 )
                 .context("starting the transcription thread")?,
@@ -107,6 +107,7 @@ impl Web {
             );
         }
         state.stored = stored;
+        state.time_zone = o.time_zone.clone();
         if let Some(n) = &o.node {
             state.node = Some(
                 scanner_web::node::NodeMonitor::start(n.clone())

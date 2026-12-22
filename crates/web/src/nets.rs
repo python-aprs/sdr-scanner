@@ -116,11 +116,6 @@ fn session_json(x: &NetSession) -> SessionJson {
     }
 }
 
-/// The scanner's own time zone: nets keep local time.
-fn zone() -> TimeZone {
-    TimeZone::system()
-}
-
 fn net_json(
     id: Option<i64>,
     info: NetInfo,
@@ -196,7 +191,7 @@ pub(crate) async fn list_nets(
         };
         let ids = s.dmr_ids();
         let overs = s.nets.overs(&s.index()?)?;
-        let (tz, now) = (zone(), now_ns());
+        let (tz, now) = (s.time_zone.clone(), now_ns());
         let json = |id, info| net_json(id, info, &overs, &tz, now, ids.as_ref());
         let maybe: Vec<NetJson> = suggestions(&overs, &known, &tz, now)
             .into_iter()
@@ -273,7 +268,7 @@ pub(crate) async fn net_sessions(
         let mut found = nets::sessions(
             &overs,
             &when,
-            &zone(),
+            &s.time_zone,
             p.since.map_or(0, ns),
             p.before.map_or(now_ns() + 1, ns),
         );
@@ -440,6 +435,7 @@ pub(crate) async fn delete_net(
 /// Whether a recording is part of a net to transcribe as it comes in.
 pub(crate) fn wants_transcript(
     settings: &Settings,
+    tz: &TimeZone,
     freq_hz: f64,
     talkgroup: Option<i64>,
     start_ns: i64,
@@ -449,6 +445,6 @@ pub(crate) fn wants_transcript(
         n.info.is_net
             && n.info.auto_transcribe
             && n.info.when.carries(freq_hz, talkgroup)
-            && n.info.when.during(&zone(), start_ns).is_some()
+            && n.info.when.during(tz, start_ns).is_some()
     })
 }
