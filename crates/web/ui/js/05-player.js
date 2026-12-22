@@ -36,7 +36,8 @@ const transcripts = {
     return t && t.text ? h('div', { class: 'said' }, t.text) : null;
   },
 };
-const canTranscribe = () => isAdmin() && !!(state.session && state.session.transcribe);
+const canTranscribe = () => can('transcripts.request') && state.session.transcribe;
+const canSummarize = () => can('summaries.request') && state.session.transcribe;
 
 // The playlist is the list a recording was started from (newest first),
 // with a source saying which filters made it and how to fetch more of

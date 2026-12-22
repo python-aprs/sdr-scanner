@@ -58,7 +58,7 @@ function keepInPlace(el, change) {
 const AROUND = 1000;
 
 function route() {
-  const hash = location.hash.replace(/^#\/?/, '') || 'live';
+  const hash = location.hash.replace(/^#\/?/, '') || homeView();
   const [name, query] = hash.split('?');
   // A bare page link (a tab) comes back to that page's last filters.
   if (KEPT.includes(name) && query === undefined && tabState[name]) {
@@ -67,9 +67,11 @@ function route() {
   }
   if (KEPT.includes(name)) keepQuery(name, query || '');
   const params = new URLSearchParams(query || '');
-  const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, help: viewHelp, news: viewNews };
-  const fn = views[name] || viewLive;
-  state.view = views[name] ? name : 'live';
+  const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, account: viewAccount, help: viewHelp, news: viewNews };
+  state.view = views[name] ? name : homeView();
+  // Someone without a session who opens Admin wants to log in.
+  if (state.view === 'admin' && !canOpen('admin') && !signedIn()) state.view = 'account';
+  const fn = canOpen(state.view) ? views[state.view] : viewPrivate;
   document.querySelectorAll('.top [data-view]').forEach((a) => {
     if (a.dataset.view === state.view) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -78,6 +80,18 @@ function route() {
   view().replaceChildren();
   cleanup = fn(view(), params) || null;
   live.sendConfig();
+}
+
+/** In place of a page this user may not see. */
+function viewPrivate(root) {
+  const tab = document.querySelector(`.tabs [data-view="${state.view}"]`);
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, tab ? tab.textContent : 'Private')), privateNotice());
+  return null;
+}
+function privateNotice() {
+  return signedIn()
+    ? notice('Not open to your account', 'Ask whoever runs this scanner if you need it.')
+    : notice('Not open to visitors', 'The operator has kept this private.', h('a', { href: '#/account' }, state.session && state.session.sign_ups !== 'closed' ? 'Log in or sign up' : 'Log in'));
 }
 
 function notice(title, text, action) {

@@ -237,7 +237,9 @@ struct ServeArgs {
     /// need a login or an API token (see `scanner admin`).
     #[arg(long, default_value = "127.0.0.1:8080")]
     http: String,
-    /// Let anonymous visitors list recordings.
+    /// Let anonymous visitors list recordings. This and the next two set up
+    /// the `anonymous` group when the accounts database is new; after that,
+    /// the web UI's Admin page (or `scanner admin acl`) says what it may do.
     #[arg(long)]
     public_recordings: bool,
     /// Let anonymous visitors download audio.
@@ -246,10 +248,11 @@ struct ServeArgs {
     /// Hide live status from anonymous visitors.
     #[arg(long)]
     private_live: bool,
-    /// Monthly data budget (GB) for anonymous visitors: past 80 % their
+    /// Monthly data budget (GB) shared by visitors and accounts without the
+    /// budget.exempt permission: past 80 % their
     /// spectrum slows to one frame a second, and once it is spent their
     /// spectrum, live audio and recording audio stop until the month turns
-    /// (UTC). Admin traffic is counted but never held back. 0: no budget.
+    /// (UTC). Exempt traffic is counted but never held back. 0: no budget.
     #[arg(long, default_value_t = 3.0)]
     anon_egress_gb: f64,
     /// Serve decoded AX.25 packets as KISS over TCP on this address (e.g.
@@ -289,6 +292,12 @@ struct ServeArgs {
     /// LAN. (Browsers treat localhost as secure, so local use doesn't need it.)
     #[arg(long)]
     insecure_cookies: bool,
+    /// Take visitors' addresses, for limiting logins and sign-ups, from this
+    /// header of requests that come from this machine: CF-Connecting-IP
+    /// behind a Cloudflare tunnel. Without it everyone behind the tunnel
+    /// counts as one.
+    #[arg(long, value_name = "HEADER")]
+    client_ip_header: Option<String>,
     /// Mistral speech-to-text model for transcripts. Transcription is on
     /// when MISTRAL_API_KEY is set, in the environment or in a `.env` file
     /// in --out.
@@ -663,6 +672,7 @@ fn main() -> Result<()> {
                     .clone()
                     .unwrap_or_else(|| a.tuning.out.join("auth.sqlite")),
                 insecure_cookies: a.insecure_cookies,
+                client_ip_header: a.client_ip_header,
                 transcribe_model: a.transcribe_model.clone(),
                 summary_model: a.summary_model.clone(),
                 scanner: a.tuning.scanner_config(&profile),

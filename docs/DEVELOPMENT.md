@@ -13,7 +13,7 @@ crates/
   sources/   Source trait, SigMF FileSource, SDRplay and Airspy radios
   store/     WAV and Ogg Opus writers, SQLite databases, recorder thread
   cli/       the `scanner` binary
-  web/       HTTP API (axum): status, recordings search, audio; role guards
+  web/       HTTP API (axum): status, recordings search, audio; accounts and permissions
 tools/synth/ Python synthetic IQ generator + reference DSP
 config/      example band profiles
 ```
@@ -194,22 +194,55 @@ to disable), routes under `/api/v1` (see `crates/web/src/lib.rs`):
 `recordings` (search by `freq_min`/`freq_max` Hz, `since`/`until` Unix s,
 `min_secs`, `tone`, `dtmf` (digits contained, or `any`), `cw` (text contained, any case, or `any`); page with `before_id`), `recordings/{id}` and
 `recordings/{id}/audio` (the Opus copy if there is one, else the WAV;
-`?format=wav` or `?format=opus` to choose; HTTP range requests). Anonymous visitors see
-live status only unless `--public-recordings` / `--public-audio`.
+`?format=wav` or `?format=opus` to choose; HTTP range requests). Each needs a
+permission; see below.
 
-### Admin accounts
+### Accounts and permissions
 
-Admin access is a password login (browser session) or an API token (scripts).
+People log in with a password (browser session); scripts use an API token.
 Accounts live in `auth.sqlite` (default: in `--out`; `--auth-db` to move it),
 created owner-readable only. There is no default account:
 
 ```sh
-scanner admin create masen                 # prompts for a password (10+ characters)
+scanner admin create masen                 # an admin; prompts for a password (10+ characters)
+scanner admin create rick --group members  # or in other groups
+scanner admin groups rick admins           # change which; also the way back in if admins are locked out
 scanner admin token create backup --expires-days 90   # prints scn_... once
 scanner admin list | token list | token revoke 3 | passwd masen | delete masen
+scanner admin acl export > access.toml     # groups, permissions, members, sign-up settings
+scanner admin acl import access.toml --dry-run        # what loading it would change
 scanner admin logout                       # end every browser session
 scanner admin audit                        # logins, failures, changes
 ```
+
+Permissions are dotted keys (`recordings.play`), listed in
+`crates/web/src/perm.rs` with the names the Admin page shows. What someone
+may do is the `anonymous` group's permissions, plus their groups', plus their
+own; nothing takes one away. To add a permission, add a key and a `CATALOG`
+entry there and call `require` with it in the route, and add the
+route to the tests in `tests.rs`.
+
+- `admins` always has `*` (everything, including what is added later), and
+  one active admin always remains. `anonymous` is visitors. It is filled
+  once, on a new or upgraded database, from `--public-recordings`,
+  `--public-audio` and `--private-live`; after that the flags do nothing.
+- `admin.users` lets someone manage users and groups, but only hand out
+  permissions they have, and only touch accounts and groups that have no
+  more than they do. Loading an access file needs everything.
+- Sign-ups are `closed`, `approval` or `open`. They are limited to 3 a day
+  from one network (a /64 for IPv6), a daily total, and a number waiting;
+  requests nobody answers go after 30 days.
+- Behind a reverse proxy on the same machine every visitor comes from
+  127.0.0.1, so one of them failing logins would lock out everyone.
+  `--client-ip-header CF-Connecting-IP` takes the address from the proxy's
+  header. It is believed only on connections from the machine itself.
+- A token acts for the account that made it, with all its permissions or a
+  `scope` of them, and stops when the account does. Tokens made with
+  `scanner admin token` have no owner and can do everything.
+- Loading an access file makes the groups match it: groups it leaves out are
+  deleted. Users it names get the groups and permissions in it, users it
+  leaves out keep theirs, and names with no account here are skipped.
+  Permissions this build doesn't know are kept.
 
 (`--db` points the commands at another `auth.sqlite`; they are safe to run
 while `serve` is up.)
@@ -253,7 +286,7 @@ load can only use what earlier files declare.
   recordings. Click the spectrum to see that channel's recordings.
 - **Recordings**: search by channel or frequency, start time and length,
   then play in the browser (the player can step through the list, and
-  plays the small Opus copy) or download the WAV. Admins can star a
+  plays the small Opus copy) or download the WAV. Those allowed can star a
   recording (retention never deletes it) or delete one (its WAV, Opus copy
   and index row go at once); "Starred only" lists the starred ones.
 - **Timelines**: above the Recordings and Packets tables, every call (a
@@ -274,10 +307,14 @@ load can only use what earlier files declare.
   in a later session and unpacks the LZHUF data up to the first missing byte.
 - **Channels**: every watched slot with its name, type, mode and lockout or
   priority flag; repeaters link their input and output.
-- **Admin**: log in and out, change your password, and create or revoke API
-  tokens. It also shows what visitors can see.
+- **Account** (the button at the top right): log in and out, sign up, change
+  your password, and create or revoke your API tokens.
+- **Admin**: storage and data use, users, groups, sign-ups, the access file,
+  everyone's tokens and the activity log, each with its permission.
 
-Logged in as admin, the Channels page can lock out a channel, unlock it, or
+A tab shows only to those with its permission.
+
+With `channels.edit`, the Channels page can lock out a channel, unlock it, or
 make it a priority channel. A lockout stops decoding and recording for
 everyone, so Lock out asks to be clicked twice; the Live page has no Lock out
 button (its Mute only silences a channel in your own tab), but a row's
@@ -322,7 +359,7 @@ browser's WebCodecs. Squelched channels send nothing. The scanner encodes
 only while someone is listening, and it uses a tap that doesn't wait for
 the recordings' squelch-tail hold-back, so audio arrives about a quarter
 second after the air. Listening needs the same permission as recording
-audio (`--public-audio`, or a login). Building needs CMake, because libopus
+audio (the `live.listen` permission). Building needs CMake, because libopus
 is compiled from source (`brew install cmake` or `apt install cmake`).
 
 Every response carries a strict Content Security Policy: same-origin
@@ -351,13 +388,13 @@ disk full of starred recordings stops retention rather than losing them.
 `DELETE /api/v1/recordings/{id}` deletes one by hand, starred or not, and
 removes its row instead of marking it expired.
 
-Everything the web interface sends is counted per role and UTC calendar
+Everything the web interface sends is counted per class (visitors and other accounts with an allowance, or `budget.exempt`) and UTC calendar
 month (HTTP bodies and headers, and WebSocket messages; TCP/TLS overhead
-comes on top) and kept in `settings.sqlite`. Anonymous visitors get a
+comes on top) and kept in `settings.sqlite`. They share a
 monthly allowance, `--anon-egress-gb` (default 3, 0 for none): past 80 %
 their spectrum drops to one frame a second, and once it is spent their
 spectrum, live audio and recording audio stop until the month turns, with a
-banner saying when. Only a valid login counts as admin, and admin traffic is
+banner saying when. Accounts with `budget.exempt` are
 never held back. The Admin page and `GET /api/v1/egress` show this month
 and the ones before. `--json` prints a machine-readable summary that
 `synth score` reads.

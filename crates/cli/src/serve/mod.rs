@@ -141,6 +141,8 @@ pub struct ServeOptions<'a> {
     pub auth_db: PathBuf,
     /// Leave `Secure` off the session cookie (plain HTTP on a LAN).
     pub insecure_cookies: bool,
+    /// Header with the visitor's address, from a proxy on this machine.
+    pub client_ip_header: Option<String>,
     /// Mistral model for transcripts (on when there's an API key).
     pub transcribe_model: String,
     /// Mistral chat model for QSO summaries.

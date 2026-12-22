@@ -73,7 +73,7 @@ const listen = {
   },
   apply() {
     this.save();
-    if (this.wants() && canAudio() && this.supported) { this.unlock(); this.connect(); }
+    if (this.wants() && canListen() && this.supported) { this.unlock(); this.connect(); }
     this.send();
     this.changed();
   },
@@ -213,8 +213,8 @@ function speakerButton() {
 function listenControls() {
   const wrap = h('div', { class: 'controls listen' });
   function render() {
-    if (budgetSpent() && pub().audio) { wrap.replaceChildren(h('span', { class: 'muted', title: 'The data allowance for visitors is used up this month' }, 'Listening paused')); return; }
-    if (!canAudio()) { wrap.replaceChildren(h('span', { class: 'muted', title: 'Live audio is private on this scanner' }, 'Listening: log in')); return; }
+    if (budgetSpent() && can('live.listen')) { wrap.replaceChildren(h('span', { class: 'muted', title: 'The shared data allowance is used up this month' }, 'Listening paused')); return; }
+    if (!canListen()) { wrap.replaceChildren(h('span', { class: 'muted', title: 'Live audio is private on this scanner' }, signedIn() ? 'No live audio' : 'Listening: log in')); return; }
     if (!listen.supported) { wrap.replaceChildren(h('span', { class: 'muted' }, 'This browser can’t play live audio')); return; }
     const titles = {
       selected: 'Only channels you pinned with their headphone button',

@@ -1090,6 +1090,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tower",
  "ureq",
 ]
