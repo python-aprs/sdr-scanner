@@ -247,6 +247,12 @@ def test_spoken(va):
     assert s == "W 7 D G had a net on 1 46 point 8 8 and node 2 0 0 0 was linked for 12 minutes."
 
 
+def test_clip(va):
+    assert va.clip("One net. Two on 147.26, three on 146.88.", 24) == "One net."
+    assert va.clip("Nets on 147.04, 147.26 and 146.88", 20) == "Nets on 147.04"
+    assert va.clip("All of it. Fits.", 16) == "All of it. Fits."
+
+
 # ---- turns ----
 
 
@@ -422,6 +428,9 @@ def test_the_operators_list_of_nets(va, world, eight):
     lines = va.schedule(nets).splitlines()
     want = "Every Day at 7:30 PM on 146.72 and 147.04; Example ARC at 8:00 PM on 147.26"
     assert want in lines[at.weekday()] and "(yesterday)" in lines[at.weekday()]
+    assert lines[-1].startswith(
+        f"Still to come today and tonight, {va.DAYS[(at.weekday() + 1) % 7]}:"
+    )
     assert "Work" in lines[4] and "Work" not in lines[5]
     va.TOKEN = ""
     world.recs = talk_at(at)

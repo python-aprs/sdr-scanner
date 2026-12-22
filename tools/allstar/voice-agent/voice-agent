@@ -285,9 +285,10 @@ def clip(text, limit=MAX_CHARS):
     """`text` cut at the last sentence that fits."""
     if len(text) <= limit:
         return text
-    cut = text[:limit]
-    end = max(cut.rfind(c) for c in ".?!")
-    return cut[: end + 1] if end > 0 else cut
+    ends = [m.end() for m in re.finditer(r"[.?!](?=\s)", text[: limit + 1])]
+    if ends:
+        return text[: ends[-1]]
+    return re.sub(r"[\s,;]*\S*$", "", text[:limit])  # at a word then, not in a number
 
 
 def local(ms):
@@ -348,8 +349,12 @@ def schedule(nets):
     for i, day in enumerate(DAYS):
         on = sorted((n for n in nets if i in n["days"]), key=lambda n: n["at"])
         each = [f"{n['name']} at {n['at']:%-I:%M %p} on {n['where']}" for n in on]
+        if i == today:
+            now = datetime.datetime.now().time()
+            left = [f"{n['name']} at {n['at']:%-I:%M %p}" for n in on if n["at"] > now]
+            soon = f"Still to come today and tonight, {day}: {'; '.join(left) or 'none'}"
         out.append(f"{day}{named.get(i, '')}, {len(on)}: {'; '.join(each) or 'none'}")
-    return "\n".join(out)
+    return "\n".join([*out, soon])
 
 
 def scheduled(nets, freqs, opened):
@@ -1148,7 +1153,11 @@ class Scanner:
         known = len(opened) * 2 >= max(len(sample), 1)
         radios, before = len(self.speakers(q)), None
         opens, on_time = self.opening(q)
-        sure = len(signs) >= 2 or re.search(NET_TALK_OF[NET_OPENS], opening, re.IGNORECASE)
+        # A schedule or traffic alone may be talk about anything.
+        vague = {"a schedule", "asking for traffic"}
+        sure = (len(signs) >= 2 and set(signs) - vague) or re.search(
+            NET_TALK_OF[NET_OPENS], opening, re.IGNORECASE
+        )
         listed = scheduled(nets, q["freqs"], opens)
         if on_time and not signs and not listed:  # it takes a while, so only if it matters
             before = self.busy_before(q)
@@ -1497,11 +1506,12 @@ right after a net.
 - For any question about nets call find_nets, with a window of the whole evening or morning meant, \
 and go by its verdict. Say "probably" or "I can't tell" when it does. Say there was no net only \
 when find_nets found nothing in that window, and say it's as far as the scanner heard.
-- "Any nets last night?" asks for all of them: name every one in "nets", each with its own \
-frequency and time, in up to 60 words.
-- Which nets there are on some day, or when a net is: that is a schedule. Read out that day's \
-whole line of the operator's list below, without a lookup. "Any nets tonight?" means today's line, \
-from now on; before 5 AM say which day you mean. find_nets is for whether one was really on.
+- "Any nets last night?" asks for all of them: name every one in "nets" with its name and \
+time, in up to 60 words. Leave out the frequencies when there are more than three nets, and say \
+they can ask for them. Don't count them.
+- Which nets there are on some day, or when a net is: that is a schedule. Read out that \
+day's whole line of the operator's list below in the same way, without a lookup. For "any nets \
+tonight?" or "today?" read out the line "Still to come today and tonight". find_nets is for whether one was really on.
 - Each entry find_nets gives is one conversation: keep its frequency, times and name together, \
 and name every net it found. A net without a name is given by frequency and \
 time. Names come from rough transcripts. Several frequencies in one entry are linked repeaters.
