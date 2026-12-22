@@ -167,6 +167,7 @@ function netPage(root, params, all, f) {
     h('p', { class: 'net-facts' }, `${netWhen(net)}, about ${net.minutes} minutes · `, h('span', { class: 'mono' }, netPlace(net)),
       net.recorded ? ` · heard ${net.heard} of ${net.recorded} times` : ''),
     net.note ? h('p', { class: 'muted net-facts' }, net.note) : null,
+    can('recordings.view') ? null : h('p', { class: 'muted net-facts' }, 'The calls themselves aren’t open to you, only when the net was heard.'),
     auto, problem, formBox].filter(Boolean));
 
   // ---- its sessions, on one time scale ----
@@ -186,7 +187,6 @@ function netPage(root, params, all, f) {
     h('div', { class: 'panel-head' }, h('h2', {}, 'Each time it was due')),
     h('div', { class: 'net-axis', 'aria-hidden': 'true' }, h('span', {}), h('div', { class: 'net-ticks' },
       ticks.map((m) => { const t = h('span', {}, netTime((net.start_min + m) % 1440)); t.style.left = pct(m); return t; }))),
-    can('recordings.view') ? null : h('p', { class: 'muted net-facts' }, 'The calls themselves aren’t open to you, only when the net was heard.'),
     list, status, h('div', { class: 'more' }, more)));
 
   const recsOf = (s) => s.takes.map((t) => t.rec).filter(Boolean);
