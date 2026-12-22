@@ -53,6 +53,7 @@ class World:
         self.overs, self.replies, self.chats, self.spoken = [], [], [], []
         self.transcripts, self.asked, self.down = {}, [], False
         self.summed = []
+        self.nets = None  # QSOs, instead of one of all recordings
         self.summary = {
             "summary": "Dan asked about the net.",
             "people": [
@@ -124,6 +125,21 @@ class World:
         if path == "recordings":
             since = float(q.get("since", 0)) * 1e9
             return {"items": [r for r in near if r["start_ns"] >= since][: int(q["limit"])]}
+        if path == "qsos" and self.nets is not None:
+            end = float(q["before"]) * 1000
+            start = end - float(q["hours"]) * 3600000
+            low, high = float(q.get("freq_min", 0)), float(q.get("freq_max", 1e12))
+            return {
+                "items": [
+                    g
+                    for g in self.nets
+                    if start <= g["start_ms"] < end and low <= g["freqs"][0] <= high
+                ]
+            }
+        if path == "winlink":
+            assert q["empty"] == "true"
+            row = {"start_ns": NOW_NS, "freq_hz": 144.92e6, "refused": False}
+            return {"items": [{**row, "caller": "K7X-1", "called": "N7Y-10", "transfers": [{}]}]}
         if path == "qsos":
             takes = [{"rec": r, "alts": []} for r in near]
             f = [r["freq_hz"] for r in near]
@@ -136,7 +152,9 @@ class World:
             return [out, {**out, "freq_hz": 146.28e6, "kind": "repeater_input"}]
         if path == "packets":
             row = {"time_ns": NOW_NS, "freq_hz": 144.39e6, "text": "K7X>APRS:hi", "source": "K7X"}
-            return {"items": [row]}
+            up = {**row, "freq_hz": 144.94e6, "source": "W7A", "dest": "W7B-10", "frame": "ack"}
+            known = {**up, "freq_hz": 144.92e6, "source": "N7Y-10", "dest": "K7X-1"}
+            return {"items": {"144395000.0": [up, up, known]}.get(q.get("freq_min"), [row])}
         if path == "node":
             t = {"tx": 4, "tx_secs": 125, "rx": 2, "rx_secs": 30, "links": 1}
             link = {"node": "2000", "up_ms": 0, "keyed": False}
@@ -288,6 +306,101 @@ def test_what_was_said_transcribes_within_its_budget(va, world):
     assert world.asked == [2]
 
 
+def test_what_was_said_keeps_to_its_window(va, world):
+    at = [va.datetime.datetime.fromtimestamp(NOW_NS / 1e9 - s) for s in (115, 0)]
+    start, end = (f"{t:%Y-%m-%d %H:%M:%S}" for t in at)
+    said = va.Scanner().what_was_said(146.88, start=start, end=end)
+    assert said["overs"] == 1 and world.asked == [3]
+    # From the start on when there is one, else the latest.
+    va.TRANSCRIBE_S = 20
+    for args, first in (({}, 3), ({"start": f"{at[1] - va.datetime.timedelta(hours=1)}"[:16]}, 2)):
+        world.asked, world.transcripts = [], {}
+        va.Scanner().what_was_said(146.88, **args)
+        assert world.asked == [first]
+
+
+# ---- nets ----
+
+
+def qso(at, mhz=147.26, overs=20, first=100, **more):
+    """A conversation of 30 s overs, one every 40 s, from the datetime `at`."""
+    start = at.timestamp()
+    recs = [
+        {**rec(first + i, mhz, 0, 30, channel="N7DEM", **more)}
+        | {"start_ns": int((start + 40 * i) * 1e9)}
+        for i in range(overs)
+    ]
+    return {
+        "freqs": [mhz * 1e6],
+        "start_ms": int(start * 1000),
+        "end_ms": int((start + 40 * overs) * 1000),
+        "talk_secs": 30 * overs,
+        "takes": [{"rec": r, "alts": []} for r in recs],
+    }
+
+
+@pytest.fixture
+def eight(va):
+    """8:01 PM yesterday, and that evening's window."""
+    day = va.datetime.datetime.now().replace(hour=20, minute=1, second=0, microsecond=0)
+    day -= va.datetime.timedelta(days=1)
+    return day, {"start": f"{day:%Y-%m-%d} 17:00", "end": f"{day:%Y-%m-%d} 23:59"}
+
+
+def test_a_net_is_told_by_what_was_said_at_its_opening(va, world, eight):
+    at, evening = eight
+    world.nets = [qso(at), qso(at, 146.52, overs=5, first=900)]
+    s = va.Scanner()
+    transcripts = s.transcripts
+
+    def opening(recs):
+        got = transcripts(recs)
+        if 100 in got:
+            got[100]["text"] = "This is the Monday night net, W7DG is net control. Check-ins?"
+        return got
+
+    s.transcripts = opening
+    [net] = s.find_nets(**evening)["long_conversations"]
+    assert world.asked == [100, 101, 102, 103, 104]  # its opening only
+    assert net["verdict"] == "a net, going by what was said"
+    assert net["channel"] == "N7DEM" and net["call_signs"] == ["W7DG"]
+    assert net["started_on_the_hour_or_half"]
+
+
+def test_a_net_that_nobody_transcribed(va, world, eight):
+    at, evening = eight
+    va.TOKEN = ""
+    world.nets = [qso(at)]
+    [net] = va.Scanner().find_nets(**evening)["long_conversations"]
+    assert net["verdict"].startswith("can't tell")
+    # The same time a week earlier makes it likely, as do many radios.
+    week = va.datetime.timedelta(days=7)
+    world.nets = [qso(at), qso(at - week, first=300)]
+    [net] = va.Scanner().find_nets(147.26, **evening)["long_conversations"]
+    assert net["verdict"].startswith("probably") and len(net["also_busy_at_this_time_on"]) == 1
+    world.nets = [qso(at)]
+    for i, take in enumerate(world.nets[0]["takes"]):
+        take["rec"]["src_id"] = 3141000 + i
+    [net] = va.Scanner().find_nets(**evening)["long_conversations"]
+    assert net["verdict"].startswith("probably") and net["different_radios"] == 20
+
+
+def test_a_chat_is_not_a_net(va, world, eight):
+    at, evening = eight
+    world.nets = [qso(at + va.datetime.timedelta(minutes=9))]
+    [chat] = va.Scanner().find_nets(**evening)["long_conversations"]
+    assert chat["verdict"].startswith("no sign") and not chat["started_on_the_hour_or_half"]
+    world.nets = [qso(at, va.NODE_MHZ)]  # the node's own channel
+    assert "none" in va.Scanner().find_nets(**evening)["long_conversations"]
+
+
+def test_winlink_is_more_than_the_word(va, world):
+    w = va.Scanner().winlink_activity(hours=48)
+    assert w["sessions_by_mhz"] == {"144.92": 1} and w["latest"][0]["messages"] == 1
+    pair = {"mhz": 144.94, "stations": "W7A and W7B-10", "packets": 2}
+    assert w["other_packet_connections"] == [pair]
+
+
 # ---- memory ----
 
 
@@ -383,12 +496,56 @@ def test_an_action_needs_a_code_and_the_model_never_sees_it(va, world):
     assert va.checked == []
     assert a.answer("one two three four five six") == "Linking to node 2000."
     assert va.checked == ["12345632000"]
-    # Used up: the next number is just talk.
-    world.replies = ["Go ahead."]
-    a.answer("one two three four five six")
-    assert va.checked == ["12345632000"]
-    first = json.dumps(world.chats[:-1])
-    assert "one two three" not in first
+    # Used up: the next one is for nothing, and stays away from the model too.
+    asked = len(world.chats)
+    assert "Nothing is waiting" in a.answer("The code is one two three four five six")
+    assert va.checked == ["12345632000"] and len(world.chats) == asked
+    world.replies = ["What would you like?"]
+    a.answer("Okay, please try to unlink that other node with the code 123 456")
+    sent = json.dumps(world.chats)
+    assert "one two three" not in sent and "123 456" not in sent
+    assert "with the code (six digits)" in sent
+
+
+@pytest.mark.parametrize(
+    "text, hidden",
+    [
+        ("one two three for five six", True),
+        ("123. 456.", True),
+        ("It's 1, 2, 3, 4, 5, 6", True),
+        ("Link to node 590123", False),
+        ("What's busy between 144 and 148?", False),
+        ("146.520 or 146.880, 7 30 to 8 30", False),
+        ("from 146 to 147", False),
+    ],
+)
+def test_hide_codes(va, text, hidden):
+    assert (va.HIDDEN in va.hide_codes(text)) == hidden
+
+
+def test_the_model_can_not_ask_for_or_judge_codes(va, world):
+    a = va.Agent()
+    world.replies = ["Unlink 2000? Read me the one-time code to confirm."]
+    world.replies += [calls("do_action", action="unlink", node="2000")]
+    assert a.answer("Unlink node 2000") == "Unlink node 2000? Read me a one-time code to confirm."
+    assert "Only the program does that" in world.chats[1]["messages"][0]["content"]
+    a.pending = None
+    world.replies = ["Unlink 2000 not done. Code not accepted."] * 2
+    assert a.answer("Did that work?").startswith("Tell me again")
+    for fine in ("Key star 8 8, the code, then 7. Give the code by DTMF.", "The Q code QTH."):
+        assert not a.oversteps(fine)
+
+
+def test_turns_itself_off_without_a_code(va, world):
+    a = va.Agent()
+    world.replies = [calls("sign_off")]
+    assert a.answer("You can turn off now.") == "Voice assistant off." and a.leaving
+    world.replies = [calls("do_action", action="unlink", node="1997")]
+    assert a.answer("Unlink 1997.") == "Voice assistant off." and a.leaving
+    assert a.pending is None and va.checked == []
+    world.replies = ["Still here."]
+    a.answer("Are you there?")
+    assert not a.leaving
 
 
 def test_wrong_cancelled_and_expired_codes(va, world):
@@ -404,8 +561,7 @@ def test_wrong_cancelled_and_expired_codes(va, world):
     assert a.answer("Never mind.") == "Cancelled."
     propose(a, world, action="time")
     a.pending = (*a.pending[:2], 0.0)
-    world.replies = ["What code?"]
-    assert a.answer("123456") == "What code?"
+    assert "Nothing is waiting" in a.answer("123456")
     assert len(va.checked) == 2
 
 
@@ -510,6 +666,14 @@ def test_an_over_is_answered(on_air, world):
     assert world.spoken[-1] == "Yes, W 7 D G."
     radio.key(0.2)  # a kerchunk
     assert radio.listen(2) == 0
+
+
+def test_signs_off_on_the_air(on_air, world):
+    radio, agent = on_air
+    world.overs, world.replies = ["Assistant, turn off"], [calls("sign_off")]
+    radio.key(1.0)
+    assert radio.listen()
+    assert world.spoken[-1] == "Voice assistant off." and agent.leaving
 
 
 def test_echo_mode_plays_the_over_back(on_air, world, va):

@@ -8,11 +8,13 @@ call sign and ask it something:
   transmitted this week?"
 - "What did they talk about on the 146.88 net?" It has the scanner transcribe
   the recordings if nobody has yet, and says to stand by.
+- "Were there any nets last night?" "Was that a net?" "Any Winlink traffic?"
 - "Link to node 2000." "Unlink it." "Send the ID." "Echo mode." These need a
   one-time code.
 
-It works from the radio, linked nodes and phone apps. It signs off after 10
-minutes with no questions, or after an hour.
+It works from the radio, linked nodes and phone apps. It signs off when told to
+turn off or unlink itself (no code needed), after 10 minutes with no questions,
+or after an hour.
 
 ```
 radio ── node 41759 ══ link ══ node 1997 (chan_usrp) ── voice-agent ── Mistral
@@ -40,6 +42,30 @@ Here nothing is sent between overs, and the Pi only waits on HTTP.
   anyone on the air about recordings that the web page may keep behind a login.
   Transcribing is limited to 10 minutes of audio a question and
   30 a session, for the site's data cap: about 2 MB a minute.
+
+## Nets and other traffic
+
+The scanner stores overs, not nets, so `find_nets` works out which long
+conversations were nets. It takes those with 10 overs and 4 minutes of talk or
+more, listens to 2.5 minutes of the three likeliest from where a net would open,
+and looks for:
+
+- net control, check-ins, roll call, naming or closing the net;
+- a start on the hour or half hour;
+- the same channel busy at that time 1, 2, 3, 7 or 14 days before;
+- 8 or more different radios, on digital voice.
+
+Two kinds of net talk make it a net. One, or an on-time start with either of
+the last two signs, makes it "probably" one. If less than half of the opening
+is transcribed, it says it can't tell.
+
+`winlink_activity` lists the Winlink sessions the scanner decoded, and other
+packet connections, which may be Winlink whose start wasn't heard. It doesn't
+read out mail.
+
+What it gets wrong shows in `journalctl -u voice-agent`: each question, lookup
+and answer. How to handle a kind of question belongs in `PROMPT`; facts about
+local nets belong in `notes.txt` (below).
 
 ## Memory
 
@@ -69,7 +95,9 @@ The assistant reads the action back and asks for a code from
 six". The chat model can only propose an action. The program words the
 read-back, takes the code from the next over, and gives both to `radio-otp
 check`, so a model that misheard or was talked into something can't run it.
-The model never sees the code. All of radio-otp's rules hold, including the
+The model never sees a code, not even one read out when no action is waiting,
+and an answer in which it asks for a code or says one was refused isn't sent.
+All of radio-otp's rules hold, including the
 lockout after 5 wrong codes, which also counts misheard ones.
 
 - "Cancel" drops the action, as do two minutes without a code.
@@ -110,7 +138,11 @@ ask for transcripts. Without it, lookups of recordings, packets and transcripts
 fail unless the scanner shows them to everyone.
 
 `/etc/voice-agent/notes.txt`, if there is one, is given to the model as it
-is: the names, frequencies and times of local nets, for example.
+is, and read again for every question. It is the place for local nets:
+
+```
+Nets: Example ARC net, Mondays 8 PM, 147.26 (N7DEM).
+```
 
 ## Try it off the air
 
