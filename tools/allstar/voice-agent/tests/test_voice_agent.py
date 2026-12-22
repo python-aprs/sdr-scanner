@@ -206,6 +206,9 @@ def calls(name, **args):
         ("this is kilo foxtrot seven hotel victor mike, what's busy?", ["KF7HVM"]),
         ("This is N7 Delta Echo Mike", ["N7DEM"]),
         ("K F 7 H V M testing", ["KF7HVM"]),
+        ("This is West 7, ABC", ["W7ABC"]),
+        ("double-u seven alpha bravo charlie", ["W7ABC"]),
+        ("Seven miles west 7 of us talked.", []),
         ("What was on 146.52 at 7 tonight? I missed it.", []),
     ],
 )
@@ -258,6 +261,7 @@ def test_every_tool_answers(va, world):
     n = s.node_status()
     assert [k["node"] for k in n["linked_now"]] == ["2000 WB6NIL Hub"]
     assert n["nodes_in_network"] == 1 and len(n["recent_links"]) == 1
+    assert n["recent_links"][0]["node"] == "2000 WB6NIL Hub"
     assert n["airtime"]["day"]["transmit_time"] == "2 minutes"
 
 
@@ -342,7 +346,7 @@ def test_remembers_people_and_reloads_older_conversations(va, world):
 def test_a_call_sign_only_the_model_made_out(va, world):
     a = va.Agent()
     world.replies = [calls("caller_is", callsign="w7dg"), "Hello W7DG."]
-    a.answer("This is West 7, DG")
+    a.answer("This is whiskey, the seventh, DG")
     assert list(a.calls) == ["W7DG"]
     assert "ask" in a.call("caller_is", '{"callsign": "BOB"}')
     assert "end by asking for theirs" in world.chats[0]["messages"][0]["content"]
