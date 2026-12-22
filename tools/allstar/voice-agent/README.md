@@ -53,7 +53,7 @@ looks for:
 
 - net control, check-ins, roll call, naming or closing the net;
 - a start on the hour or half hour;
-- the same channel busy at that time 1, 2, 3, 7 or 14 days before;
+- the same channel busy at that time 1, 7 or 14 days before;
 - 8 or more different radios, on digital voice.
 
 Opening the net, or two kinds of net talk, make it a net. One kind, or an on-time start with either of

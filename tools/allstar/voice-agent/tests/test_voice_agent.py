@@ -272,10 +272,10 @@ def test_every_tool_answers(va, world):
     n = s.node_status()
     assert [k["node"] for k in n["linked_now"]] == ["2000 WB6NIL Hub"]
     assert n["nodes_in_network"] == 1
-    recent = n["linked_to_this_node_in_the_last_two_weeks"]
+    recent = n["stations_that_linked_to_this_node_lately"]
     assert [(k["who"], k["times"]) for k in recent] == [
         ("2000 WB6NIL Hub", 2),
-        ("W7DG by phone app", 1),
+        ("a phone app logged in as W7DG", 1),
     ]
     assert "1969" not in recent[0]["last_until"]
     assert n["airtime"]["day"]["transmit_time"] == "2 minutes"
@@ -351,7 +351,9 @@ def test_a_net_is_told_by_what_was_said_at_its_opening(va, world, eight):
         return got
 
     s.transcripts = opening
-    [net] = s.find_nets(**evening)["long_conversations"]
+    found = s.find_nets(**evening)
+    [net] = found["long_conversations"]
+    assert found["nets"][0].startswith("Monday Night Net, 147.26, ")
     assert world.asked == [100, 101, 102]  # its opening only
     assert net["verdict"] == "a net, going by what was said"
     assert net["channel"] == "N7DEM" and net["call_signs"] == ["W7DG"]
@@ -393,6 +395,16 @@ def test_nets_at_the_same_time_stay_apart(va, world, eight):
         ([146.73], None, 20),
         ([147.26, 147.04], None, 20),
     ]
+
+
+def test_a_repeaters_input_and_a_pause(va, world, eight):
+    at, evening = eight
+    world.recs = talk_at(at, overs=8)  # then five minutes of nothing
+    world.recs += talk_at(at + va.datetime.timedelta(seconds=620), first=200)
+    world.recs += talk_at(at, 147.86, overs=4, first=300)
+    world.recs += talk_at(at + va.datetime.timedelta(seconds=620), 147.86, first=400)
+    [net] = va.Scanner().find_nets(**evening)["long_conversations"]
+    assert net["mhz"] == [147.26, 147.86] and net["overs"] == 28
 
 
 def test_a_time_still_to_come(va):

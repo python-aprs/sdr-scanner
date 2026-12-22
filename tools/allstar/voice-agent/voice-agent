@@ -105,13 +105,13 @@ TRANSCRIBE_SESSION_S = 1800
 TRANSCRIBE_WAIT = 45  # s to wait for it
 
 # Telling a net from a chat.
-NET_GAP = 180  # s of quiet that doesn't end one
+NET_GAP = 360  # s of quiet that doesn't end one
 NET_OVERS = 10  # fewer, or
 NET_TALK = 240  # s less talk, isn't one
 NET_LOOK = 5  # conversations listened into a question, of
 NET_LIST = 10  # those reported on
 NET_LISTEN = 100  # s of each, from where a net would open
-NET_BEFORE = (1, 2, 3, 7, 14)  # days earlier to look for the same thing
+NET_BEFORE = (7, 14, 1)  # days earlier to look for the same thing
 NET_SAME = 0.5  # of the overs starting together make two channels one conversation
 NET_OPENS = "opening or closing the net"
 NET_TALK_OF = {
@@ -122,6 +122,7 @@ NET_TALK_OF = {
     "running the net": r"\b(?:call|run)\w* (?:the|this|our|tonight's) (?:[^.?!]{0,60} )?net\b",
     "naming the net": r"\bthis is the [^.?!]{0,60}\bnet\b"
     r"|\b(?:tonight's|this evening's|weekly|nightly) net\b",
+    "a schedule": r"\b(?:every|each) (?:week|\w+day|day|night|evening|morning)",
     "roll call": r"\broll ?call\b",
     "asking for traffic": r"\b(?:any|with|list(?:ed|ing)?|emergency|priority) traffic\b",
 }
@@ -781,7 +782,9 @@ class Scanner:
         for k in hist.get("link_log", []):  # newest first
             if k["node"] in PRIVATE_NODES:
                 continue
-            who = name(k["node"]) if k["node"].isdigit() else f"{k['node']} by phone app"
+            who = (
+                name(k["node"]) if k["node"].isdigit() else f"a phone app logged in as {k['node']}"
+            )
             seen = recent.setdefault(who, {"who": who, "times": 0, "last_from": local(k["up_ms"])})
             seen.setdefault("last_until", local(k["down_ms"]) if k["down_ms"] else "still linked")
             seen["times"] += 1
@@ -801,7 +804,7 @@ class Scanner:
             ],
             "nodes_in_network": len({n.lstrip("TRC") for n in now["network"]} - set(PRIVATE_NODES)),
             "airtime": {k: total(hist[k]) for k in ("hour", "day", "week") if k in hist},
-            "linked_to_this_node_in_the_last_two_weeks": list(recent.values())[:8] or "nobody",
+            "stations_that_linked_to_this_node_lately": list(recent.values())[:8] or "nobody",
         }
 
     @staticmethod
@@ -934,9 +937,17 @@ class Scanner:
         listen = [r for sample in samples[:NET_LOOK] for r in sample]
         done = self.transcribe(listen, NET_LOOK * NET_LISTEN) if listen else {}
         found = sorted(zip(long, samples, strict=False), key=lambda x: x[0]["start_ms"])
+        found = [self.judge(q, sample, done) for q, sample in found]
+        nets = [x for x in found if "a net," in x["verdict"]]
         return {
             "window": f"{local(since * 1000)} to {local(until * 1000)}",
-            "long_conversations": [self.judge(q, sample, done) for q, sample in found]
+            "nets": [
+                f"{(x['names_heard'] or ['a net whose name was not heard'])[0]}, {x['mhz'][0]}, "
+                f"{x.get('opened_about') or x['talk_from']}"
+                + (" (probably)" if x["verdict"].startswith("probably") else "")
+                for x in nets
+            ],
+            "long_conversations": found
             or "none long enough to be a net; the scanner hears only what it covers and receives",
             "more_not_checked": [self.outline(q) for q in long[NET_LIST:]][:6],
         }
@@ -994,16 +1005,19 @@ class Scanner:
         """Whether these are copies of each other: most overs of the shorter
         one start and end about when one of the other's does. A repeater's
         output runs on a little past its input."""
-        if a[0]["freq_hz"] == b[0]["freq_hz"] or a[0].get("dst_id") != b[0].get("dst_id"):
+        apart = abs(a[0]["freq_hz"] - b[0]["freq_hz"])
+        if not apart or a[0].get("dst_id") != b[0].get("dst_id"):
             return False
+        # A repeater's input is heard only from stations nearby.
+        pair = min(abs(apart - 600e3), abs(apart - 5e6)) < 2500
         a, b = sorted((a, b), key=len)
         starts = [r["start_ns"] for r in b]
         hits = 0
         for r in a:
             i = bisect.bisect_left(starts, r["start_ns"] - 10**9)
             near = itertools.takewhile(lambda x: x["start_ns"] <= r["start_ns"] + 10**9, b[i:])
-            hits += any(abs(cls.secs(x) - cls.secs(r)) < 4 for x in near)
-        return hits >= NET_SAME * len(a)
+            hits += any(abs(cls.secs(x) - cls.secs(r)) < 6 for x in near)
+        return hits >= (NET_SAME / 2 if pair else NET_SAME) * len(a)
 
     @staticmethod
     def outline(q):
@@ -1067,9 +1081,12 @@ class Scanner:
         text, opening = (" ".join(t for _, t in x) for x in (heard, opened))
         signs = [k for k, v in NET_TALK_OF.items() if re.search(v, text, re.IGNORECASE)]
         known = len(opened) * 2 >= max(len(sample), 1)
-        radios, before = len(self.speakers(q)), self.busy_before(q)
+        radios, before = len(self.speakers(q)), None
         opens, on_time = self.opening(q)
-        if len(signs) >= 2 or re.search(NET_TALK_OF[NET_OPENS], opening, re.IGNORECASE):
+        sure = len(signs) >= 2 or re.search(NET_TALK_OF[NET_OPENS], opening, re.IGNORECASE)
+        if on_time and not signs:  # it takes a while, so only if it matters
+            before = self.busy_before(q)
+        if sure:
             verdict = "a net, going by what was said"
         elif signs or (on_time and (radios >= 8 or before)):
             verdict = "probably a net, but not certain"
@@ -1084,7 +1101,7 @@ class Scanner:
             "names_heard": [n for n, _ in names],
             "net_talk_heard": signs,
             "opened_about": local(-(-(opens - 300) // 1800) * 1800000) if on_time else None,
-            "also_busy_at_this_time_on": before or "none of the days checked",
+            "also_busy_at_this_time_on": before,
             "different_radios": radios or None,
             "call_signs": [c for c in find_calls(text) if c != STATION][:12],
             "transcribed": f"{len(heard)} of {len(q['recs'])} overs",
@@ -1402,6 +1419,10 @@ right after a net.
 - For any question about nets call find_nets, with a window of the whole evening or morning meant, \
 and go by its verdict. Say "probably" or "I can't tell" when it does. Say there was no net only \
 when find_nets found nothing in that window, and say it's as far as the scanner heard.
+- "Any nets last night?" asks for all of them: name every one in "nets", each with its own \
+frequency and time, in up to 60 words.
+- Which nets there are on some day, or when a net is: that is a schedule. Give every match from \
+the operator's list below, without a lookup. find_nets is for whether one was really on.
 - Each entry find_nets gives is one conversation: keep its frequency, times and name together, \
 and name every net it found. "names_heard" comes from rough transcripts; correct it from the \
 operator's list below if there is one. Several frequencies in one entry are linked repeaters.
