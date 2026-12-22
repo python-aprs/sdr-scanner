@@ -185,7 +185,10 @@ report took 36 s of CPU and the scanner dropped samples.
 `*84` puts Dire Wolf and a Winlink RMS gateway on the node, and `*85` takes
 them off. See [winlink/README.md](winlink/README.md).
 
-## One-time codes
+## Commands and one-time codes
 
-Commands that link nodes, turn packet mode on or make phone calls can require
-a one-time code. See [otp/README.md](otp/README.md).
+`node-commands.toml` lists what people can have the node do. With `scanner
+serve --node-commands`, those given a command get a button for it on the Node
+page. Over the air, commands that link nodes, turn packet mode on or make phone
+calls can require a one-time code, which people set up on their Account page.
+See [otp/README.md](otp/README.md).

@@ -105,7 +105,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Status::Active => "active",
             Status::Pending => "pending",
@@ -135,6 +135,8 @@ pub struct User {
     pub signed_up: bool,
     pub created_ns: i64,
     pub last_login_ns: Option<i64>,
+    /// Has one-time codes for node commands (see [`crate::otp`]).
+    pub codes: bool,
     pub groups: Vec<String>,
     /// Their own permissions, on top of their groups'.
     pub permissions: Vec<String>,
@@ -311,7 +313,7 @@ fn user_perms(db: &Connection, id: i64) -> Result<Vec<String>> {
     )
 }
 
-fn permissions(db: &Connection, user: Option<i64>) -> Result<Perms> {
+pub(crate) fn permissions(db: &Connection, user: Option<i64>) -> Result<Perms> {
     Ok(strings(
         db,
         "SELECT gp.perm FROM group_perms gp JOIN groups g ON g.id = gp.group_id
@@ -421,7 +423,7 @@ fn set_registration(db: &Connection, r: &Registration) -> Result<()> {
     )
 }
 
-fn set_setting(db: &Connection, key: &str, value: &str) -> Result<()> {
+pub(crate) fn set_setting(db: &Connection, key: &str, value: &str) -> Result<()> {
     db.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = ?2",
@@ -458,7 +460,8 @@ fn insert_user(
 }
 
 const USERS: &str = "SELECT id, username, callsign, note, status, signed_up, created_ns,
-    last_login_ns FROM users";
+    last_login_ns,
+     EXISTS (SELECT 1 FROM node_codes WHERE user_id = users.id) FROM users";
 
 fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
@@ -470,6 +473,7 @@ fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
         signed_up: r.get(5)?,
         created_ns: r.get(6)?,
         last_login_ns: r.get(7)?,
+        codes: r.get(8)?,
         groups: Vec::new(),
         permissions: Vec::new(),
     })

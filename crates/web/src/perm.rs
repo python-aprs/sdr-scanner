@@ -32,6 +32,7 @@ pub const FT8_VIEW: &str = "ft8.view";
 pub const CHANNELS_VIEW: &str = "channels.view";
 pub const CHANNELS_EDIT: &str = "channels.edit";
 pub const NODE_VIEW: &str = "node.view";
+pub const NODE_CODES: &str = "node.codes";
 pub const ACCOUNT_TOKENS: &str = "account.tokens";
 pub const BUDGET_EXEMPT: &str = "budget.exempt";
 pub const ADMIN_STORAGE: &str = "admin.storage";
@@ -147,6 +148,12 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
         "Node",
         "See the Node tab",
         "The AllStar node's links and activity",
+    ),
+    (
+        NODE_CODES,
+        "Node",
+        "Have one-time codes",
+        "To give node commands over the air. Everyone with codes makes a lucky guess likelier, so not for just anyone",
     ),
     (
         ACCOUNT_TOKENS,

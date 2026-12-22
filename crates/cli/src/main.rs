@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 mod admin;
 mod dmr_ids;
 mod kiss;
+mod node_code;
 mod outputs;
 #[cfg_attr(not(feature = "sdrplay"), allow(dead_code))]
 mod pulse;
@@ -81,6 +82,10 @@ enum Cmd {
     /// the busiest frequencies with their QSOs, and how many calls and
     /// packets.
     Stats(stats::StatsArgs),
+    /// Check a one-time code and node command (digits on stdin) and run the
+    /// command: what the node's dialplan asks through a systemd socket (see
+    /// tools/allstar/otp).
+    NodeCode(node_code::NodeCodeArgs),
     /// Sweep the SDRplay radio's gain over the profile's band and suggest
     /// gain and detection thresholds for `serve`.
     Calibrate(CalibrateArgs),
@@ -285,6 +290,11 @@ struct ServeArgs {
     /// Node page.
     #[arg(long, value_name = "FILE")]
     node_names: Option<PathBuf>,
+    /// What people can have the node do (see
+    /// tools/allstar/node-commands.toml): buttons on the Node page and, with
+    /// one-time codes, commands over the air. Off by default.
+    #[arg(long, value_name = "FILE")]
+    node_commands: Option<PathBuf>,
     /// Accounts database (default: auth.sqlite in --out).
     #[arg(long)]
     auth_db: Option<PathBuf>,
@@ -605,6 +615,7 @@ fn main() -> Result<()> {
         Cmd::Admin(a) => admin::run(a),
         Cmd::DmrIds(a) => dmr_ids::run(a),
         Cmd::Stats(a) => stats::run(a),
+        Cmd::NodeCode(a) => node_code::run(a),
         Cmd::Calibrate(a) => calibrate(a),
         Cmd::Pulse(a) => pulse_watch(a),
         Cmd::Serve(a) => {
@@ -673,6 +684,7 @@ fn main() -> Result<()> {
                     .unwrap_or_else(|| a.tuning.out.join("auth.sqlite")),
                 insecure_cookies: a.insecure_cookies,
                 client_ip_header: a.client_ip_header,
+                node_commands: a.node_commands,
                 transcribe_model: a.transcribe_model.clone(),
                 summary_model: a.summary_model.clone(),
                 scanner: a.tuning.scanner_config(&profile),

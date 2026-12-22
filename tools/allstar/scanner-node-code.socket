@@ -1,0 +1,15 @@
+# Lets the node (asterisk) have a one-time code and command checked and run,
+# without access to the accounts: each connection gets one `scanner node-code`.
+# See otp/README.md.
+[Unit]
+Description=One-time codes for the AllStarLink node
+
+[Socket]
+ListenStream=/run/scanner-node-code.sock
+SocketGroup=asterisk
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

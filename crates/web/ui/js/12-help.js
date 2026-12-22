@@ -230,6 +230,21 @@ const HELP = [
     ],
   },
   {
+    id: 'codes', title: 'Node commands and one-time codes',
+    blocks: [
+      'If you have been given commands, the **Node** page has a button for each, such as linking to another node. Each command is its own permission.',
+      { h: 'From a radio' },
+      'Anyone can hear the tones you key, so commands that need protecting take a code that works once. Set yours up on [Account](#/account) with an authenticator app, then key `*88`, the code, and the command: `*88 123456 32560` links to node 2560. **From a radio** on the Node page lists the commands you have.',
+      { ul: [
+        'The app shows a new code every 30 seconds. One just before or after still works, but not one older than the last you used.',
+        'Backup codes are for when you don’t have the app, or the node says its clock isn’t set. Use them in order, each once.',
+        '“Not allowed” means the code was right, but that command isn’t one of yours. The code is used up.',
+        'After 5 wrong codes in a row, from anyone, none work for 5 minutes, and longer each time.',
+        'If you lose your phone, turn your codes off on Account, or ask the operator to.',
+      ] },
+    ],
+  },
+  {
     id: 'modes', title: 'What gets decoded',
     blocks: [
       'Every FM channel is checked for digital and packet signals, so a channel listed as FM can still show a DMR or packet call. What the scanner finds is tagged on the recording and can be searched on [Recordings](#/recordings).',
@@ -355,6 +370,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what visitors usually can't use.
 const NEWS = [
+  { date: '2026-12-22', title: 'Give the node commands', help: 'codes', prs: [96],
+    text: 'The Node page has buttons for linking, reports and packet mode, for those given them. Set up your own one-time codes for doing it from a radio on your account page.', admin: true },
   { date: '2026-12-22', title: 'Accounts for everyone', help: 'account', prs: [95],
     text: 'Accounts are no longer only for admins. The operator can open sign-ups, put people in groups and choose what each group, and every visitor, can see and do. Your username at the top right opens your account.' },
   { date: '2026-12-16', title: 'Fits on a phone', help: 'start', prs: [88, 89],
