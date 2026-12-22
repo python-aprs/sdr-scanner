@@ -156,7 +156,8 @@ returning then boots the phone.
 `phone battery=97 status=charging temp_c=24.5 lte_dbm=-84 uptime_s=600` to
 the journal (in Grafana with LogsQL: `unit:phone-watch.service | unpack_logfmt`).
 If the router answers but the phone doesn't, twice a minute apart, it switches
-the router's USB port power off for 5 seconds, at most once every 3 hours.
+the power of the phone's USB port off for 5 seconds, at most once every 3 hours,
+which boots it.
 That needs `hubpower` on the router:
 
 ```sh
@@ -167,10 +168,14 @@ sudo install -m 644 phone-watch.service phone-watch.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now phone-watch.timer
 ```
 
-The GL-AR750's hub switches its ports together and doesn't cut their power, so
-there it only resets the USB link, and can't boot a phone that is off. For that,
-put a hub that switches port power (see uhubctl's list) between the router and
-the phone, and set `PHONE_HUB` in the service to its sysfs name, such as `1-1.2`.
+The GL-AR750's own hub switches its ports together and doesn't cut their power,
+and neither does rebooting the router: the phone keeps its power and so can't
+boot. So the phone hangs off a hub that does switch port power (a VIA VL817,
+2109:2817; uhubctl lists others) plugged into the router. Set `PHONE_HUB` to the
+sysfs name of the hub chip the phone is on and `PHONE_PORT` to its port, as
+`lsusb -t` or `/sys/bus/usb/devices` on the router show (here `1-1.2.3`, port 3).
+To check that a hub really cuts the power, watch
+`/sys/class/power_supply/usb/present` on the phone during a `hubpower ... cycle`.
 
 Don't use Piper (`asl3-tts`) for speech on a Pi 4 that is also scanning: one
 report took 36 s of CPU and the scanner dropped samples.

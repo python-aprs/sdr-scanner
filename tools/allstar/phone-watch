@@ -11,9 +11,9 @@ When the router answers but the phone doesn't, it switches the power of the
 hub's ports off for a few seconds (`hubpower` on the router). The phone, with
 `fastboot oem off-mode-charge 0`, boots whenever its USB power comes on, so on
 a hub that really cuts port power this boots a phone that died or sat on its
-charging screen. The GL-AR750's own hub doesn't: its ports switch together and
-the phone keeps its power, so there it only resets the USB link. HUB names a
-hub that does, if one is fitted. A cycle can take the site's internet down
+charging screen. The GL-AR750's own hub doesn't (the phone keeps its power),
+so the phone hangs off a VIA VL817 hub that does; PHONE_HUB and PHONE_PORT say
+where. A cycle can take the site's internet down
 for about a minute, so it never runs twice within GAP.
 """
 
@@ -28,12 +28,13 @@ STATUS = os.environ.get("PHONE_STATUS", "/usr/local/bin/phone-status")
 # between two power cycles.
 OFF, RETRY, GAP = 5, 60, 3 * 3600
 STAMP = "/run/phone-watch/last-cycle"
-# The hub the phone hangs off, by sysfs name.
+# The hub the phone hangs off, by sysfs name, and its port; port 0 is all.
 HUB = os.environ.get("PHONE_HUB", "1-1")
+PORT = int(os.environ.get("PHONE_PORT", "0"))
 CYCLE = f"""
 d=/sys/bus/usb/devices/{HUB}
 dev=/dev/bus/usb/$(printf %03d $(cat $d/busnum))/$(printf %03d $(cat $d/devnum))
-hubpower $dev cycle 0 {OFF}
+hubpower $dev cycle {PORT} {OFF}
 """
 
 
@@ -76,8 +77,7 @@ def cycle():
     open(STAMP, "w").close()
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "router", CYCLE]
     r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-    ports = " ".join(r.stdout.split()).replace(" ", "_") or "none"
-    return r.returncode, ports
+    return r.returncode
 
 
 def main():
@@ -93,8 +93,8 @@ def main():
     if cycled_recently():
         log(error="phone", action="wait", reason="cycled_recently")
         return
-    rc, ports = cycle()
-    log(error="phone", action="usb_power_cycle", hub=HUB, rc=rc, ports=ports)
+    rc = cycle()
+    log(error="phone", action="usb_power_cycle", hub=HUB, port=PORT, rc=rc)
     # Booting and tethering take about 40 s.
     time.sleep(120)
     log(**fields(status()), after="usb_power_cycle")
