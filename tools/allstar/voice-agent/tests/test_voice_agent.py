@@ -52,6 +52,14 @@ class World:
     def __init__(self):
         self.overs, self.replies, self.chats, self.spoken = [], [], [], []
         self.transcripts, self.asked, self.down = {}, [], False
+        self.summed = []
+        self.summary = {
+            "summary": "Dan asked about the net.",
+            "people": [
+                {"callsign": "W7DG", "name": "Dan", "notes": "Has a new antenna."},
+                {"callsign": "K7ZZZ", "name": "Nobody", "notes": "Never spoke."},
+            ],
+        }
         self.recs = [
             rec(3, 146.88, 100, channel="W7DG Longview, WA"),
             rec(2, 146.88, 130, 20, channel="W7DG Longview, WA"),
@@ -88,6 +96,10 @@ class World:
                     audio = base64.b64encode(tone_wav(0.5)).decode()
                     return self.reply({"audio_data": audio})
                 if self.path == "/v1/chat/completions":
+                    if "response_format" in body:
+                        world.summed.append(body["messages"][1]["content"])
+                        answer = {"content": json.dumps(world.summary)}
+                        return self.reply({"choices": [{"message": answer}]})
                     world.chats.append(body)
                     m = world.replies.pop(0)
                     m = m if isinstance(m, dict) else {"content": m}
@@ -167,6 +179,7 @@ def va(world, tmp_path):
     loader.exec_module(m)
     m.MISTRAL, m.SCANNER, m.KEY, m.TOKEN = world.url + "/v1", world.url, "k", "secret"
     m.NOTES = str(tmp_path / "notes.txt")
+    m.MEMORY = str(tmp_path / "memory.sqlite")
     m.checked = []
     m.otp = "ok"
 
@@ -254,7 +267,7 @@ def test_a_failing_tool_is_reported_to_the_model(va, world):
     assert "error" in json.loads(a.call("nonsense", "{}"))
     assert "error" in json.loads(a.call("busy_channels", '{"bad": 1}'))
     va.SCANNER = "http://127.0.0.1:1"
-    assert json.loads(a.call("scanner_status", "{}")) == {"error": "not available right now"}
+    assert "did not answer" in a.call("scanner_status", "{}")
 
 
 def test_what_was_said_transcribes_within_its_budget(va, world):
@@ -269,6 +282,85 @@ def test_what_was_said_transcribes_within_its_budget(va, world):
     va.TRANSCRIBE_S, va.TOKEN = 600, ""  # reading only
     assert s.what_was_said(frequency_mhz=146.88)["not_transcribed"] == 2
     assert world.asked == [2]
+
+
+# ---- memory ----
+
+
+def talk(a, world, text, reply):
+    world.replies = [reply]
+    got = a.answer(text)
+    if got:
+        a.remember("you", got)
+    return got
+
+
+def age(a, minutes):
+    """Move everything remembered into the past."""
+    ms = minutes * 60000
+    a.memory.run("UPDATE conversations SET start_ms = start_ms - ?1, end_ms = end_ms - ?1", ms)
+
+
+def test_carries_on_a_recent_conversation(va, world):
+    a = va.Agent()
+    talk(a, world, "This is W7DG, my new antenna is a J-pole.", "Nice, W7DG.")
+    talk(a, world, "Bob, are you there?", "SILENT")
+    age(a, 20)
+    b = va.Agent()
+    assert b.conversation == a.conversation
+    talk(b, world, "What antenna did I say?", "A J-pole.")
+    sent = world.chats[-1]["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user", "assistant", "user"]
+    assert "J-pole" in sent[1]["content"] and "W7DG 20 minutes ago" in sent[0]["content"]
+    assert len(b.memory.find()) == 1
+
+
+def test_remembers_people_and_reloads_older_conversations(va, world):
+    a = va.Agent()
+    talk(a, world, "This is W7DG, Dan here. When is the net?", "Seven tonight, Dan.")
+    age(a, 3 * 24 * 60)
+    b = va.Agent()
+    assert b.conversation is None and b.turns == []
+    for _ in range(50):
+        if b.memory.person("W7DG"):
+            break
+        time.sleep(0.05)
+    assert "When is the net?" in world.summed[0]
+    assert b.memory.person("K7ZZZ") is None  # wasn't in it
+    talk(b, world, "Hello, anyone home?", "Hi, your call sign?")
+    system = world.chats[-1]["messages"][0]["content"]
+    assert "Dan asked about the net." in system and "Has a new antenna" not in system
+    world.replies = [calls("recall_conversation", callsign="w7dg"), "The net, Dan."]
+    assert b.answer("W7DG. What did I ask you last time?") == "The net, Dan."
+    system = world.chats[-1]["messages"][0]["content"]
+    assert "Dan. Has a new antenna." in system and "Seven tonight, Dan." in system
+    words = json.loads(world.chats[-1]["messages"][-1]["content"])["words"]
+    assert "When is the net?" in words
+    assert b.recall_conversation(about="antenna farm") == {"found": 0}
+
+
+def test_a_call_sign_only_the_model_made_out(va, world):
+    a = va.Agent()
+    world.replies = [calls("caller_is", callsign="w7dg"), "Hello W7DG."]
+    a.answer("This is West 7, DG")
+    assert list(a.calls) == ["W7DG"]
+    assert "ask" in a.call("caller_is", '{"callsign": "BOB"}')
+    assert "end by asking for theirs" in world.chats[0]["messages"][0]["content"]
+    assert "end by asking for theirs" not in world.chats[1]["messages"][0]["content"]
+
+
+def test_codes_are_not_kept(va, world):
+    a = va.Agent()
+    talk(a, world, "W7DG, link node 2000, code one two three four five six", "First things first.")
+    talk(a, world, "I mean 654 321. The net is on 146.520 and 146.880.", "OK.")
+    said = json.dumps(a.said)
+    assert "one two" not in said and "654" not in said
+    assert "146.520 and 146.880" in said and "2000" in said
+
+
+def test_works_without_a_disk(va, world):
+    va.MEMORY = "/nonexistent/memory.sqlite"
+    assert talk(va.Agent(), world, "Hello", "Hi.") == "Hi."
 
 
 # ---- actions ----
@@ -439,6 +531,27 @@ def test_stops_when_talked_over(on_air, world, va):
     world.overs = [""]
     threading.Timer(0.5, radio.key, [1.5]).start()
     assert radio.listen() < 3
+
+
+def test_leaves_room_under_the_tx_watchdog(va, world):
+    Radio(va)
+    link = va.Link()
+    secs = 0
+    link.send = lambda keyed, audio: None
+    now = 1000.0
+    start = now
+    while now < start + 60:  # it always has more to say
+        if link.idle.is_set():
+            link.say(bytes(va.RATE * 2 * 20))
+        link.transmit(now)
+        secs += link.sending * va.TICK
+        now += va.TICK
+    assert 19 < secs <= va.AIRTIME
+    while now < start + 110:
+        link.transmit(now)
+        now += va.TICK
+    assert link.idle.is_set()  # what had to wait went out later
+    link.sock.close()
 
 
 def test_survives_mistral_being_down(on_air, world):

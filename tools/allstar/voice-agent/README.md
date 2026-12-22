@@ -33,9 +33,34 @@ Here nothing is sent between overs, and the Pi only waits on HTTP.
 - It stays quiet when people are talking to each other. While other nodes are
   linked it answers only when called "assistant".
 - If Mistral can't be reached it says so with pico2wave.
-- What it can look up is the scanner's web API, so nothing the web page
-  doesn't show. Transcribing is limited to 10 minutes of audio a question and
+- An answer is at most 25 seconds, and it transmits at most 38 seconds and 5
+  times in any minute, so the node's TX watchdog (50 s, 8 keyups) has room. A
+  long answer to a quick follow-up may wait for that.
+- It looks things up in the scanner's web API, with a login. So it tells
+  anyone on the air about recordings that the web page may keep behind a login.
+  Transcribing is limited to 10 minutes of audio a question and
   30 a session, for the site's data cap: about 2 MB a minute.
+
+## Memory
+
+Conversations are kept word for word in `/var/lib/voice-agent/memory.sqlite`
+for a year. That is one small write an over, and no log files.
+
+- Turned on again within an hour, it carries on the last conversation.
+- Otherwise the chat model sums up each past conversation the next time the
+  assistant starts, and notes what it learned about each call sign: name,
+  interests, equipment, things to remember.
+- When someone gives their call sign, it gets what it knows of them, the
+  summary of their last conversation and how that ended. It always sees
+  summaries of its last six conversations, and can look up any older one word
+  for word, by call sign or by a phrase.
+- It can also look up what people said on the node's own channel while it was
+  off, from the scanner's recordings.
+- It can't tell voices apart, so anyone who gives a call sign gets what it
+  knows under that call sign. Six-digit codes are left out.
+
+To make it forget: `sudo rm /var/lib/voice-agent/memory.sqlite` while it is
+off, or delete rows from `conversations` and `people`.
 
 ## Actions need a one-time code
 
@@ -76,11 +101,13 @@ sudo install -m 755 ../winlink/deploy/packet-mode /usr/local/bin/
 sudo systemctl daemon-reload
 ```
 
-Restart Asterisk. `rpt localnodes` should list 1997.
+Add `linkunkeyct_1997 =` to the `[41759]` stanza of `rpt.conf` (no courtesy
+tone after its answers), then restart Asterisk. `rpt localnodes` should list 1997.
 
 `SCANNER_TOKEN` in `env` is an API token from the scanner's Admin page. It
 can do anything an admin can there; the assistant uses it only to read and to
-ask for transcripts.
+ask for transcripts. Without it, lookups of recordings, packets and transcripts
+fail unless the scanner shows them to everyone.
 
 `/etc/voice-agent/notes.txt`, if there is one, is given to the model as it
 is: the names, frequencies and times of local nets, for example.
@@ -89,7 +116,7 @@ is: the names, frequencies and times of local nets, for example.
 
 ```sh
 sudo systemd-run --pty --quiet --collect -p User=voice-agent \
-    -p EnvironmentFile=/etc/voice-agent/env \
+    -p EnvironmentFile=/etc/voice-agent/env -E MEMORY=:memory: \
     /usr/local/bin/voice-agent --ask "This is W7ABC, what's been busy?"
 ```
 
