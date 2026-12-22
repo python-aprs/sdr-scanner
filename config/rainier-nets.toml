@@ -73,3 +73,4 @@ days = ["mon", "tue", "wed", "thu", "fri"]
 start = "17:00"
 minutes = 30
 mhz = [146.50]
+talkgroup = 3141
