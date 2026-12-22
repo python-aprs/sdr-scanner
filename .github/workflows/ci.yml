@@ -111,3 +111,16 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uvx ruff format --line-length 100 --check radio-otp tests
       - run: uvx pytest -v tests
+
+  voice-agent:
+    name: Voice assistant (Python)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: tools/allstar/voice-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y sox
+      - run: uvx ruff format --line-length 100 --check voice-agent tests
+      - run: uvx pytest -v tests

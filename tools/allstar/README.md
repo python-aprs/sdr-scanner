@@ -192,3 +192,9 @@ serve --node-commands`, those given a command get a button for it on the Node
 page. Over the air, commands that link nodes, turn packet mode on or make phone
 calls can require a one-time code, which people set up on their Account page.
 See [otp/README.md](otp/README.md).
+
+## Voice assistant
+
+`*86` puts an assistant on the node that answers spoken questions about the
+scanner and the node, and `*87` takes it off. See
+[voice-agent/README.md](voice-agent/README.md).

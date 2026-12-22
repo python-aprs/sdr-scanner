@@ -100,6 +100,30 @@ open = true
 run = ["/usr/local/bin/packet-mode", "off"]
 confirm = true
 
+# Needs the voice assistant (voice-agent/).
+[[command]]
+id = "voice-on"
+label = "Voice assistant on"
+detail = "Answers spoken questions on the node until nobody has talked to it for a while"
+dtmf = "86"
+open = true
+run = ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "start", "voice-agent.service"]
+
+[[command]]
+id = "voice-off"
+label = "Voice assistant off"
+dtmf = "87"
+open = true
+run = ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "--no-block", "stop", "voice-agent.service"]
+
+# The assistant's own: it asks only whether the code is good.
+[[command]]
+id = "voice-echo"
+label = "Echo mode, asked of the voice assistant"
+detail = "It repeats each over. Over the air only"
+dtmf = "90"
+dialplan = "ok"
+
 # Needs [phone-patch] in the dialplan (phone-patch/). Without it, take this out.
 [[command]]
 id = "phone-patch"

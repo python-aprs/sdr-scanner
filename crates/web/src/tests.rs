@@ -1727,7 +1727,11 @@ const CLOSED: Public = Public {
 /// added here.
 #[tokio::test]
 async fn each_route_needs_its_permission_and_no_other_will_do() {
-    let (_dir, state, _, _) = setup(CLOSED);
+    let (_dir, mut state, _, _) = setup(CLOSED);
+    // Without the number it takes, it is refused and nothing runs.
+    let commands =
+        r#"command = [{id = "say", label = "Say", arg = "Number", run = ["/bin/false", "{N}"]}]"#;
+    state.node_commands = Some(Arc::new(commands::Commands::parse(commands).unwrap()));
     let names = &[
         perm::CHANNELS_VIEW,
         perm::LIVE_VIEW,
@@ -1766,6 +1770,13 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         ("PATCH", "/channels/1", &[perm::CHANNELS_EDIT]),
         ("DELETE", "/channels/1/override", &[perm::CHANNELS_EDIT]),
         ("GET", "/node", &[perm::NODE_VIEW]),
+        ("POST", "/node/commands/say", &["node.run.say"]),
+        ("GET", "/auth/codes", &[perm::NODE_CODES]),
+        ("POST", "/auth/codes", &[perm::NODE_CODES]),
+        ("PUT", "/auth/codes", &[perm::NODE_CODES]),
+        ("DELETE", "/auth/codes", &[perm::NODE_CODES]),
+        ("POST", "/auth/codes/backup", &[perm::NODE_CODES]),
+        ("DELETE", "/admin/users/99/codes", &[perm::ADMIN_USERS]),
         ("GET", "/storage", &[perm::ADMIN_STORAGE]),
         ("GET", "/egress", &[perm::ADMIN_TRAFFIC]),
         (
@@ -1791,7 +1802,9 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         ("GET", "/admin/acl", &[perm::ADMIN_USERS]),
         ("GET", "/admin/audit", &[perm::ADMIN_AUDIT]),
     ];
-    let body = |route: &str| match route {
+    let body = |method: &str, route: &str| match route {
+        "/auth/codes" if method == "PUT" => serde_json::json!({"code": "000000"}),
+        "/auth/codes" | "/auth/codes/backup" => serde_json::json!({"password": "wrong"}),
         "/recordings/99" => serde_json::json!({"starred": true}),
         "/transcripts" | "/qsos/99/summary" => serde_json::json!({"ids": [99]}),
         "/auth/tokens" => serde_json::json!({"name": "t"}),
@@ -1801,10 +1814,15 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         "/admin/registration" => serde_json::json!({"mode": "closed", "groups": ["nope"]}),
         _ => serde_json::json!({}),
     };
-    let every: Vec<&str> = perm::CATALOG.iter().map(|c| c.0).collect();
+    let catalog = state.catalog();
+    let every: Vec<&str> = catalog.iter().map(|p| p.key.as_str()).collect();
     for (method, route, any) in routes {
         let uri = format!("/api/v1{route}");
-        let r = send(&state, json_req(method, &uri, body(route), None, None)).await;
+        let r = send(
+            &state,
+            json_req(method, &uri, body(method, route), None, None),
+        )
+        .await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {route}");
         // With only the ones that open it, one at a time; then with all
         // the others together.
@@ -1819,7 +1837,7 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
             let send_as = |csrf: Option<&str>| {
                 send(
                     &state,
-                    json_req(method, &uri, body(route), Some(&cookie), csrf),
+                    json_req(method, &uri, body(method, route), Some(&cookie), csrf),
                 )
             };
             let r = send_as(Some(&csrf)).await;
