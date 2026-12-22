@@ -1,0 +1,15 @@
+[Unit]
+Description=Log the tethered phone's state, power-cycle the router's USB if it's gone
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The user whose ssh config has "router".
+User=scanner
+Nice=10
+RuntimeDirectory=phone-watch
+RuntimeDirectoryPreserve=yes
+# Where the phone is plugged in: a hub that really switches port power.
+Environment=PHONE_HUB=1-1.2.3 PHONE_PORT=3
+ExecStart=/usr/local/bin/phone-watch
+TimeoutStartSec=6min
