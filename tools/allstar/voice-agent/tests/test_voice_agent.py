@@ -1,0 +1,452 @@
+"""voice-agent against a stand-in Mistral, scanner, radio-otp and USRP channel."""
+
+import base64
+import importlib.machinery
+import importlib.util
+import io
+import json
+import math
+import socket
+import struct
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+HERE = Path(__file__).parent.parent
+NOW_NS = time.time_ns()
+
+
+def tone_wav(secs, rate=24000):
+    f = io.BytesIO()
+    with wave.open(f, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        n = int(secs * rate)
+        w.writeframes(struct.pack(f"<{n}h", *(int(9000 * math.sin(i * 0.2)) for i in range(n))))
+    return f.getvalue()
+
+
+def rec(id, mhz, ago_s, secs=10, **more):
+    return {
+        "id": id,
+        "freq_hz": mhz * 1e6,
+        "channel": more.pop("channel", None),
+        "mode": "nbfm",
+        "start_ns": NOW_NS - int(ago_s * 1e9),
+        "audio_secs": secs,
+        "signal_secs": secs,
+        **more,
+    }
+
+
+class World:
+    """Everything the agent talks to over HTTP. `overs` are the transcripts to
+    return in turn, `replies` the chat model's messages in turn."""
+
+    def __init__(self):
+        self.overs, self.replies, self.chats, self.spoken = [], [], [], []
+        self.transcripts, self.asked, self.down = {}, [], False
+        self.recs = [
+            rec(3, 146.88, 100, channel="W7DG Longview, WA"),
+            rec(2, 146.88, 130, 20, channel="W7DG Longview, WA"),
+            rec(1, 146.52, 900, src_user={"callsign": "N7ABC"}),
+        ]
+        world = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, body, code=200):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                u = urlparse(self.path)
+                q = {k: v[0] for k, v in parse_qs(u.query).items()}
+                self.reply(world.scanner(u.path.removeprefix("/api/v1/"), q))
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if world.down:
+                    return self.reply({}, 401)
+                if self.path == "/v1/audio/transcriptions":
+                    assert b"RIFF" in body and b'name="model"' in body
+                    return self.reply({"text": world.overs.pop(0)})
+                body = json.loads(body)
+                if self.path == "/v1/audio/speech":
+                    world.spoken.append(body["input"])
+                    audio = base64.b64encode(tone_wav(0.5)).decode()
+                    return self.reply({"audio_data": audio})
+                if self.path == "/v1/chat/completions":
+                    world.chats.append(body)
+                    m = world.replies.pop(0)
+                    m = m if isinstance(m, dict) else {"content": m}
+                    return self.reply({"choices": [{"message": {"role": "assistant", **m}}]})
+                assert self.path == "/api/v1/transcripts"
+                assert self.headers["Authorization"] == "Bearer secret"
+                world.asked += body["ids"]
+                for i in body["ids"]:
+                    world.transcripts[i] = {"id": i, "status": "done", "text": f"over {i}"}
+                self.reply({"queued": len(body["ids"])})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def scanner(self, path, q):
+        near = [
+            r
+            for r in self.recs
+            if float(q.get("freq_min", 0)) <= r["freq_hz"] <= float(q.get("freq_max", 1e12))
+        ]
+        if path == "recordings":
+            since = float(q.get("since", 0)) * 1e9
+            return {"items": [r for r in near if r["start_ns"] >= since][: int(q["limit"])]}
+        if path == "qsos":
+            takes = [{"rec": r, "alts": []} for r in near]
+            f = [r["freq_hz"] for r in near]
+            return {"items": [{"freqs": f[:1], "talk_secs": 30, "takes": takes}] if near else []}
+        if path == "transcripts":
+            ids = [int(i) for i in q["ids"].split(",")]
+            return {"items": [self.transcripts[i] for i in ids if i in self.transcripts]}
+        if path == "channels":
+            out = {"name": "W7DG Longview, WA", "freq_hz": 146.88e6, "kind": "repeater_output"}
+            return [out, {**out, "freq_hz": 146.28e6, "kind": "repeater_input"}]
+        if path == "packets":
+            row = {"time_ns": NOW_NS, "freq_hz": 144.39e6, "text": "K7X>APRS:hi", "source": "K7X"}
+            return {"items": [row]}
+        if path == "node":
+            t = {"tx": 4, "tx_secs": 125, "rx": 2, "rx_secs": 30, "links": 1}
+            link = {"node": "2000", "up_ms": 0, "keyed": False}
+            own = {**link, "node": "1997"}
+            log = [{"node": "2000", "up_ms": 0, "down_ms": 60000}, {**own, "down_ms": None}]
+            return {
+                "now": {
+                    "ami": True,
+                    "uptime_s": 7200,
+                    "links": [link, own],
+                    "network": ["T2000", "T1997"],
+                },
+                "history": {"hour": t, "day": t, "week": t, "link_log": log},
+                "names": {"2000": {"callsign": "WB6NIL", "location": "Hub"}},
+            }
+        assert path == "status", path
+        return {
+            "uptime_s": 90000,
+            "sample_rate": 8e6,
+            "center_freq_hz": 146e6,
+            "recorded": 5,
+            "active": [{"freq_hz": 146.52e6}],
+            "samples_dropped": 0,
+            "source": "RSP1A",
+        }
+
+
+@pytest.fixture
+def world():
+    w = World()
+    yield w
+    w.server.shutdown()
+
+
+@pytest.fixture
+def va(world, tmp_path):
+    loader = importlib.machinery.SourceFileLoader("voice_agent", str(HERE / "voice-agent"))
+    spec = importlib.util.spec_from_loader("voice_agent", loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    m.MISTRAL, m.SCANNER, m.KEY, m.TOKEN = world.url + "/v1", world.url, "k", "secret"
+    m.NOTES = str(tmp_path / "notes.txt")
+    m.checked = []
+    m.otp = "ok"
+
+    def check(digits):
+        m.checked.append(digits)
+        return m.otp
+
+    m.otp_check = check
+    return m
+
+
+def calls(name, **args):
+    f = {"name": name, "arguments": json.dumps(args)}
+    return {"content": "", "tool_calls": [{"id": "abc123def", "type": "function", "function": f}]}
+
+
+# ---- words ----
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("KF7HVM, this is W7DG.", ["KF7HVM", "W7DG"]),
+        ("this is kilo foxtrot seven hotel victor mike, what's busy?", ["KF7HVM"]),
+        ("This is N7 Delta Echo Mike", ["N7DEM"]),
+        ("K F 7 H V M testing", ["KF7HVM"]),
+        ("What was on 146.52 at 7 tonight? I missed it.", []),
+    ],
+)
+def test_find_calls(va, text, want):
+    assert va.find_calls(text) == want
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("The code is 1 2 3 4 5 6.", ["123456"]),
+        ("123-456", ["123456"]),
+        ("KF7HVM, one two tree, fower no, four five niner", ["123", "459"]),
+        ("one two three for five six", ["123456"]),
+        ("Kilo foxtrot seven hotel victor mike. Zero one two, three four five.", ["012345"]),
+        ("this is W7DG, code 001122", ["001122"]),
+    ],
+)
+def test_digit_runs(va, text, want):
+    assert va.digit_runs(text) == want
+
+
+def test_spoken(va):
+    s = va.spoken("**W7DG** had a net on 146.880 and node 2000 was linked for 12 minutes.")
+    assert s == "W 7 D G had a net on 1 46 point 8 8 and node 2 0 0 0 was linked for 12 minutes."
+
+
+# ---- turns ----
+
+
+def test_answers_from_a_tool_and_tracks_call_signs(va, world):
+    a = va.Agent()
+    world.replies = [calls("busy_channels", hours=3), "146.88 is busiest."]
+    assert a.answer("What's busy? This is W7DG.") == "146.88 is busiest."
+    result = json.loads(world.chats[1]["messages"][-1]["content"])
+    assert result["busiest"][0]["channel"] == "W7DG Longview, WA"
+    system = world.chats[1]["messages"][0]["content"]
+    assert "W7DG" in system and "Nodes linked now: 2000." in system
+    world.replies = ["SILENT"]
+    assert a.answer("Bob, are you there?") == ""
+
+
+def test_every_tool_answers(va, world):
+    s = va.Scanner()
+    assert s.recent_transmissions()["count"] == 3
+    assert s.recent_transmissions(channel="w7dg")["count"] == 2
+    assert s.recent_transmissions(frequency_mhz=147.0)["last_heard"] == "never"
+    assert s.recent_packets()["busiest_stations"] == {"K7X": 1}
+    assert s.scanner_status()["covers_mhz"] == [142.0, 150.0]
+    n = s.node_status()
+    assert [k["node"] for k in n["linked_now"]] == ["2000 WB6NIL Hub"]
+    assert n["nodes_in_network"] == 1 and len(n["recent_links"]) == 1
+    assert n["airtime"]["day"]["transmit_time"] == "2 minutes"
+
+
+def test_a_failing_tool_is_reported_to_the_model(va, world):
+    a = va.Agent()
+    assert "error" in json.loads(a.call("what_was_said", "{}"))
+    assert "error" in json.loads(a.call("nonsense", "{}"))
+    assert "error" in json.loads(a.call("busy_channels", '{"bad": 1}'))
+    va.SCANNER = "http://127.0.0.1:1"
+    assert json.loads(a.call("scanner_status", "{}")) == {"error": "not available right now"}
+
+
+def test_what_was_said_transcribes_within_its_budget(va, world):
+    s = va.Scanner()
+    world.transcripts[3] = {"id": 3, "status": "done", "text": "already here"}
+    said = s.what_was_said(channel="W7DG")
+    assert world.asked == [2] and s.transcribed == 20
+    assert [x.split(": ")[1] for x in said["said"]] == ["over 2", "already here"]
+    va.TRANSCRIBE_S = 5
+    world.transcripts.clear()
+    assert s.what_was_said(frequency_mhz=146.88)["not_transcribed"] == 2
+    va.TRANSCRIBE_S, va.TOKEN = 600, ""  # reading only
+    assert s.what_was_said(frequency_mhz=146.88)["not_transcribed"] == 2
+    assert world.asked == [2]
+
+
+# ---- actions ----
+
+
+def propose(a, world, **args):
+    world.replies = [calls("do_action", **args)]
+    return a.answer("please do that")
+
+
+def test_an_action_needs_a_code_and_the_model_never_sees_it(va, world):
+    a = va.Agent()
+    assert propose(a, world, action="link", node="2000") == (
+        "Link to node 2000? Read me a one-time code to confirm."
+    )
+    assert va.checked == []
+    assert a.answer("one two three four five six") == "Linking to node 2000."
+    assert va.checked == ["12345632000"]
+    # Used up: the next number is just talk.
+    world.replies = ["Go ahead."]
+    a.answer("one two three four five six")
+    assert va.checked == ["12345632000"]
+    first = json.dumps(world.chats[:-1])
+    assert "one two three" not in first
+
+
+def test_wrong_cancelled_and_expired_codes(va, world):
+    a = va.Agent()
+    propose(a, world, action="identify")
+    va.otp = "bad"
+    assert "not accepted" in a.answer("999999")
+    assert "six digits" in a.answer("one two three four")
+    va.otp = "ok"
+    assert a.answer("123456") == ""  # the ID is heard for itself
+    assert va.checked == ["999999711", "123456711"]
+    propose(a, world, action="time")
+    assert a.answer("Never mind.") == "Cancelled."
+    propose(a, world, action="time")
+    a.pending = (*a.pending[:2], 0.0)
+    world.replies = ["What code?"]
+    assert a.answer("123456") == "What code?"
+    assert len(va.checked) == 2
+
+
+def test_a_corrected_node_number_is_not_a_code(va, world):
+    a = va.Agent()
+    propose(a, world, action="link", node="2000")
+    world.replies = [calls("do_action", action="link", node="590123")]
+    assert "590123" in a.answer("No, I said node 590123")
+    assert va.checked == []
+
+
+def test_only_real_nodes(va, world):
+    a = va.Agent()
+    for node in ("", "41759", "1997", "12; reboot"):
+        with pytest.raises(ValueError):
+            a.do_action("link", node)
+    with pytest.raises(ValueError):
+        a.do_action("reboot")
+    assert a.pending is None
+
+
+def test_actions_are_in_radio_otps_table(va):
+    loader = importlib.machinery.SourceFileLoader("radio_otp", str(HERE / "../otp/radio-otp"))
+    spec = importlib.util.spec_from_loader("radio_otp", loader)
+    otp = importlib.util.module_from_spec(spec)
+    loader.exec_module(otp)
+    otp.CONF = str(HERE / "../otp/radio-otp.conf")
+    table = otp.load_commands()
+    got = {a: otp.find_command(table, c[0].format(node="2000")) for a, c in va.ACTIONS.items()}
+    assert got["link"][-1] == "rpt cmd 41759 ilink 3 2000"
+    assert got["monitor"][-1] == "rpt cmd 41759 ilink 2 2000"
+    assert got["unlink"][-1] == "rpt cmd 41759 ilink 1 2000"
+    assert got["identify"][-1] == "rpt cmd 41759 status 11"
+    assert got["phone_report"][-1] == "phone"
+    assert all(got.values())
+
+
+# ---- on the air ----
+
+
+class Radio:
+    """The node's end of the USRP channel."""
+
+    def __init__(self, va):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        mine = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        mine.bind(("127.0.0.1", 0))
+        self.to = mine.getsockname()
+        mine.close()
+        va.LISTEN = f"127.0.0.1:{self.to[1]}"
+        va.USRP_NODE = f"127.0.0.1:{self.sock.getsockname()[1]}"
+        self.header = va.HEADER
+        self.sock.settimeout(0.2)
+
+    def key(self, secs):
+        audio = struct.pack("<160h", *(int(8000 * math.sin(i * 0.3)) for i in range(160)))
+        for i in range(int(secs / 0.02)):
+            self.sock.sendto(self.header.pack(b"USRP", i, 0, 1, 0, 0, 0, 0) + audio, self.to)
+            time.sleep(0.02)
+        self.sock.sendto(self.header.pack(b"USRP", 0, 0, 0, 0, 0, 0, 0), self.to)
+
+    def listen(self, timeout=8):
+        """Seconds of the next transmission, 0 if there is none."""
+        n, end = 0, time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                pkt = self.sock.recv(2048)
+            except TimeoutError:
+                continue
+            if self.header.unpack_from(pkt)[3]:
+                n += 1
+            elif n:
+                break
+        return n * 0.02
+
+
+@pytest.fixture
+def on_air(va, world):
+    radio = Radio(va)
+    link = va.Link()
+    link.stop.wait = lambda s: False
+    thread = threading.Thread(target=link.run, daemon=True)
+    thread.start()
+    agent = va.Agent(link)
+    main = threading.Thread(target=agent.run, daemon=True)
+    main.start()
+    assert radio.listen() > 1  # "Voice assistant on..."
+    yield radio, agent
+    link.stop.set()
+    main.join(5)
+    thread.join(5)
+    assert not main.is_alive()
+    link.sock.close()
+
+
+def test_an_over_is_answered(on_air, world):
+    radio, _ = on_air
+    world.overs, world.replies = ["W7DG, is the scanner up?"], ["Yes, W7DG."]
+    radio.key(1.0)
+    assert 0.8 < radio.listen() < 1.2  # lead-in and half a second of speech
+    assert world.spoken[-1] == "Yes, W 7 D G."
+    radio.key(0.2)  # a kerchunk
+    assert radio.listen(2) == 0
+
+
+def test_echo_mode_plays_the_over_back(on_air, world, va):
+    radio, agent = on_air
+    world.overs = ["Echo mode please", "123456", "testing one two", "Stop echo"]
+    world.replies = [calls("do_action", action="echo")]
+    radio.key(1.0)
+    assert radio.listen()
+    radio.key(1.0)
+    assert radio.listen()
+    assert va.checked == ["12345690"]
+    radio.key(2.0)
+    assert 2.2 < radio.listen() < 2.6
+    radio.key(1.0)
+    assert radio.listen()
+    assert world.spoken[-1] == "Echo mode off."
+    assert agent.echo_left == 0
+
+
+def test_stops_when_talked_over(on_air, world, va):
+    radio, agent = on_air
+    agent.link.say(bytes(va.RATE * 2 * 10))
+    world.overs = [""]
+    threading.Timer(0.5, radio.key, [1.5]).start()
+    assert radio.listen() < 3
+
+
+def test_survives_mistral_being_down(on_air, world):
+    radio, _ = on_air
+    world.down = True
+    radio.key(1.0)
+    time.sleep(1.5)
+    world.down = False
+    world.overs, world.replies = ["hello"], ["Hi. Your call sign?"]
+    radio.key(1.0)
+    assert radio.listen()

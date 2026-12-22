@@ -189,3 +189,9 @@ them off. See [winlink/README.md](winlink/README.md).
 
 Commands that link nodes, turn packet mode on or make phone calls can require
 a one-time code. See [otp/README.md](otp/README.md).
+
+## Voice assistant
+
+`*86` puts an assistant on the node that answers spoken questions about the
+scanner and the node, and `*87` takes it off. See
+[voice-agent/README.md](voice-agent/README.md).

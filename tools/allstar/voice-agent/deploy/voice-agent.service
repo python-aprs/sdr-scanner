@@ -1,0 +1,21 @@
+[Unit]
+Description=Voice assistant on the AllStar node
+After=asterisk.service
+PartOf=asterisk.service
+
+[Service]
+Type=exec
+User=voice-agent
+EnvironmentFile=/etc/voice-agent/env
+# Not in packet mode: the channel is Dire Wolf's then.
+ExecStartPre=/bin/sh -c '! /usr/bin/systemctl -q is-active winlink-gw.target'
+ExecStart=/usr/local/bin/voice-agent
+# Link it to the radio node while it runs, however it ends.
+ExecStartPost=+/usr/sbin/asterisk -rx "rpt cmd 41759 ilink 3 1997"
+ExecStopPost=-+/usr/sbin/asterisk -rx "rpt cmd 41759 ilink 1 1997"
+# A session has an end even if someone keeps it busy.
+RuntimeMaxSec=1h
+TimeoutStopSec=20
+# No PrivateTmp or NoNewPrivileges: node-report, started through radio-otp,
+# hands Asterisk a file in /tmp, and radio-otp runs through sudo.
+ProtectHome=yes

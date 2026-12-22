@@ -1,0 +1,99 @@
+# Voice assistant on the AllStar node
+
+`*86` puts a voice assistant on the node, and `*87` takes it off. Give your
+call sign and ask it something:
+
+- "What's been busy tonight?" "Any packets from W7ABC?" "What's on 146.52?"
+- "How long has the node been up?" "Who was linked today?" "How much has it
+  transmitted this week?"
+- "What did they talk about on the 146.88 net?" It has the scanner transcribe
+  the recordings if nobody has yet, and says to stand by.
+- "Link to node 2000." "Unlink it." "Send the ID." "Echo mode." These need a
+  one-time code.
+
+It works from the radio, linked nodes and phone apps. It signs off after 10
+minutes with no questions, or after an hour.
+
+```
+radio ── node 41759 ══ link ══ node 1997 (chan_usrp) ── voice-agent ── Mistral
+                                                          │   └─ radio-otp (actions)
+                                                          └─ scanner's web API (questions)
+```
+
+## How it works
+
+A turn is one over. The USRP channel says when someone keys and unkeys, so
+the program records the over, has Voxtral transcribe it, asks the chat model,
+and speaks the answer with Voxtral TTS. Mistral's own voice agent SDK isn't
+used: it streams 48 kHz audio both ways for the whole session and guesses at
+turns from pauses, and its phone (SIP) service can't call tools on this side.
+Here nothing is sent between overs, and the Pi only waits on HTTP.
+
+- If someone talks over it, it stops, and takes their over as the next one.
+- It stays quiet when people are talking to each other. While other nodes are
+  linked it answers only when called "assistant".
+- If Mistral can't be reached it says so with pico2wave.
+- What it can look up is the scanner's web API, so nothing the web page
+  doesn't show. Transcribing is limited to 10 minutes of audio a question and
+  30 a session, for the site's data cap: about 2 MB a minute.
+
+## Actions need a one-time code
+
+The assistant reads the action back and asks for a code from
+[radio-otp](../otp/README.md), which you read out: "one two three, four five
+six". The chat model can only propose an action. The program words the
+read-back, takes the code from the next over, and gives both to `radio-otp
+check`, so a model that misheard or was talked into something can't run it.
+The model never sees the code. All of radio-otp's rules hold, including the
+lockout after 5 wrong codes, which also counts misheard ones.
+
+- "Cancel" drops the action, as do two minutes without a code.
+- As with DTMF, everyone hears the code. It is used up at once, unless it was
+  misheard: then it stays good for up to a minute, so read out a new one.
+- The actions are in `ACTIONS` in `voice-agent` and `/etc/radio-otp.conf`.
+  The phone patch isn't one: key `*88`, the code, `7` and the digit.
+
+Turning the assistant on takes no code. To require one, leave `86` out of the
+function tables and add `86 = sudo -n /usr/bin/systemctl start
+voice-agent.service` to `/etc/radio-otp.conf`.
+
+## Install
+
+Needs radio-otp, `sox`, `libttspico-utils` and `load = chan_usrp.so` in
+`modules.conf`.
+
+```sh
+sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin voice-agent
+sudo install -m 755 voice-agent /usr/local/bin/
+sudo install -d -m 755 /etc/voice-agent
+sudo install -m 600 deploy/env.example /etc/voice-agent/env    # then fill in the keys
+sudo install -m 440 deploy/sudoers /etc/sudoers.d/voice-agent
+sudo install -m 644 deploy/voice-agent.service /etc/systemd/system/
+sudo install -m 644 deploy/voice-agent.conf /etc/asterisk/custom/rpt/
+sudo install -m 644 ../otp/radio-otp.conf /etc/
+sudo install -m 644 ../otp/rpt.conf /etc/asterisk/custom/rpt/radio-otp.conf
+sudo install -m 755 ../winlink/deploy/packet-mode /usr/local/bin/
+sudo systemctl daemon-reload
+```
+
+Restart Asterisk. `rpt localnodes` should list 1997.
+
+`SCANNER_TOKEN` in `env` is an API token from the scanner's Admin page. It
+can do anything an admin can there; the assistant uses it only to read and to
+ask for transcripts.
+
+`/etc/voice-agent/notes.txt`, if there is one, is given to the model as it
+is: the names, frequencies and times of local nets, for example.
+
+## Try it off the air
+
+```sh
+sudo systemd-run --pty --quiet --collect -p User=voice-agent \
+    -p EnvironmentFile=/etc/voice-agent/env \
+    /usr/local/bin/voice-agent --ask "This is W7ABC, what's been busy?"
+```
+
+`journalctl -u voice-agent` shows what it heard, looked up and said.
+
+Tests, with a stand-in Mistral, scanner and USRP channel: `uvx pytest tests`
+(needs `sox`).

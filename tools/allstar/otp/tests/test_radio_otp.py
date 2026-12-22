@@ -72,7 +72,7 @@ def test_commands(otp):
     assert len(otp.ran) == 1
 
 
-@pytest.mark.parametrize("tail", ["85", "712", "7", "", "3", "3;id", "84x", "٣"])
+@pytest.mark.parametrize("tail", ["85", "719", "7", "", "3", "3;id", "84x", "٣"])
 def test_unknown_commands_keep_the_code(otp, tail):
     assert otp.go(otp.totp() + tail) == "unknown"
     assert otp.go(otp.totp() + "84") == "ok"
