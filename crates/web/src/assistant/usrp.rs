@@ -46,6 +46,8 @@ struct State {
     sent: usize,
     /// Someone talked over us.
     cut: bool,
+    /// Nothing more is to be said.
+    off: bool,
     /// Something is left to transmit.
     busy: bool,
     rx: Vec<i16>,
@@ -138,6 +140,22 @@ impl Link {
         self.state().hush();
     }
 
+    /// Stop talking, and say nothing more until [`Link::allow`].
+    pub fn silence(&self) {
+        let mut s = self.state();
+        s.off = true;
+        s.hush();
+    }
+
+    pub fn allow(&self) {
+        self.state().off = false;
+    }
+
+    /// Told to be silent.
+    pub fn silenced(&self) -> bool {
+        self.state().off
+    }
+
     pub fn close(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -181,6 +199,9 @@ impl Link {
 
 impl State {
     fn say(&mut self, pcm: &[i16], more: bool) -> bool {
+        if self.off {
+            return false;
+        }
         if !self.busy {
             self.cut = false;
             if !pcm.is_empty() {

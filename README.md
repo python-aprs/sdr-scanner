@@ -125,6 +125,9 @@ Without the connection a site keeps doing everything it does, and logins and
 one-time codes keep working there. A one-time code used at one site stops
 working at the others within about ten minutes, once they are connected.
 
+Removing a site, or giving it a new key, disconnects it at once. The commands
+of its nodes are listed with the hub's own permissions, on the Admin page.
+
 ## Users and permissions
 
 Every tab, and each thing a tab can do, has its own permission. Users get them from groups or directly, and whatever the Visitors group has, everyone has. The Admin page manages users, groups and sign-ups. Sign-ups are closed until you open them there, either with approval or without.

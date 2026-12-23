@@ -67,6 +67,9 @@ fn default_name() -> String {
     "Radio node".into()
 }
 
+/// The section of the permissions for node commands.
+pub(crate) const COMMANDS: &str = "Node commands";
+
 /// Asterisk's manager interface.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -282,7 +285,7 @@ impl NodeFile {
     pub fn catalog(&self) -> impl Iterator<Item = Info> {
         self.commands().map(|c| Info {
             key: c.permission(),
-            section: "Node commands",
+            section: COMMANDS,
             label: c.label.clone(),
             detail: c.detail.clone(),
         })

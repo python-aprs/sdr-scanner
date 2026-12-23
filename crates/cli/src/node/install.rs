@@ -430,7 +430,7 @@ fn plan(nodes: &[PathBuf], secrets: BTreeMap<String, String>, root: &Path) -> Re
         }
         plan.asterisk(&n.asterisk, &names)
             .with_context(|| format!("node {}", n.number))?;
-        for f in render::render(n).map_err(anyhow::Error::msg)? {
+        for f in render::render(n, all.len() == 1).map_err(anyhow::Error::msg)? {
             plan.whole(
                 &format!("/etc/asterisk/custom/{}", f.path),
                 f.text,

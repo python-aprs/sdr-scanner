@@ -84,15 +84,17 @@ fn target(auth: &AuthStore, may: &Perms, id: i64) -> Result<User, ApiError> {
 }
 
 impl AppState {
-    /// The permissions this scanner knows.
-    pub(crate) fn catalog(&self) -> Vec<perm::Info> {
+    /// The permissions this scanner knows; `at_sites` are those for the
+    /// commands of its sites' nodes ([`AuthStore::site_commands`]).
+    pub(crate) fn catalog(&self, at_sites: Vec<perm::Info>) -> Vec<perm::Info> {
         let mut list = perm::catalog();
         // After the Node tab's own.
         let mut at = list
             .iter()
             .rposition(|p| p.section == "Node")
             .map_or(0, |i| i + 1);
-        for info in self.nodes.iter().flat_map(|n| n.file.catalog()) {
+        let here = self.nodes.iter().flat_map(|n| n.file.catalog());
+        for info in here.chain(at_sites) {
             // One permission for the same command on every node.
             if !list.iter().any(|p| p.key == info.key) {
                 list.insert(at, info);
@@ -118,8 +120,8 @@ pub(crate) async fn access(
     let c = s.caller(&headers).await?;
     c.require(perm::ADMIN_USERS)?;
     let auth = s.auth()?;
-    let catalog = s.catalog();
     blocking(move || {
+        let catalog = s.catalog(auth.site_commands().map_err(auth_err)?);
         Ok(Json(serde_json::json!({
             "permissions": catalog,
             "users": auth.users().map_err(auth_err)?,

@@ -2,6 +2,7 @@
 //! browser does.
 
 use super::link;
+use super::registry::SiteCommand;
 use crate::accounts::shared::{People, UsedCodes};
 use crate::*;
 use axum::body::Bytes;
@@ -62,20 +63,25 @@ impl HubAddress {
 
 /// Stay connected to the hub, for as long as the program runs.
 pub(crate) async fn stay_connected(state: AppState, hub: HubAddress) {
-    let index = state.recordings.join("index.sqlite");
+    let mut wait = Duration::from_secs(1);
     // The log starts with everything there is, once.
-    let tracked = blocking(move || {
-        Index::open_reader(&index)
-            .and_then(|ix| ix.track())
-            .map_err(db_err)
-    })
-    .await;
-    if tracked.is_err() {
-        eprintln!("hub: can't keep a log of changes in index.sqlite; not connecting");
-        return;
+    loop {
+        let index = state.recordings.join("index.sqlite");
+        let tracked = tokio::task::spawn_blocking(move || {
+            Index::open_reader(&index).and_then(|ix| ix.track())
+        });
+        let e = match tracked.await {
+            Ok(Ok(_)) => break,
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        // Busy, or the disk is full: both pass.
+        eprintln!("hub: can't keep a log of changes in index.sqlite, trying again: {e}");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(RETRY_MAX);
     }
     let app = app(state);
-    let mut wait = Duration::from_secs(1);
+    wait = Duration::from_secs(1);
     let mut said = String::new();
     loop {
         let started = tokio::time::Instant::now();
@@ -202,12 +208,17 @@ pub struct AccountsHere {
     /// The version this site has now.
     pub version: Option<String>,
     pub used: Vec<UsedCodes>,
+    /// What the nodes here can be told to do.
+    #[serde(default)]
+    pub commands: Vec<SiteCommand>,
 }
 
 async fn accounts(State(s): State<AppState>, body: Bytes) -> Result<Json<AccountsHere>, ApiError> {
     let auth = s.auth()?;
     let sent: AccountsSent = serde_json::from_slice(&body)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "not accounts".into()))?;
+    let commands = s.nodes.iter().flat_map(|n| n.file.catalog());
+    let commands = commands.map(SiteCommand::from).collect();
     blocking(move || {
         if let Some(p) = sent.people {
             if let Some(b) = auth.take_people(&p).map_err(auth_err)? {
@@ -218,6 +229,7 @@ async fn accounts(State(s): State<AppState>, body: Bytes) -> Result<Json<Account
         Ok(Json(AccountsHere {
             version: auth.people_from_hub().map_err(auth_err)?,
             used: auth.used_codes().map_err(auth_err)?,
+            commands,
         }))
     })
     .await

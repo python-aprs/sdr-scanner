@@ -1,8 +1,9 @@
 //! The sites a hub knows, in its accounts database.
 
 use crate::auth::{AuthError, AuthStore, Result, random_secret, sha256_hex};
+use crate::perm::Info;
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The accounts database's seventh migration.
 pub(crate) const V7: &str = "
@@ -12,7 +13,8 @@ CREATE TABLE sites (
     label TEXT NOT NULL,
     key_hash TEXT NOT NULL UNIQUE,
     created_ns INTEGER NOT NULL,
-    last_seen_ns INTEGER
+    last_seen_ns INTEGER,
+    commands TEXT NOT NULL DEFAULT '[]'
 );
 ";
 
@@ -26,6 +28,25 @@ pub struct SiteRow {
     /// What people see.
     pub label: String,
     pub last_seen_ns: Option<i64>,
+}
+
+/// A command of a site's node, as the hub lists its permission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteCommand {
+    /// Its permission, `node.run.<id>`.
+    pub key: String,
+    pub label: String,
+    pub detail: String,
+}
+
+impl From<Info> for SiteCommand {
+    fn from(i: Info) -> Self {
+        SiteCommand {
+            key: i.key,
+            label: i.label,
+            detail: i.detail,
+        }
+    }
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<SiteRow> {
@@ -97,6 +118,37 @@ impl AuthStore {
             params![name, now],
         )?;
         Ok(())
+    }
+
+    /// What the nodes at a site can be told to do.
+    pub fn set_site_commands(&self, name: &str, commands: &[SiteCommand]) -> Result<()> {
+        let json = serde_json::to_string(commands).expect("plain values");
+        self.db().execute(
+            "UPDATE sites SET commands = ?2 WHERE name = ?1 AND commands <> ?2",
+            params![name, json],
+        )?;
+        Ok(())
+    }
+
+    /// The permissions for the commands of all sites' nodes.
+    pub fn site_commands(&self) -> Result<Vec<Info>> {
+        let db = self.db();
+        let mut st = db.prepare_cached("SELECT commands FROM sites ORDER BY name")?;
+        let lists = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(lists
+            .iter()
+            .flat_map(|l| serde_json::from_str::<Vec<SiteCommand>>(l).unwrap_or_default())
+            // A site has no say about any other permission.
+            .filter(|c| c.key.starts_with("node.run.") && crate::perm::valid_key(&c.key))
+            .map(|c| Info {
+                key: c.key,
+                section: crate::node::file::COMMANDS,
+                label: c.label,
+                detail: c.detail,
+            })
+            .collect())
     }
 
     /// Forget a site. False if there was none.

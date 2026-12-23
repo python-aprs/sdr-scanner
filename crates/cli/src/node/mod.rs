@@ -36,7 +36,7 @@ enum NodeCmd {
     /// the functions that can be keyed, and the dialplan that has one-time
     /// codes checked.
     Render {
-        /// Node files, or folders of them.
+        /// Node files, or folders of them: all of this machine's nodes.
         #[arg(required = true)]
         node: Vec<PathBuf>,
         /// Write under this folder (`/etc/asterisk/custom` on a node)
@@ -86,8 +86,10 @@ struct RequestArgs {
 pub fn run(a: NodeArgs) -> Result<()> {
     match a.cmd {
         NodeCmd::Render { node, out } => {
-            for n in load(&node)? {
-                let files = render::render(&n).map_err(|e| anyhow!("node {}: {e}", n.number))?;
+            let nodes = load(&node)?;
+            for n in &nodes {
+                let files = render::render(n, nodes.len() == 1)
+                    .map_err(|e| anyhow!("node {}: {e}", n.number))?;
                 for f in files {
                     match &out {
                         Some(dir) => write(&dir.join(&f.path), &f.text)?,

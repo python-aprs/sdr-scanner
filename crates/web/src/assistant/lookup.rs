@@ -733,7 +733,7 @@ impl Lookup {
         }
         self.voice.speak("Stand by, transcribing.");
         let end = Instant::now() + TRANSCRIBE_WAIT;
-        while Instant::now() < end {
+        while Instant::now() < end && !self.voice.off() {
             std::thread::sleep(Duration::from_millis(500));
             done = self.transcripts(recs)?;
             let pending = |i: &i64| done.get(i).is_some_and(|t| t["status"] == "pending");

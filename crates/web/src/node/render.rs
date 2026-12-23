@@ -150,14 +150,22 @@ fn patterns(n: &NodeFile) -> Result<String, String> {
     Ok(format!("exten => _{code}[{short}]X,{check}\n{lines}"))
 }
 
-pub fn render(n: &NodeFile) -> Result<Vec<Rendered>, String> {
+/// `alone` when it is the machine's only node: `[functions]` is every node's
+/// until `node-ctl lock`, so a `*88` in it could only be for one of them.
+pub fn render(n: &NodeFile, alone: bool) -> Result<Vec<Rendered>, String> {
     let node = &n.number;
     let head =
         format!("; Written by `scanner node render` from node {node}'s file. Change that.\n\n");
+    let try_out = match alone {
+        true => format!(
+            "\n; To try codes out before `node-ctl lock`.\n[functions](+)\n{}",
+            codes_function(node)
+        ),
+        false => String::new(),
+    };
     let rpt = format!(
-        "{head}[functions-{node}]\n{}\n; To try codes out before `node-ctl lock`.\n[functions](+)\n{}{}",
+        "{head}[functions-{node}]\n{}{try_out}{}",
         functions(n)?,
-        codes_function(node),
         n.assistant
             .as_ref()
             .map_or(String::new(), |a| assistant_node(node, a)),
@@ -205,7 +213,10 @@ mod tests {
 
     #[test]
     fn open_commands_are_functions_and_the_rest_need_a_code() {
-        let [rpt, ext] = render(&NodeFile::shipped()).unwrap().try_into().unwrap();
+        let [rpt, ext] = render(&NodeFile::shipped(), true)
+            .unwrap()
+            .try_into()
+            .unwrap();
         assert_eq!(rpt.path, "rpt/scanner-41759.conf");
         let table = rpt.text.split("[functions](+)").next().unwrap();
         let has = |keys: &str| {
@@ -241,9 +252,25 @@ mod tests {
     }
 
     #[test]
+    fn a_code_can_only_go_to_the_node_it_was_keyed_on() {
+        let rpt = |alone| {
+            let files = render(&NodeFile::shipped(), alone).unwrap();
+            files.into_iter().next().unwrap().text
+        };
+        assert_eq!(rpt(true).matches("\n88 = ").count(), 2);
+        // `[functions]` belongs to all nodes.
+        assert!(!rpt(false).contains("[functions](+)"));
+        assert_eq!(rpt(false).matches("\n88 = ").count(), 1);
+        assert!(rpt(false).contains("\n[1997](node-main)\n"));
+    }
+
+    #[test]
     fn what_app_rpt_would_misread_is_refused() {
         let one = |s: &str| {
-            render(&NodeFile::of(&format!("[[command]]\nid = \"a\"\nlabel = \"A\"\n{s}")).unwrap())
+            render(
+                &NodeFile::of(&format!("[[command]]\nid = \"a\"\nlabel = \"A\"\n{s}")).unwrap(),
+                true,
+            )
         };
         assert!(one("dtmf = \"81\"\nopen = true\nrun = [\"/bin/true\", \"x\"]").is_ok());
         for bad in [
@@ -261,7 +288,7 @@ mod tests {
             "70 = \"x\"",
         ] {
             let n = NodeFile::of(&format!("[functions]\n{bad}")).unwrap();
-            assert!(render(&n).is_err(), "{bad}");
+            assert!(render(&n, true).is_err(), "{bad}");
         }
     }
 }

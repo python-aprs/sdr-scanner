@@ -19,7 +19,7 @@
 //! | Route | Needs |
 //! |---|---|
 //! | `GET /api/v1/sites` | a tab to see: the hub itself (`here`) and its sites |
-//! | `GET /api/v1/sites/recordings` | `recordings.view`: every site's together, newest first, with the filters of `GET /api/v1/recordings`; pages back with `until` |
+//! | `GET /api/v1/sites/recordings` | `recordings.view`: every site's together, newest first, with the filters of `GET /api/v1/recordings`; `after=<next>` is the next page |
 //! | `/api/v1/sites/{site}/...` | what the same address without `sites/{site}` does there, for the routes about a scanner |
 //! | `POST /api/v1/admin/sites` | `admin.sites` (+ CSRF): `{"name": .., "label": ..}` adds a site, or gives it a new key; the answer has the key |
 //! | `DELETE /api/v1/admin/sites/{site}` | `admin.sites` (+ CSRF): forget it and its copy here |
@@ -40,6 +40,7 @@ use scanner_store::sync::Changes;
 use site::{ACTOR, AccountsHere, AccountsSent, CLIENT, PERMS};
 use std::collections::HashMap;
 use std::time::Duration;
+use tokio::sync::watch;
 use tower::ServiceExt;
 
 /// Audio kept per site; past it, the audio fetched longest ago goes.
@@ -48,6 +49,9 @@ const KEEP_AUDIO: u64 = 1_000_000_000;
 const ACCOUNTS_EVERY: Duration = Duration::from_secs(300);
 /// How soon a change of the accounts here goes out.
 const ACCOUNTS_LOOK: Duration = Duration::from_secs(5);
+/// How long to leave a copy alone after an error, at first and at most.
+const COPY_RETRY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+const COPY_RETRY_MAX: Duration = Duration::from_secs(1800);
 /// Largest answer taken from a site into memory (a batch of changes, or a
 /// recording).
 const ANSWER_MAX: usize = 256 * 1024 * 1024;
@@ -75,6 +79,8 @@ struct Site {
     copy: Router,
     /// One recording fetched at a time.
     fetching: tokio::sync::Mutex<()>,
+    /// Changes when its key stops working, which ends its connections.
+    revoked: watch::Sender<()>,
 }
 
 impl Hub {
@@ -123,6 +129,7 @@ impl Site {
             synced,
             copy: router(state),
             fetching: Default::default(),
+            revoked: watch::Sender::new(()),
         }
     }
 
@@ -135,6 +142,12 @@ impl Site {
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
     }
 
+    /// Its key doesn't work any more: drop whoever connected with it.
+    fn revoke(&self) {
+        self.link.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.revoked.send_replace(());
+    }
+
     fn linked(&self) -> Result<Link, ApiError> {
         self.link()
             .ok_or_else(|| unavailable(format!("{} isn't connected at the moment", self.name)))
@@ -142,7 +155,6 @@ impl Site {
 
     /// Fetch a recording's audio unless it is here already.
     async fn fetch(&self, id: i64, format: Option<&str>) -> Result<(), ApiError> {
-        let _turn = self.fetching.lock().await;
         let index = self.dir.join("index.sqlite");
         let row = blocking(move || {
             let ix = Index::open_reader(&index)
@@ -156,7 +168,13 @@ impl Site {
             return Ok(());
         };
         let to = self.dir.join(&path);
-        if tokio::fs::try_exists(&to).await.unwrap_or(false) {
+        let here = async || tokio::fs::try_exists(&to).await.unwrap_or(false);
+        if here().await {
+            return Ok(());
+        }
+        let _turn = self.fetching.lock().await;
+        // Whoever had the turn before may have wanted the same one.
+        if here().await {
             return Ok(());
         }
         let link = self.link().ok_or_else(|| {
@@ -261,15 +279,22 @@ pub(crate) async fn connect(
     let hub = s.hub()?;
     let unknown = || ApiError(StatusCode::UNAUTHORIZED, "no site has that key".into());
     let key = bearer(&headers).ok_or_else(unknown)?;
-    let row = blocking(move || auth.site_by_key(&key).map_err(auth_err))
-        .await?
-        .ok_or_else(unknown)?;
+    let known = async move || {
+        let (auth, key) = (auth.clone(), key.clone());
+        blocking(move || auth.site_by_key(&key).map_err(auth_err)).await
+    };
+    let row = known().await?.ok_or_else(unknown)?;
     let ws = match ws {
         Ok(ws) => ws,
         Err(e) => return Ok(e.into_response()),
     };
     Ok(ws.on_upgrade(move |sock| async move {
         let site = hub.site(&s, &row.name);
+        let mut revoked = site.revoked.subscribe();
+        // From here on `revoked` tells; before, only the key does.
+        if !matches!(known().await, Ok(Some(_))) {
+            return;
+        }
         let (link, run) = Link::new(sock);
         eprintln!("hub: {} connected", row.name);
         seen(&s, &row.name).await;
@@ -278,6 +303,7 @@ pub(crate) async fn connect(
         site.set_link(link.clone());
         tokio::select! {
             () = run => {}
+            _ = revoked.changed() => {}
             () = follow(&site, &link) => {}
             () = share_accounts(&s, &site, &link) => {}
         }
@@ -297,15 +323,23 @@ async fn seen(s: &AppState, name: &str) {
     .await;
 }
 
-/// Keep the copy of a site's index up to date. Ends when it can't.
+/// Keep the copy of a site's index up to date while it is connected.
 async fn follow(site: &Site, link: &Link) {
-    if let Err(e) = follow_until_lost(site, link).await
-        && link.up()
-    {
+    let mut wait = COPY_RETRY;
+    loop {
+        let started = tokio::time::Instant::now();
+        let r = follow_until_lost(site, link).await;
+        let (Err(e), true) = (r, link.up()) else {
+            return;
+        };
         eprintln!("hub: copying {}: {e}", site.name);
-        // Something is wrong with the copy or the site's answers: trying
-        // again at once would only repeat it. Requests still work.
-        std::future::pending::<()>().await;
+        // It may pass (a full disk) or not (an answer that makes no sense),
+        // and each try costs the site's uplink. Requests still work.
+        if started.elapsed() > COPY_RETRY_MAX {
+            wait = COPY_RETRY;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(COPY_RETRY_MAX);
     }
 }
 
@@ -393,9 +427,13 @@ async fn share_accounts(s: &AppState, site: &Site, link: &Link) {
                         // sends them if they differ.
                         let first = there.is_none();
                         there = Some(here.version.unwrap_or_default());
-                        let a = auth.clone();
-                        let _ = work(move || a.use_up_codes(&here.used).map_err(|e| e.to_string()))
-                            .await;
+                        let (a, name) = (auth.clone(), site.name.clone());
+                        let _ = work(move || {
+                            a.use_up_codes(&here.used).map_err(|e| e.to_string())?;
+                            a.set_site_commands(&name, &here.commands)
+                                .map_err(|e| e.to_string())
+                        })
+                        .await;
                         if first {
                             continue;
                         }
@@ -635,12 +673,61 @@ pub(crate) async fn list_sites(
     Ok(Json(out.into()))
 }
 
-/// Every site's recordings in one list. Ids are each site's own, so it is
-/// paged by time.
+/// Where a page of every site's recordings ended. They are sorted by start,
+/// newest first, then by site (this scanner's first), then by id, highest
+/// first. Written `<start_ns>,<id>,<site>`.
+#[derive(Debug, Clone, PartialEq)]
+struct PageEnd {
+    start_ns: i64,
+    id: i64,
+    /// "" for this scanner.
+    site: String,
+}
+
+impl PageEnd {
+    fn parse(s: &str) -> Option<PageEnd> {
+        let mut parts = s.splitn(3, ',');
+        Some(PageEnd {
+            start_ns: parts.next()?.parse().ok()?,
+            id: parts.next()?.parse().ok()?,
+            site: parts.next()?.into(),
+        })
+    }
+
+    /// `q` for what `site` has after this.
+    fn rest(&self, q: &Query, site: &str) -> Vec<Query> {
+        let until = |t: i64| Query {
+            until_ns: Some(q.until_ns.map_or(t, |u| u.min(t))),
+            ..q.clone()
+        };
+        let older = until(self.start_ns);
+        let same_start = until(self.start_ns.saturating_add(1));
+        match site.cmp(&self.site) {
+            std::cmp::Ordering::Less => vec![older],
+            std::cmp::Ordering::Greater => vec![same_start],
+            std::cmp::Ordering::Equal => vec![
+                Query {
+                    since_ns: Some(self.start_ns),
+                    before_id: Some(self.id),
+                    ..same_start
+                },
+                older,
+            ],
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct After {
+    after: Option<String>,
+}
+
+/// Every site's recordings in one list.
 pub(crate) async fn all_recordings(
     State(s): State<AppState>,
     headers: HeaderMap,
     UrlQuery(mut p): UrlQuery<ListParams>,
+    UrlQuery(a): UrlQuery<After>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let hub = s.hub()?;
     let c = s.caller(&headers).await?;
@@ -650,45 +737,62 @@ pub(crate) async fn all_recordings(
     (p.before_id, p.after_id) = (None, None);
     let mut q = list_query(p, 50);
     q.limit = q.limit.clamp(1, 500);
+    let after = match a.after.as_deref().map(PageEnd::parse) {
+        Some(None) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "after: no such page".into(),
+            ));
+        }
+        a => a.flatten(),
+    };
     let sites = s.known_sites().await?;
     let (items, next) = blocking(move || {
         let ids = s.dmr_ids();
         add_callsign_ids(&mut q, ids.as_ref());
-        let mut all: Vec<(Option<&str>, Row)> = Vec::new();
-        let here = s.index()?.search(&q).map_err(db_err)?;
-        all.extend(here.into_iter().map(|r| (None, r)));
+        let mut all: Vec<(&str, Row)> = Vec::new();
+        let mut take = |site, ix: &Index| {
+            let parts = match &after {
+                Some(a) => a.rest(&q, site),
+                None => vec![q.clone()],
+            };
+            for q in parts {
+                let rows = ix.search(&q).map_err(db_err)?;
+                all.extend(rows.into_iter().map(|r| (site, r)));
+            }
+            Ok::<_, ApiError>(())
+        };
+        take("", &s.index()?)?;
         for site in &sites {
             // One that never connected has no copy.
             let file = hub.dir.join(&site.name).join("index.sqlite");
             if let Ok(ix) = Index::open_reader(&file) {
-                let rows = ix.search(&q).map_err(db_err)?;
-                all.extend(rows.into_iter().map(|r| (Some(site.name.as_str()), r)));
+                take(&site.name, &ix)?;
             }
         }
-        all.sort_by_key(|(_, r)| std::cmp::Reverse(r.start_ns));
+        all.sort_by(|(a, x), (b, y)| (y.start_ns, *a, y.id).cmp(&(x.start_ns, *b, x.id)));
         all.truncate(q.limit);
-        let next = (all.len() == q.limit)
-            .then(|| all.last().map(|(_, r)| r.start_ns as f64 / 1e9))
-            .flatten();
+        let next = all
+            .last()
+            .filter(|_| all.len() == q.limit)
+            .map(|(site, r)| format!("{},{},{site}", r.start_ns, r.id));
         let items: Vec<serde_json::Value> = all
             .into_iter()
             .map(|(site, r)| {
                 let base = match site {
-                    Some(n) => format!("/api/v1/sites/{n}"),
-                    None => s.base.to_string(),
+                    "" => s.base.to_string(),
+                    n => format!("/api/v1/sites/{n}"),
                 };
                 let mut v = serde_json::to_value(recording(&base, r, ids.as_ref(), sees))
                     .unwrap_or_default();
-                v["site"] = site.into();
+                v["site"] = Some(site).filter(|n| !n.is_empty()).into();
                 v
             })
             .collect();
         Ok((items, next))
     })
     .await?;
-    Ok(Json(
-        serde_json::json!({ "items": items, "next_until": next }),
-    ))
+    Ok(Json(serde_json::json!({ "items": items, "next": next })))
 }
 
 #[derive(Deserialize)]
@@ -705,7 +809,7 @@ pub(crate) async fn add_site(
     headers: HeaderMap,
     Json(req): Json<NewSite>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.hub()?;
+    let hub = s.hub()?;
     let c = s.caller(&headers).await?;
     c.require_write(perm::ADMIN_SITES, &headers)?;
     // Its key gets a site everyone's password hashes and code secrets.
@@ -722,6 +826,11 @@ pub(crate) async fn add_site(
             .map_err(auth_err)
     })
     .await?;
+    // If it was there before, its old key ended with this.
+    let before = hub.sites().get(&name).cloned();
+    if let Some(site) = before {
+        site.revoke();
+    }
     s.audit(&c, "site_added", &name, &client);
     Ok(Json(serde_json::json!({ "name": name, "key": key })))
 }
@@ -743,7 +852,7 @@ pub(crate) async fn remove_site(
     }
     let site = hub.sites().remove(&name);
     if let Some(site) = site {
-        site.link.lock().unwrap_or_else(|e| e.into_inner()).take();
+        site.revoke();
     }
     let dir = hub.dir.join(&name);
     blocking(move || {

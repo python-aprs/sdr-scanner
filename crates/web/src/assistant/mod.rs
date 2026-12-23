@@ -72,11 +72,22 @@ struct Scanner {
 }
 
 /// How a session under way is told things.
-#[derive(Default)]
 struct Session {
+    link: Arc<Link>,
     off: AtomicBool,
     echo: AtomicBool,
     over: AtomicBool,
+}
+
+impl Session {
+    /// End it. What it is saying or about to say isn't said.
+    fn turn_off(&self) {
+        // Not again: it may be saying that it is off.
+        if !self.off.load(Ordering::Relaxed) {
+            self.link.silence();
+            self.off.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Assistant {
@@ -166,7 +177,7 @@ impl Assistant {
         if let Some(s) = &*session {
             match what {
                 Does::On => {}
-                Does::Off => s.off.store(true, Ordering::Relaxed),
+                Does::Off => s.turn_off(),
                 Does::Echo => s.echo.store(true, Ordering::Relaxed),
             }
             return Ok(());
@@ -185,8 +196,12 @@ impl Assistant {
         let scanner = self.scanner.get().ok_or("the scanner is starting")?;
         let (link, overs) = Link::open(&self.file.listen, &self.file.send)
             .map_err(|e| format!("{}: {e}", self.file.listen))?;
-        let s = Arc::new(Session::default());
-        s.echo.store(what == Does::Echo, Ordering::Relaxed);
+        let s = Arc::new(Session {
+            link: link.clone(),
+            off: AtomicBool::new(false),
+            echo: AtomicBool::new(what == Does::Echo),
+            over: AtomicBool::new(false),
+        });
         *session = Some(s.clone());
         drop(session);
         let me = self.clone();
@@ -220,7 +235,7 @@ impl Assistant {
         let Some(s) = self.session().clone() else {
             return;
         };
-        s.off.store(true, Ordering::Relaxed);
+        s.turn_off();
         let end = Instant::now() + Duration::from_secs(15);
         while !s.over.load(Ordering::Relaxed) {
             if Instant::now() > end {
@@ -303,7 +318,7 @@ impl Assistant {
         loop {
             if s.off.load(Ordering::Relaxed) {
                 // The link is still up while we say so.
-                link.hush();
+                link.allow();
                 air.voice.speak_here("Voice assistant off.");
                 return;
             }
@@ -334,7 +349,11 @@ impl Assistant {
                 }
             };
             link.taken();
-            match air.over(&over) {
+            let heard = air.over(&over);
+            if s.off.load(Ordering::Relaxed) {
+                continue;
+            }
+            match heard {
                 Ok(Heard::Nothing) => {}
                 Ok(Heard::Answered) => active = Instant::now(),
                 Ok(Heard::Goodbye) => return,
@@ -404,6 +423,9 @@ impl OnAir {
             self.repeat(pcm, &text, left - 1);
             return Ok(Heard::Answered);
         }
+        if self.voice.off() {
+            return Ok(Heard::Nothing);
+        }
         let reply = if !text.is_empty() {
             self.agent.answer(&text)?
         } else {
@@ -417,6 +439,9 @@ impl OnAir {
             self.start_echo();
         }
         if reply.text.is_empty() {
+            return Ok(Heard::Nothing);
+        }
+        if self.voice.off() {
             return Ok(Heard::Nothing);
         }
         if self.link.waiting() {

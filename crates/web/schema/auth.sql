@@ -50,7 +50,8 @@ CREATE TABLE sites (
     label TEXT NOT NULL,
     key_hash TEXT NOT NULL UNIQUE,
     created_ns INTEGER NOT NULL,
-    last_seen_ns INTEGER
+    last_seen_ns INTEGER,
+    commands TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE user_groups (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

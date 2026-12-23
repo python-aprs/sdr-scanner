@@ -62,6 +62,10 @@ them back at `[functions]`.
 [../README.md](../README.md)). Set up your codes on the Account page, try one (`*88 <code> 3 <node>`), and
 then `sudo node-ctl lock 41759` takes the commands away from everyone without one.
 
+With several nodes on one machine, `*88` works on a node only once it is
+locked: until then they share `[functions]`, and a code keyed on one could run
+the command on another. Lock it, try a code, and `unlock` it if that fails.
+
 ### From radio-otp's own codes
 
 Before the scanner kept them, `radio-otp` had codes of its own, in

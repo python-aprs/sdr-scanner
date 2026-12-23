@@ -213,9 +213,9 @@ async fn a_site_used_through_the_hub() {
         .map(|r| r["site"].clone())
         .collect();
     assert_eq!(who, ["hill".into(), serde_json::Value::Null]);
-    let until = &all["next_until"];
+    let after = all["next"].as_str().unwrap();
     let rest = ann
-        .get(&format!("sites/recordings?limit=2&until={until}"))
+        .get(&format!("sites/recordings?limit=2&after={after}"))
         .await
         .1;
     assert_eq!(rest["items"][0]["id"], second);
@@ -234,6 +234,14 @@ async fn a_site_used_through_the_hub() {
             .join("sites/hill/2026/12/23/1001.wav")
             .exists()
     );
+
+    // Again also while another one is on its way.
+    let site = hub.state.hub.clone().unwrap().site(&hub.state, "hill");
+    let turn = site.fetching.lock().await;
+    let again = ann.send("GET", &audio, null.clone());
+    let again = tokio::time::timeout(Duration::from_secs(5), again).await;
+    assert_eq!(again.expect("no waiting").0, 200);
+    drop(turn);
 
     // The rest is asked of the site, which checks what the caller may do.
     assert_eq!(
@@ -346,6 +354,163 @@ async fn a_site_used_through_the_hub() {
     assert_eq!(admin.get("sites/hill/recordings").await.0, 404);
     assert!(!hub.dir.path().join("sites/hill").exists());
     running.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_key_ends_the_old_connection() {
+    let mut hub = scanner("hub radio");
+    hub.state.hub = Some(Hub::new(hub.dir.path(), "Home".into()));
+    let auth = hub.state.auth.clone().unwrap();
+    let masen = auth.user_named("masen").unwrap().id;
+    let token = auth.create_token_for(Some(masen), None, "t", None, now_ns());
+    let admin = Asker {
+        state: hub.state.clone(),
+        token: Some(token.unwrap().1),
+    };
+    let add = async || {
+        let site = serde_json::json!({ "name": "hill" });
+        let (_, b) = admin.send("POST", "admin/sites", site).await;
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        v["key"].as_str().unwrap().to_string()
+    };
+    let key = add().await;
+    // No codes for anyone until there is a node somewhere to use them on.
+    let status = codes_for_a_browser(&hub.state).await;
+    assert_eq!(status, 200, "a site may have one");
+
+    let mut hill = scanner("hill radio");
+    let node = r#"
+        number = "2000"
+        [[command]]
+        id = "lamp"
+        label = "Lamp"
+        run = ["/bin/true"]
+    "#;
+    let node = node::file::NodeFile::parse_alone(node).unwrap();
+    hill.state.nodes = vec![Arc::new(node::Node::new(node, None))];
+    hill.hears(1000, 441.7e6, b"x");
+    // Neither end can start: no index at the site, no folder for the copy.
+    let index = hill.dir.path().join("index.sqlite");
+    std::fs::rename(&index, index.with_extension("away")).unwrap();
+    let copy = hub.dir.path().join("sites/hill");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, b"in the way").unwrap();
+
+    let addr = listen(&hub.state).await;
+    let address = HubAddress::new(&format!("http://{addr}"), key).unwrap();
+    let running = tokio::spawn(site::stay_connected(hill.state.clone(), address));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::rename(index.with_extension("away"), &index).unwrap();
+    admin.until("sites", |v| v[1]["connected"] == true).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::remove_file(&copy).unwrap();
+    admin.until("sites/hill/recordings", count(1)).await;
+
+    // The hub can give people what the site's node does.
+    let lamp = |v: &serde_json::Value| {
+        let list = v["permissions"].as_array();
+        list.is_some_and(|l| l.iter().any(|p| p["key"] == "node.run.lamp"))
+    };
+    admin.until("admin/access", lamp).await;
+
+    // Whoever has the old key hears nothing more.
+    let there = hill.state.auth.clone().unwrap();
+    for _ in 0..100 {
+        if there.people().unwrap() == auth.people().unwrap() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    add().await;
+    let gone = admin.get("sites").await.1;
+    assert_eq!(gone[1]["connected"], false);
+    auth.set_password("masen", "another long password").unwrap();
+    tokio::time::sleep(ACCOUNTS_LOOK + Duration::from_secs(1)).await;
+    let old = there.verify_password("masen", PASSWORD).unwrap();
+    assert!(old.is_some(), "the new password went to the old key");
+    assert_eq!(admin.get("sites").await.1[1]["connected"], false);
+    running.abort();
+}
+
+/// What someone logged in at `state` gets for `GET auth/codes`.
+async fn codes_for_a_browser(state: &AppState) -> u16 {
+    let auth = state.auth.clone().unwrap();
+    let id = auth.user_named("masen").unwrap().id;
+    let session = auth.create_session(id, now_ns()).unwrap();
+    let r = Request::builder()
+        .uri("/api/v1/auth/codes")
+        .header(
+            header::COOKIE,
+            format!("scanner_session={}", session.secret),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let r = router(state.clone()).oneshot(r).await.unwrap();
+    r.status().as_u16()
+}
+
+#[tokio::test]
+async fn pages_have_every_recording_once() {
+    let mut hub = scanner("hub radio");
+    hub.state.hub = Some(Hub::new(hub.dir.path(), "Home".into()));
+    let auth = hub.state.auth.clone().unwrap();
+    let mut want = Vec::new();
+    // Starts that a float can't tell apart, and ones that are the same.
+    let start = 1_787_000_000_123_456_789;
+    let starts = [start, start + 1, start, start + 1, start + 700, start];
+    for name in ["", "b", "a"] {
+        let dir = match name {
+            "" => hub.dir.path().to_path_buf(),
+            n => {
+                auth.add_site(n, n, 1).unwrap();
+                hub.dir.path().join("sites").join(n)
+            }
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let ix = Index::open(&dir.join("index.sqlite")).unwrap();
+        for start_ns in starts {
+            let row = NewRow {
+                freq_hz: 146.52e6,
+                channel: None,
+                origin: "listed",
+                mode: "nbfm",
+                start_ns,
+                audio_rate: 8000,
+                wav_path: "x",
+            };
+            let id = ix.insert(&row).unwrap();
+            ix.complete(id, start_ns, 1.0, 1.0, 20.0, 15.0, "x", 1)
+                .unwrap();
+            want.push((std::cmp::Reverse(start_ns), name, std::cmp::Reverse(id)));
+        }
+    }
+    want.sort();
+    let want: Vec<_> = want
+        .iter()
+        .map(|(_, n, id)| (n.to_string(), id.0))
+        .collect();
+    let admin = Asker {
+        token: Some(auth.create_token("t", None, now_ns()).unwrap().1),
+        state: hub.state.clone(),
+    };
+    for limit in [1, 4, 5, 18] {
+        let (mut got, mut after) = (Vec::new(), String::new());
+        loop {
+            let page = format!("sites/recordings?limit={limit}{after}");
+            let (status, v) = admin.get(&page).await;
+            assert_eq!(status, 200);
+            got.extend(v["items"].as_array().unwrap().iter().map(|r| {
+                let site = r["site"].as_str().unwrap_or("").to_string();
+                (site, r["id"].as_i64().unwrap())
+            }));
+            match v["next"].as_str() {
+                Some(n) => after = format!("&after={n}"),
+                None => break,
+            }
+        }
+        assert_eq!(got, want, "{limit} at a time");
+    }
+    assert_eq!(admin.get("sites/recordings?after=x").await.0, 400);
 }
 
 #[test]

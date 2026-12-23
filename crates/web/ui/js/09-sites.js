@@ -82,28 +82,43 @@ function viewSites(root) {
   }
 
   // --- the recordings, newest first ---
-  let items = [];
-  let nextUntil = null;
-  const page = (until) => api(`/sites/recordings?limit=50${until ? `&until=${until}` : ''}`, { hub: true })
+  // The player follows this same array, so it is changed in place.
+  const items = [];
+  let next = null;
+  const page = (after) => api(`/sites/recordings?limit=50${after ? `&after=${encodeURIComponent(after)}` : ''}`, { hub: true })
     // Their transcripts are on each site's own pages.
     .then((r) => ({ ...r, items: r.items.map((x) => ({ ...x, transcript: null })) }));
   function drawList() {
     empty.hidden = items.length > 0;
     empty.textContent = 'No recordings yet.';
-    moreRow.hidden = !nextUntil;
+    moreRow.hidden = !next;
     const now = player.open ? player.list[player.index] : null;
     fill(list, items.map((r, i) => h('li', { dataset: { rec: recKey(r) }, class: now && recKey(now) === recKey(r) ? 'playing' : '' },
-      canPlay() ? playButton(items, i, { label: 'All sites', title: 'Previous and next follow the recordings of all sites', more: older, hasMore: () => !!nextUntil }) : null,
+      canPlay() ? playButton(items, i, { label: 'All sites', title: 'Previous and next follow the recordings of all sites', more: older, hasMore: () => !!next }) : null,
       h('span', { class: 'f' }, MHZ(r.freq_hz)),
       h('a', { class: 'site-tag', href: siteHref(r.site, `#/recordings?id=${r.id}`) }, siteLabel(r.site)),
       h('span', { class: 'meta' }, [`${dayLabel(nsDate(r.start_ns))} ${timeFmt.format(nsDate(r.start_ns))}`, r.channel, callLabel(r), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')))));
   }
+  /** Make `rows` the list, newest first; the player keeps its place. */
+  function setItems(rows) {
+    const playing = player.list === items && player.open ? items[player.index] : null;
+    const same = (x) => recKey(x) === recKey(playing);
+    if (playing && !rows.some(same)) rows = [...rows, playing];
+    rows.sort((a, b) => b.start_ns - a.start_ns);
+    items.splice(0, items.length, ...rows);
+    if (playing) { player.index = items.findIndex(same); player.renderNav(); }
+  }
   async function older() {
     more.disabled = true;
     try {
-      const r = await page(nextUntil);
-      // The player follows this same array.
-      items.push(...r.items); nextUntil = r.next_until; drawList();
+      const from = next;
+      const r = await page(from);
+      // The list started over, or someone else asked for this page too.
+      if (next !== from) return;
+      const have = new Set(items.map(recKey));
+      next = r.next;
+      setItems([...items, ...r.items.filter((x) => !have.has(recKey(x)))]);
+      drawList();
     } finally { more.disabled = false; }
   }
   more.onclick = () => older().catch((ex) => { more.textContent = ex.message; });
@@ -113,10 +128,9 @@ function viewSites(root) {
       const r = await page();
       const have = new Set(items.map(recKey));
       const fresh = r.items.filter((x) => !have.has(recKey(x)));
-      if (items.length && fresh.length < r.items.length) items = [...fresh, ...items];
-      else { items = r.items; nextUntil = r.next_until; }
       // A site that was away brings older ones along.
-      items.sort((a, b) => b.start_ns - a.start_ns);
+      if (items.length && fresh.length < r.items.length) setItems([...fresh, ...items]);
+      else { next = r.next; setItems([...r.items]); }
       if (fresh.length || !items.length) drawList();
     } catch (ex) { if (!items.length) { empty.hidden = false; empty.textContent = ex.message; } }
   }

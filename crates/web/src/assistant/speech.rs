@@ -36,6 +36,11 @@ impl Voice {
         self.say(text, true)
     }
 
+    /// Turned off: nothing more is to be said or looked up.
+    pub fn off(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.silenced())
+    }
+
     fn say(&self, text: &str, here: bool) -> bool {
         // The first sentence goes out while the rest is being made.
         static FIRST: LazyLock<Regex> = LazyLock::new(|| {
@@ -44,6 +49,9 @@ impl Voice {
         let Some(link) = &self.link else {
             return true;
         };
+        if link.silenced() {
+            return false;
+        }
         eprintln!("assistant: say: {}", hide_codes(text));
         let text = spoken(clip(text, MAX_CHARS));
         let parts = match FIRST.captures(&text) {

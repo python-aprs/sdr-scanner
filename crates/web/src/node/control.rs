@@ -142,12 +142,29 @@ async fn holder(
     Ok((c, session, s.auth()?))
 }
 
+/// What codes are for, as an authenticator app shows it: the node, or at a
+/// hub without one, the hub, whose accounts its sites' nodes go by.
+async fn codes_for(s: &AppState) -> Result<String, ApiError> {
+    let none = match s.node(None) {
+        Ok(n) => return Ok(n.file.name.clone()),
+        Err(e) => e,
+    };
+    let (Some(hub), Some(auth)) = (s.hub.clone(), s.auth.clone()) else {
+        return Err(none);
+    };
+    let sites = blocking(move || auth.sites().map_err(auth_err)).await?;
+    if sites.is_empty() {
+        return Err(none);
+    }
+    Ok(hub.label.clone())
+}
+
 /// Whether the caller has codes, and how many backup codes are left.
 pub(crate) async fn my_codes(
     State(s): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.node(None)?;
+    codes_for(&s).await?;
     let (_, me, auth) = holder(&s, &headers).await?;
     let codes = blocking(move || auth.code_status(me.user_id).map_err(auth_err)).await?;
     Ok(Json(serde_json::json!({ "codes": codes })))
@@ -178,7 +195,7 @@ pub(crate) async fn start_codes(
     headers: HeaderMap,
     Json(req): Json<WithPassword>,
 ) -> Result<Response, ApiError> {
-    let node = s.node(None)?;
+    let name = codes_for(&s).await?;
     let (c, me, auth) = holder(&s, &headers).await?;
     c.require_csrf(&headers)?;
     if let Err(resp) =
@@ -194,7 +211,7 @@ pub(crate) async fn start_codes(
         p.insert(me.user_id, (secret, now));
     }
     let key = otp::base32(&secret);
-    let name = percent(&node.file.name);
+    let name = percent(&name);
     let uri = format!(
         "otpauth://totp/{name}:{}?secret={key}&issuer={name}",
         percent(&me.username)

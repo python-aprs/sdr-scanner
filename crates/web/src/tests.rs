@@ -2093,7 +2093,7 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
             "minutes": 30, "freqs": [1]}),
         _ => serde_json::json!({}),
     };
-    let catalog = state.catalog();
+    let catalog = state.catalog(Vec::new());
     let every: Vec<&str> = catalog.iter().map(|p| p.key.as_str()).collect();
     for (method, route, any) in routes {
         let uri = format!("/api/v1{route}");
@@ -2659,7 +2659,12 @@ async fn node_commands_need_their_own_permission() {
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);
     let r = send(&state, give(sam, "patch", n("1"))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(state.catalog().iter().any(|p| p.key == "node.run.patch"));
+    assert!(
+        state
+            .catalog(Vec::new())
+            .iter()
+            .any(|p| p.key == "node.run.patch")
+    );
 }
 
 #[tokio::test]
@@ -2707,7 +2712,11 @@ async fn a_command_goes_to_the_node_it_is_for() {
     let list = send(&state, ask("GET", "?node=2001")).await.json();
     assert_eq!(list.as_array().unwrap().len(), 2);
     // One box to tick for a command both have.
-    let keys: Vec<String> = state.catalog().into_iter().map(|p| p.key).collect();
+    let keys: Vec<String> = state
+        .catalog(Vec::new())
+        .into_iter()
+        .map(|p| p.key)
+        .collect();
     assert_eq!(keys.iter().filter(|k| *k == "node.run.say").count(), 1);
 }
 

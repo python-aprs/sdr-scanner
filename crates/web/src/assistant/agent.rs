@@ -282,6 +282,9 @@ impl Agent {
         let mut reminder = "";
         let mut content = String::new();
         for left in (0..ROUNDS).rev() {
+            if self.voice.off() {
+                return Ok(String::new());
+            }
             let system = self.system(reminder);
             let mut messages = vec![spoken("system", &system)];
             messages.extend(self.history().cloned());

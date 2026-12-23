@@ -859,6 +859,45 @@ fn an_over_is_answered_and_it_signs_off() {
 }
 
 #[test]
+fn turned_off_it_says_nothing_more_but_that() {
+    let air = on_air(Does::On);
+    // It is thinking (the stand-in is held up), and is turned off.
+    let ai = air.w.ai.lock().unwrap();
+    let greeting = ai.spoken.len();
+    air.radio.key(1.0);
+    std::thread::sleep(Duration::from_secs(1));
+    air.a.does(Does::Off).unwrap();
+    drop(ai);
+    air.w
+        .ai
+        .lock()
+        .unwrap()
+        .overs
+        .push_back("What was said?".into());
+    let secs = air.radio.listen(3.0);
+    wait(|| air.a.session().is_none());
+    let ai = air.w.ai.lock().unwrap();
+    assert!(ai.chats.is_empty(), "it went on looking things up");
+    assert_eq!(ai.spoken.len(), greeting, "{:?}", ai.spoken);
+    drop(ai);
+    assert!(secs < 3.0);
+
+    // While it is talking.
+    let (radio, listen, send) = Radio::new();
+    let (link, _overs) = Link::open(&listen, &send).unwrap();
+    link.say(&vec![9000; RATE * 10], false);
+    std::thread::sleep(Duration::from_millis(500));
+    link.silence();
+    assert!(!link.played());
+    assert!(radio.listen(1.0) < 1.5);
+    assert!(!link.say(&[0; RATE], false), "nor anything after");
+    link.allow();
+    assert!(link.say(&[0; RATE], false));
+    assert!(radio.listen(3.0) > 0.9);
+    link.close();
+}
+
+#[test]
 fn echo_mode_plays_the_over_back() {
     let air = on_air(Does::On);
     let echo = json!({ "action": "voice-echo" });
