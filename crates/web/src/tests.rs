@@ -1531,8 +1531,11 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
     state.settings = Some(settings.clone());
     let (url, calls) = fake_mistral();
     let api = transcribe::Api {
-        base: url,
-        key: "k3y".into(),
+        mistral: mistral::Mistral {
+            base: url,
+            key: "k3y".into(),
+            timeout: std::time::Duration::from_secs(10),
+        },
         model: "voxtral-test".into(),
         summary_model: "chat-test".into(),
     };

@@ -83,6 +83,7 @@ pub mod audio;
 pub mod auth;
 pub mod egress;
 pub mod live;
+pub mod mistral;
 pub mod node;
 pub mod otp;
 pub mod perm;
