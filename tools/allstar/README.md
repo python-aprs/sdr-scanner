@@ -48,7 +48,9 @@ it, from this repository:
 5. Say what the node says when it refuses a code: `sudo otp/make-prompts`.
 6. Give `scanner serve` the options `--node /etc/scanner/nodes` and `--feed
    127.0.0.1:8002`, and put the same `SCANNER_AMI_SECRET` in `.env` in its
-   `--out` folder.
+   `--out` folder. On a machine with no radio for the scanner, also give it
+   `--source none --config config/node-only.toml`, after putting the node's
+   frequency in that file.
 
 After changing a node's file or updating the repository, run step 4 again.
 Without `--apply` it also shows whether anything on the machine has been

@@ -228,7 +228,8 @@ struct PulseArgs {
 struct ServeArgs {
     /// `sdrplay` (the first SDRplay radio), `sdrplay:<serial>`, `airspy`
     /// (the first Airspy), `airspy:<hex serial>`, or `replay:<recording>` / `loop:<recording>` (a recording played at its
-    /// real rate through the live path).
+    /// real rate through the live path), or `none` where there is only an
+    /// AllStarLink node (`--node`, `--feed`).
     #[arg(long)]
     source: serve::SourceSpec,
     #[command(flatten)]
@@ -620,7 +621,7 @@ fn main() -> Result<()> {
                 serve::SourceSpec::Airspy { .. } => {
                     Some((airspy.validate(), airspy.sample_rate, airspy.center_hz))
                 }
-                serve::SourceSpec::Replay { .. } => None,
+                serve::SourceSpec::Replay { .. } | serve::SourceSpec::None => None,
             };
             if let Some((valid, rate, center)) = tuned {
                 valid.map_err(|e| anyhow::anyhow!("radio settings: {e}"))?;

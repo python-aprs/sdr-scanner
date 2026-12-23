@@ -80,6 +80,7 @@ Useful `serve` flags:
 | `--spur-secs` | 300 | a carrier steady this long is dropped and locked out; 0 to turn off |
 | `--background-secs` | 300 | comb guard: channels learn steady interference over this long and must rise above it to open; 0 to turn off |
 | `--kiss` | off | e.g. `127.0.0.1:8001`: decoded APRS/packet frames as KISS over TCP |
+| `--source none` | | no radio, for a machine with only an AllStarLink node: it records the node's own channel from `--feed`, and the web interface, the Node page and the voice assistant work as elsewhere. See [config/node-only.toml](config/node-only.toml) |
 | `--feed` | off | e.g. `127.0.0.1:8002`: a transmitter next to the antenna (an AllStarLink node) pauses the scanner while it is keyed and sends its own channel's audio; see [tools/allstar](tools/allstar/README.md) |
 | `--node` | off | an AllStarLink node's file, or a folder of them: the Node page shows what each node is doing and gives it commands, by permission; see [tools/allstar](tools/allstar/README.md) |
 | `--lna`, `--gr` | 3, 40 | RSP1A gain; use 9 and 59 near a strong transmitter |

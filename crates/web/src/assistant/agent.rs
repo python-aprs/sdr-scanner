@@ -720,7 +720,10 @@ impl Agent {
             );
         }
         text += &match self.lookup.covers() {
-            Ok((low, high)) => {
+            Ok(None) => "There is no scanner here, only this node: only its own channel is \
+                         recorded.\n"
+                .into(),
+            Ok(Some((low, high))) => {
                 format!("The scanner is running and covers {low} to {high} MHz, nothing else.\n")
             }
             Err(_) => "The scanner isn't answering.\n".into(),

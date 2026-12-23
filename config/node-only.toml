@@ -1,0 +1,18 @@
+# For a site with only an AllStarLink node and no radio of the scanner's:
+#
+#     scanner serve --source none --config config/node-only.toml \
+#         --node /etc/scanner/nodes --feed 127.0.0.1:8002 --out ~/out
+#
+# Its recordings are the node's own channel, named here.
+[profiles.node]
+span       = { start = "144.000 MHz", stop = "148.000 MHz" }
+spacing    = "25 kHz"
+offset     = "0 kHz"
+bandwidth  = "16 kHz"
+deviation  = "5 kHz"
+audio_rate = 8000
+deemphasis = true
+
+[[profiles.node.channels]]
+freq = "144.9600 MHz"
+name = "AllStar node"

@@ -26,7 +26,9 @@ use num_complex::Complex32;
 use scanner_core::scanner::{Output, Scanner, ScannerConfig};
 use scanner_core::units::Hz;
 use scanner_sources::Source;
-use scanner_sources::radio::{AirspyRadio, BLOCK, Radio, Replay, SdrplayRadio, Session, reopen};
+use scanner_sources::radio::{
+    AirspyRadio, BLOCK, NoRadio, Radio, Replay, SdrplayRadio, Session, reopen,
+};
 use scanner_store::Recorder;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,6 +48,8 @@ pub enum SourceSpec {
     Sdrplay { serial: Option<String> },
     /// An Airspy (R2 or Mini), optionally by serial number.
     Airspy { serial: Option<u64> },
+    /// None, at a site with only an AllStarLink node.
+    None,
 }
 
 impl std::str::FromStr for SourceSpec {
@@ -62,6 +66,9 @@ impl std::str::FromStr for SourceSpec {
                 path: p.into(),
                 looped: true,
             });
+        }
+        if s == "none" {
+            return Ok(SourceSpec::None);
         }
         if s == "sdrplay" {
             return Ok(SourceSpec::Sdrplay { serial: None });
@@ -84,7 +91,7 @@ impl std::str::FromStr for SourceSpec {
         }
         Err(format!(
             "unknown source {s:?} (try sdrplay, sdrplay:<serial>, airspy, airspy:<serial>, \
-             replay:<recording> or loop:<recording>)"
+             replay:<recording>, loop:<recording> or none)"
         ))
     }
 }
@@ -96,8 +103,12 @@ impl SourceSpec {
         &self,
         sdrplay: &scanner_sources::sdrplay::SdrplayConfig,
         airspy: &scanner_sources::airspy::AirspyConfig,
+        span: (f64, f64),
     ) -> Box<dyn Radio> {
         match self {
+            SourceSpec::None => Box::new(NoRadio {
+                center_freq: (span.0 + span.1) / 2.0,
+            }),
             SourceSpec::Replay { path, looped } => Box::new(Replay {
                 path: path.clone(),
                 looped: *looped,
@@ -122,6 +133,7 @@ impl SourceSpec {
             SourceSpec::Replay { path, .. } => format!("opening {}", path.display()),
             SourceSpec::Sdrplay { .. } => "opening the SDRplay radio".into(),
             SourceSpec::Airspy { .. } => "opening the Airspy".into(),
+            SourceSpec::None => "starting without a radio".into(),
         }
     }
 }
@@ -186,24 +198,28 @@ pub fn serve(o: ServeOptions) -> Result<()> {
         .context("installing Ctrl-C handler")?;
     }
 
-    let radio = o.source.radio(&o.sdrplay, &o.airspy);
+    let radio = o.source.radio(&o.sdrplay, &o.airspy, o.span);
     let mut session = radio
         .open(&stop, &note)
         .with_context(|| o.source.describe())?;
     let mut scanner = new_scanner(&o, &session);
     let (info, p) = (&session.info, *scanner.params());
-    eprintln!(
-        "{}: {} S/s at {}, FFT {} ({:.1} Hz bins), watching {} slots, recording to {}",
-        info.description,
-        info.sample_rate,
-        Hz(info.center_freq),
-        p.n,
-        p.bin_hz(),
-        scanner.detector().slots().len(),
-        o.out.display()
-    );
-    if scanner.detector().slots().is_empty() {
+    let has_radio = !matches!(o.source, SourceSpec::None);
+    if !has_radio {
+        eprintln!("no radio; recording to {}", o.out.display());
+    } else if scanner.detector().slots().is_empty() {
         bail!("no slots of the profile fall inside the capture");
+    } else {
+        eprintln!(
+            "{}: {} S/s at {}, FFT {} ({:.1} Hz bins), watching {} slots, recording to {}",
+            info.description,
+            info.sample_rate,
+            Hz(info.center_freq),
+            p.n,
+            p.bin_hz(),
+            scanner.detector().slots().len(),
+            o.out.display()
+        );
     }
 
     // Rows as the recorder stores them, for the web UI's open pages.
@@ -225,7 +241,7 @@ pub fn serve(o: ServeOptions) -> Result<()> {
     let web = web::Web::start(&o, &session.info, &channels, disk_usage, stored)?;
     let outputs = Outputs::new(tx, kiss, true).with_packets(web.packets.clone());
 
-    let mut feed = feed::Feed::start(o.feed)?;
+    let mut feed = feed::Feed::start(o.feed, o.plan)?;
 
     let mut tel = telemetry::Telemetry::new();
     let mut next_publish = Instant::now();
@@ -312,10 +328,13 @@ pub fn serve(o: ServeOptions) -> Result<()> {
         outputs.send(&mut out)?;
         let now = Instant::now();
         if now >= next_publish {
-            web.publish_status(tel.live_status(&scanner, &session, &o.profile_name, feed.active()));
+            let mut status = tel.live_status(&scanner, &session, &o.profile_name, feed.active());
+            status.no_radio = !has_radio;
+            status.recorded += feed.recorded;
+            web.publish_status(status);
             next_publish += Duration::from_millis(500);
         }
-        if web.on && now >= next_spectrum {
+        if web.on && has_radio && now >= next_spectrum {
             web.publish_spectrum(&scanner, session.info.center_freq);
             next_spectrum = Instant::now() + Duration::from_millis(200);
         }
@@ -365,6 +384,9 @@ fn new_scanner(o: &ServeOptions, session: &Session) -> Scanner {
         info.sample_rate,
         info.center_freq,
         info.start_time.unwrap_or_else(SystemTime::now),
-        o.plan,
+        match o.source {
+            SourceSpec::None => &[],
+            _ => o.plan,
+        },
     )
 }

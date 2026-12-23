@@ -200,6 +200,8 @@ pub struct ActiveChannel {
 /// Snapshot of the running scanner, published by the DSP thread.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LiveStatus {
+    /// Only an AllStarLink node here, so nothing is scanned.
+    pub no_radio: bool,
     pub source: String,
     pub sample_rate: f64,
     pub center_freq_hz: f64,

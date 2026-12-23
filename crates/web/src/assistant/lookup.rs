@@ -484,12 +484,16 @@ impl Lookup {
         }))
     }
 
-    pub(super) fn covers(&self) -> Found<(f64, f64)> {
+    /// The band heard (MHz), `None` where there is no radio.
+    pub(super) fn covers(&self) -> Found<Option<(f64, f64)>> {
         let s = self.api.get("status", &[])?;
+        if s["no_radio"] == true {
+            return Ok(None);
+        }
         let half = s["sample_rate"].as_f64().unwrap_or(0.0) / 2e6;
         let mid = s["center_freq_hz"].as_f64().unwrap_or(0.0) / 1e6;
         let round = |x: f64| (x * 100.0).round() / 100.0;
-        Ok((round(mid - half), round(mid + half)))
+        Ok(Some((round(mid - half), round(mid + half))))
     }
 
     fn scanner_status(&self) -> Found {
