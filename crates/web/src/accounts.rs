@@ -24,6 +24,11 @@ use std::collections::BTreeMap;
 
 pub const ADMINS: &str = "admins";
 pub const ANONYMOUS: &str = "anonymous";
+/// What the voice assistant may see, and so tell anyone on the air. Nobody
+/// is in it.
+pub const ASSISTANT: &str = "assistant";
+/// The groups that are always there.
+const BUILT_IN: [&str; 3] = [ADMINS, ANONYMOUS, ASSISTANT];
 pub const MEMBERS: &str = "members";
 
 /// A sign-up nobody approved is forgotten after this long (30 days).
@@ -102,6 +107,20 @@ INSERT OR IGNORE INTO group_perms (group_id, perm)
     SELECT group_id, 'nets.view' FROM group_perms WHERE perm = 'recordings.view';
 INSERT OR IGNORE INTO user_perms (user_id, perm)
     SELECT user_id, 'nets.view' FROM user_perms WHERE perm = 'recordings.view';
+";
+
+/// The voice assistant's group. Someone's own of that name becomes it.
+pub(crate) const ASSISTANT_GROUP: &str = "
+INSERT INTO groups (name, description)
+    VALUES ('assistant', 'What the voice assistant may look up, and so tell anyone on the air')
+    ON CONFLICT (name) DO UPDATE SET description = excluded.description;
+DELETE FROM user_groups WHERE group_id = (SELECT id FROM groups WHERE name = 'assistant');
+DELETE FROM group_perms WHERE group_id = (SELECT id FROM groups WHERE name = 'assistant');
+INSERT INTO group_perms (group_id, perm)
+    SELECT g.id, p.value FROM groups g, json_each('[\"live.view\", \"recordings.view\",
+        \"nets.view\", \"tones.view\", \"transcripts.view\", \"transcripts.request\",
+        \"packets.view\", \"winlink.view\", \"ft8.view\", \"channels.view\", \"node.view\"]') p
+    WHERE g.name = 'assistant';
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +379,9 @@ fn set_user_groups(db: &Connection, id: i64, groups: &[String]) -> Result<()> {
         if g == ANONYMOUS {
             return invalid("everyone already has the anonymous group's permissions");
         }
+        if g == ASSISTANT {
+            return invalid("the assistant group is only for the voice assistant");
+        }
         db.execute(
             "INSERT OR IGNORE INTO user_groups (user_id, group_id) VALUES (?1, ?2)",
             [id, group_id(db, g)?],
@@ -420,7 +442,7 @@ fn registration(db: &Connection) -> Result<Registration> {
 
 fn set_registration(db: &Connection, r: &Registration) -> Result<()> {
     for g in &r.groups {
-        if g == ADMINS || g == ANONYMOUS {
+        if BUILT_IN.contains(&g.as_str()) {
             return invalid(format!("sign-ups can't start in {g}"));
         }
         group_id(db, g)?;
@@ -893,7 +915,7 @@ impl AuthStore {
     }
 
     /// Make groups, permissions and memberships match `a`. Groups it
-    /// leaves out are deleted (but for the built-in two); users it leaves
+    /// leaves out are deleted (but for the built-in ones); users it leaves
     /// out keep what they have. With `dry_run`, only say what would change.
     pub fn import_acl(&self, a: &Acl, dry_run: bool) -> Result<Imported> {
         let mut db = self.db();
@@ -935,7 +957,7 @@ impl AuthStore {
             set_registration(&tx, r)?;
         }
         for name in before.groups.keys() {
-            if !a.groups.contains_key(name) && name != ADMINS && name != ANONYMOUS {
+            if !a.groups.contains_key(name) && !BUILT_IN.contains(&name.as_str()) {
                 delete_group(&tx, name)?;
             }
         }
@@ -975,7 +997,7 @@ fn edit_group(db: &Connection, name: &str, e: &GroupEdit) -> Result<()> {
 }
 
 fn delete_group(db: &Connection, name: &str) -> Result<()> {
-    if name == ADMINS || name == ANONYMOUS {
+    if BUILT_IN.contains(&name) {
         return invalid(format!("the {name} group can't be deleted"));
     }
     if registration(db)?.groups.iter().any(|g| g == name) {
@@ -1171,11 +1193,11 @@ mod tests {
                 missing_users: v(&["sam"]),
             }
         );
-        assert_eq!(b.groups().unwrap().len(), 3, "a dry run changes nothing");
+        assert_eq!(b.groups().unwrap().len(), 4, "a dry run changes nothing");
         assert_eq!(b.import_acl(&file, false).unwrap(), plan);
         assert_eq!(b.user_named("rick").unwrap().groups, ["ops"]);
         assert_eq!(b.user_named("zoe").unwrap().groups, ["members"]);
-        assert_eq!(b.groups().unwrap()[3].description, "Net control");
+        assert_eq!(b.groups().unwrap()[4].description, "Net control");
     }
 
     #[test]
@@ -1195,7 +1217,7 @@ mod tests {
             let r = Acl::from_toml(t).and_then(|f| a.import_acl(&f, false));
             assert!(r.is_err(), "{t}");
         }
-        assert_eq!(a.groups().unwrap().len(), 3);
+        assert_eq!(a.groups().unwrap().len(), 4);
         assert!(a.has_admins().unwrap());
     }
 }

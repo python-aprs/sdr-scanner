@@ -166,7 +166,10 @@ def switch(packet):
         rpt(f"ilink 1 {PACKET_NODE}")
         rpt("cop 20")  # back to the normal hang time
     else:
-        run("systemctl", "stop", "voice-agent.service")  # it can't share the channel
+        # The voice assistant can't share the channel. Give it time to say so.
+        ctl = "/usr/local/bin/node-ctl"
+        if os.path.exists(ctl) and run(ctl, "open", NODE, "87").returncode == 0:
+            time.sleep(4)
     if configure(packet):
         restart_asterisk()
     if packet:

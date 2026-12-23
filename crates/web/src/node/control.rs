@@ -1,6 +1,7 @@
 //! Giving the node commands (see [`commands`]) from the web, and setting up
 //! one's codes for giving them over the air (see [`otp`]).
 
+use super::commands::Doing;
 use super::*;
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -74,7 +75,7 @@ pub(crate) async fn give_command(
         .file
         .command(&id)
         .ok_or(ApiError(StatusCode::NOT_FOUND, "no such command".into()))?;
-    let argv = node.file.argv(cmd, req.arg.trim()).ok_or(ApiError(
+    let doing = node.file.doing(cmd, req.arg.trim()).ok_or(ApiError(
         StatusCode::BAD_REQUEST,
         match &cmd.arg {
             _ if !cmd.runs() => "that one works only over the air".into(),
@@ -98,14 +99,21 @@ pub(crate) async fn give_command(
         eprintln!("node command {what}: {why}");
         ApiError(StatusCode::BAD_GATEWAY, "the node didn't take it".into())
     };
-    let child = tokio::process::Command::new(&argv[0])
+    let argv = match doing {
+        Doing::Program(argv) => argv,
+        Doing::Assistant(does) => {
+            node.assistant_does(does)
+                .map_err(|e| ApiError(StatusCode::CONFLICT, e.into()))?;
+            return Ok(Json(serde_json::json!({ "done": true })));
+        }
+    };
+    let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| failed(format!("{}: {e}", argv[0])))?;
-    let mut child = child;
     let done = match tokio::time::timeout(WAIT, child.wait()).await {
         Ok(Ok(st)) if st.success() => true,
         Ok(Ok(st)) => return Err(failed(st.to_string())),
@@ -151,7 +159,7 @@ pub(crate) struct WithPassword {
     password: String,
 }
 
-fn percent(text: &str) -> String {
+pub(crate) fn percent(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {

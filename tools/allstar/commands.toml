@@ -10,6 +10,8 @@
 #   open      the node also takes it without a code, as *<dtmf>
 #   arg       what that number is; {N} stands for it
 #   confirm   ask first on the web
+#   say       how the voice assistant puts it, where the label won't do
+#   heard     it is heard on the air for itself, so the assistant says nothing
 #
 # and one of
 #
@@ -17,6 +19,7 @@
 #   run       a program, by its whole path, and its arguments; {node} is the
 #             node's number
 #   dialplan  hand over to the dialplan (over the air only)
+#   assistant what the voice assistant does: on, off or echo
 #
 # `scanner node render` writes the Asterisk side from this.
 
@@ -27,6 +30,7 @@ detail = "Both ways: this node transmits what the other hears, and the other way
 dtmf = "3N"
 arg = "Node number"
 rpt = "ilink,3"
+say = "Link to node {N}"
 
 [[command]]
 id = "monitor"
@@ -35,6 +39,7 @@ detail = "Link one way: this node only transmits what the other hears"
 dtmf = "2N"
 arg = "Node number"
 rpt = "ilink,2"
+say = "Link to node {N}, listen only"
 
 [[command]]
 id = "unlink"
@@ -43,6 +48,7 @@ dtmf = "1N"
 open = true
 arg = "Node number"
 rpt = "ilink,1"
+say = "Unlink node {N}"
 
 [[command]]
 id = "identify"
@@ -50,6 +56,7 @@ label = "Say the ID"
 dtmf = "711"
 open = true
 rpt = "status,11"
+heard = true
 
 [[command]]
 id = "time"
@@ -57,6 +64,7 @@ label = "Say the time"
 dtmf = "712"
 open = true
 rpt = "status,12"
+heard = true
 
 [[command]]
 id = "report-network"
@@ -65,6 +73,8 @@ detail = "Says the site's addresses and whether the internet is up"
 dtmf = "81"
 open = true
 run = ["/usr/local/bin/node-report", "{node}", "network"]
+say = "Play the network report"
+heard = true
 
 [[command]]
 id = "report-scanner"
@@ -73,6 +83,8 @@ detail = "Says what the scanner heard in the last hours"
 dtmf = "82"
 open = true
 run = ["/usr/local/bin/node-report", "{node}", "scanner"]
+say = "Play the scanner report"
+heard = true
 
 [[command]]
 id = "report-phone"
@@ -81,6 +93,8 @@ detail = "Says how the site's phone is doing"
 dtmf = "83"
 open = true
 run = ["/usr/local/bin/node-report", "{node}", "phone"]
+say = "Play the phone report"
+heard = true
 
 [[command]]
 id = "packet-on"
@@ -89,6 +103,7 @@ detail = "Restarts Asterisk, which drops the node's links"
 dtmf = "84"
 run = ["/usr/local/bin/packet-mode", "on"]
 confirm = true
+say = "Turn packet mode on, which ends this session"
 
 [[command]]
 id = "packet-off"
@@ -99,29 +114,30 @@ open = true
 run = ["/usr/local/bin/packet-mode", "off"]
 confirm = true
 
-# Needs the voice assistant (voice-agent/).
+# The voice assistant's: nodes without [assistant] in their file don't have
+# these.
 [[command]]
 id = "voice-on"
 label = "Voice assistant on"
 detail = "Answers spoken questions on the node until nobody has talked to it for a while"
 dtmf = "86"
 open = true
-run = ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "start", "voice-agent.service"]
+assistant = "on"
 
 [[command]]
 id = "voice-off"
 label = "Voice assistant off"
 dtmf = "87"
 open = true
-run = ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "--no-block", "stop", "voice-agent.service"]
+assistant = "off"
 
-# The assistant's own: it asks only whether the code is good.
 [[command]]
 id = "voice-echo"
-label = "Echo mode, asked of the voice assistant"
-detail = "It repeats each over. Over the air only"
+label = "Echo mode"
+detail = "The voice assistant repeats each over, to hear how you sound"
 dtmf = "90"
-dialplan = "ok"
+assistant = "echo"
+say = "Start echo mode"
 
 # Needs [phone-patch] in the dialplan (phone-patch/). Without it, take this out.
 [[command]]

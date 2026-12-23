@@ -4,11 +4,14 @@
 number = "41759"
 # What people know it by, and what authenticator apps call the codes.
 name = "KF7HVM radio"
+callsign = "KF7HVM"
 # Its radio's channel, which the scanner's reports leave out.
 frequency_mhz = 144.96
 # Asterisk's user, who may use `asterisk -rx`. The scanner's user needs to be
 # allowed to in sudoers.
 run_as = "asterisk"
+# This machine's private nodes, not worth a mention: Winlink.
+private = ["1998"]
 
 commands = "../commands.toml"
 # without = ["phone-patch"]
@@ -20,6 +23,18 @@ commands = "../commands.toml"
 address = "127.0.0.1:5038"
 user = "scanner"
 names = "/home/scanner/out/astdb.txt"
+
+# The voice assistant (../assistant.md): a private node on a USRP channel,
+# linked to this one while it is on. Needs MISTRAL_API_KEY where the AMI secret
+# is. What it may look up is the group `assistant` on the Admin page.
+[assistant]
+node = "1997"
+not_while = "winlink-gw.target"
+# notes = "41759-notes.txt"    # about the station, for the chat model
+# idle_minutes = 10
+# listen = "127.0.0.1:34003"
+# send = "127.0.0.1:32003"
+# chat_model, transcribe_model, speech_model, voice: Mistral's
 
 # app_rpt functions that anyone can key, beside the open commands. Left out,
 # because they need a code after *88 or aren't wanted: linking (2, 3), command

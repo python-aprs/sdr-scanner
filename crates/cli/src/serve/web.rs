@@ -20,10 +20,19 @@ pub struct Web {
     audio: Arc<scanner_web::audio::AudioHub>,
     live_tx: Option<Sender<Vec<LiveAudio>>>,
     pub egress: Option<Arc<scanner_web::egress::Egress>>,
+    nodes: Vec<Arc<scanner_web::node::Node>>,
     /// Decoded packets for the Live page.
     pub packets: scanner_web::PacketFeed,
     /// Commands from the web server.
     pub control: Receiver<scanner_web::Control>,
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        for n in &self.nodes {
+            n.stop();
+        }
+    }
 }
 
 impl Web {
@@ -51,6 +60,7 @@ impl Web {
             audio: scanner_web::audio::AudioHub::new(),
             live_tx: None,
             egress: None,
+            nodes: Vec::new(),
             packets: scanner_web::packet_feed(),
             control,
         };
@@ -120,6 +130,7 @@ impl Web {
             eprintln!("AllStarLink node {}", file.number);
             state.nodes.push(Arc::new(node));
         }
+        web.nodes = state.nodes.clone();
         let eg = Arc::new(scanner_web::egress::Egress::new(
             o.anon_egress_bytes,
             Some(channels.settings.clone()),

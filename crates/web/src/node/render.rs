@@ -10,7 +10,7 @@
 //!   (`scanner node request`) and says how it went.
 
 use super::commands::{Command, is_function};
-use super::file::NodeFile;
+use super::file::{AssistantFile, NodeFile};
 use crate::otp::DIGITS;
 use std::fmt::Write;
 
@@ -34,6 +34,10 @@ fn codes_function(node: &str) -> String {
 fn function(c: &Command, node: &str) -> Result<String, String> {
     if let Some(f) = &c.rpt {
         return Ok(f.clone());
+    }
+    if let (Some(_), Some(d)) = (c.assistant, &c.dtmf) {
+        // Only the running scanner can do that.
+        return Ok(format!("cmd,/usr/local/bin/node-ctl open {node} {d}"));
     }
     let argv = match c.argv(node, "") {
         Some(a) if !c.takes_arg() => a,
@@ -87,6 +91,36 @@ fn functions(n: &NodeFile) -> Result<String, String> {
     Ok(out)
 }
 
+/// The voice assistant's private node. It gets no telemetry and no IDs, and
+/// as its links can send it commands, the short table.
+fn assistant_node(node: &str, a: &AssistantFile) -> String {
+    let own = &a.node;
+    // Asterisk's end first: ours is where it sends to.
+    let (host, port) = a.listen.rsplit_once(':').unwrap_or((&a.listen, "34003"));
+    let back = a.send.rsplit_once(':').map_or("32003", |(_, p)| p);
+    format!(
+        "
+; The voice assistant. Needs `load = chan_usrp.so` in modules.conf, and
+; `linkunkeyct_{own} =` in [{node}] for no courtesy tone after its answers.
+[nodes](+)
+{own} = radio@127.0.0.1/{own},NONE
+
+[{own}](node-main)
+rxchannel = USRP/{host}:{port}:{back}
+duplex = 0
+hangtime = 0
+althangtime = 0
+telemdefault = 0
+nounkeyct = 1
+idtime = 86400000
+politeid = 0
+functions = functions-{node}
+link_functions = functions-{node}
+phone_functions = functions-{node}
+"
+    )
+}
+
 /// The patterns that start a check as soon as all digits are in.
 fn patterns(n: &NodeFile) -> Result<String, String> {
     let code = "X".repeat(DIGITS);
@@ -121,9 +155,12 @@ pub fn render(n: &NodeFile) -> Result<Vec<Rendered>, String> {
     let head =
         format!("; Written by `scanner node render` from node {node}'s file. Change that.\n\n");
     let rpt = format!(
-        "{head}[functions-{node}]\n{}\n; To try codes out before `node-ctl lock`.\n[functions](+)\n{}",
+        "{head}[functions-{node}]\n{}\n; To try codes out before `node-ctl lock`.\n[functions](+)\n{}{}",
         functions(n)?,
         codes_function(node),
+        n.assistant
+            .as_ref()
+            .map_or(String::new(), |a| assistant_node(node, a)),
     );
     let mut ext = format!(
         "{head}[scanner-{node}]\n{}\n[scanner-{node}-check]\nexten => _X.,1,Answer()\n",
@@ -182,6 +219,11 @@ mod tests {
         assert_eq!(
             has("81"),
             Some("cmd,/usr/local/bin/node-report 41759 network")
+        );
+        assert_eq!(has("86"), Some("cmd,/usr/local/bin/node-ctl open 41759 86"));
+        assert!(
+            rpt.text
+                .contains("[1997](node-main)\nrxchannel = USRP/127.0.0.1:34003:32003\n")
         );
         assert_eq!(has("70"), Some("ilink,5"));
         for coded in ["2", "3", "4", "5", "84", "7"] {

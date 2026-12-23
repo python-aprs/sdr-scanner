@@ -8,18 +8,18 @@
 //! | Request | Answer |
 //! |---|---|
 //! | `code <node> <digits>` | checks a one-time code and the command keyed with it, starts the command, and says how it went in a word (see [`commands::check`]) |
+//! | `open <node> <keys>` | starts a command that needs no code, by its DTMF digits |
 //! | `stats <node>` | what the scanner heard lately, as JSON (see [`stats`]) |
 
 use crate::stats;
 use anyhow::{Context, Result, anyhow, bail};
 use scanner_web::auth::AuthStore;
-use scanner_web::node::commands;
+use scanner_web::node::commands::{self, Doing};
 use scanner_web::node::file::NodeFile;
-use scanner_web::node::render;
+use scanner_web::node::{local, render};
 use scanner_web::otp::Clock;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 #[derive(clap::Args)]
 pub struct NodeArgs {
@@ -40,6 +40,16 @@ enum NodeCmd {
         /// instead of printing.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Type to a node's voice assistant instead of keying it, to try it off
+    /// the air. Asks the running `scanner serve`.
+    Ask {
+        /// The node's number.
+        node: String,
+        /// Recordings folder (serve's --out).
+        #[arg(long, default_value = "out")]
+        out: PathBuf,
+        text: String,
     },
     /// Answer one request from a node's Asterisk on stdin: a one-time code
     /// with a command, or what the scanner heard. Run by
@@ -80,6 +90,12 @@ pub fn run(a: NodeArgs) -> Result<()> {
             }
             Ok(())
         }
+        NodeCmd::Ask { node, out, text } => {
+            let said = local::request(&out, &format!("ask {node} {text}"))
+                .context("is `scanner serve` running?")?;
+            println!("{}", if said.is_empty() { "(silent)" } else { &said });
+            Ok(())
+        }
         NodeCmd::Request(a) => {
             let mut line = String::new();
             std::io::stdin().lock().take(64).read_line(&mut line)?;
@@ -89,6 +105,7 @@ pub fn run(a: NodeArgs) -> Result<()> {
             }
             let word = match words[..] {
                 ["code", number, digits] => code(&a, number, digits),
+                ["open", number, keys] => open(&a, number, keys),
                 _ => Err(anyhow!("what is {:?}?", line.trim())),
             };
             let word = word.unwrap_or_else(|e| {
@@ -139,18 +156,36 @@ fn code(a: &RequestArgs, number: &str, digits: &str) -> Result<String> {
         bail!("no accounts database {}", db.display());
     }
     let auth = AuthStore::open(&db).with_context(|| format!("opening {}", db.display()))?;
-    let (word, argv) = commands::check(&auth, &node, digits, &Clock::read())?;
-    if let Some(argv) = argv {
-        // On its own: the dialplan waits for our output to close.
-        Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .with_context(|| format!("starting {}", argv[0]))?;
+    let (word, doing) = commands::check(&auth, &node, digits, &Clock::read())?;
+    if let Some(doing) = doing {
+        start(a, number, &doing)?;
     }
     Ok(word)
+}
+
+fn open(a: &RequestArgs, number: &str, keys: &str) -> Result<String> {
+    let node = find(a, number)?;
+    let doing = node
+        .commands()
+        .find(|c| c.open && c.dtmf.as_deref() == Some(keys))
+        .and_then(|c| node.doing(c, ""))
+        .with_context(|| format!("no open command {keys}"))?;
+    start(a, number, &doing)?;
+    Ok("ok".into())
+}
+
+fn start(a: &RequestArgs, number: &str, doing: &Doing) -> Result<()> {
+    match doing {
+        Doing::Program(argv) => commands::start(argv).map_err(|e| anyhow!(e)),
+        // Only the running scanner can do that.
+        Doing::Assistant(does) => {
+            let line = format!("assistant {number} {}", does.word());
+            match local::request(&a.out, &line)?.as_str() {
+                "ok" => Ok(()),
+                e => bail!("{e}"),
+            }
+        }
+    }
 }
 
 fn counts(a: RequestArgs, number: &str) -> Result<()> {

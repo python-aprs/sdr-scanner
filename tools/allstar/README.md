@@ -230,4 +230,4 @@ people set up on their Account page. See [otp/README.md](otp/README.md).
 
 `*86` puts an assistant on the node that answers spoken questions about the
 scanner and the node, and `*87` takes it off. See
-[voice-agent/README.md](voice-agent/README.md).
+[assistant.md](assistant.md).

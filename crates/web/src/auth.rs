@@ -204,6 +204,10 @@ pub static SCHEMA: Schema = Schema {
             description: "the Nets tab, for all who have the Recordings tab",
             up: Up::Sql(crate::accounts::NETS_VIEW),
         },
+        Migration {
+            description: "the voice assistant's group",
+            up: Up::Sql(crate::accounts::ASSISTANT_GROUP),
+        },
     ],
 };
 
@@ -849,7 +853,7 @@ mod tests {
         let has = |sql: &str| -> i64 { a.db().query_row(sql, [], |r| r.get(0)).unwrap() };
         // The members group had it; visitors and user 2 didn't.
         assert_eq!(
-            has("SELECT sum(group_id) FROM group_perms WHERE perm = 'nets.view'"),
+            has("SELECT sum(group_id) FROM group_perms WHERE perm = 'nets.view' AND group_id < 4"),
             3
         );
         assert_eq!(

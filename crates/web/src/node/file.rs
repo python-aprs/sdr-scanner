@@ -12,7 +12,7 @@
 //!
 //! The shipped ones are in `tools/allstar/nodes`.
 
-use super::commands::Command;
+use super::commands::{Command, Doing};
 use crate::perm::Info;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -26,12 +26,20 @@ pub struct NodeFile {
     /// What people know it by; authenticator apps call the codes this.
     #[serde(default = "default_name")]
     pub name: String,
+    /// The station's call sign.
+    #[serde(default)]
+    pub callsign: String,
     /// Its radio's frequency, which the scanner leaves out of its counts.
     pub frequency_mhz: Option<f64>,
     /// Run the commands as this user, with `sudo -n`.
     pub run_as: Option<String>,
     /// How to watch it; without this it isn't.
     pub ami: Option<Ami>,
+    /// Nodes of this machine's own, which nobody needs to hear about.
+    #[serde(default)]
+    pub private: Vec<String>,
+    /// The voice assistant (see [`crate::assistant`]).
+    pub assistant: Option<AssistantFile>,
     /// app_rpt functions beside the commands, open to everyone:
     /// `70 = "ilink,5"`.
     #[serde(default)]
@@ -67,6 +75,64 @@ pub struct Ami {
     pub names: Option<PathBuf>,
 }
 
+/// The voice assistant's end, and what it is made of.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantFile {
+    /// Its private node, a USRP channel that is linked to this one while the
+    /// assistant is on. `scanner node render` writes it.
+    pub node: String,
+    /// `address:port` this end listens on, and Asterisk's.
+    #[serde(default = "usrp_listen")]
+    pub listen: String,
+    #[serde(default = "usrp_send")]
+    pub send: String,
+    /// Off after this long without a question.
+    #[serde(default = "idle_minutes")]
+    pub idle_minutes: f64,
+    /// Not while this systemd unit runs, which has the channel then.
+    pub not_while: Option<String>,
+    /// A file about the station for the chat model, relative to this one.
+    pub notes: Option<PathBuf>,
+    /// Mistral's.
+    #[serde(default = "transcribe_model")]
+    pub transcribe_model: String,
+    #[serde(default = "chat_model")]
+    pub chat_model: String,
+    #[serde(default = "speech_model")]
+    pub speech_model: String,
+    #[serde(default = "voice")]
+    pub voice: String,
+}
+
+fn usrp_listen() -> String {
+    "127.0.0.1:34003".into()
+}
+
+fn usrp_send() -> String {
+    "127.0.0.1:32003".into()
+}
+
+fn idle_minutes() -> f64 {
+    10.0
+}
+
+fn transcribe_model() -> String {
+    "voxtral-mini-transcribe-3".into()
+}
+
+fn chat_model() -> String {
+    "mistral-small-latest".into()
+}
+
+fn speech_model() -> String {
+    "voxtral-mini-tts-3-0".into()
+}
+
+fn voice() -> String {
+    "voice_485".into()
+}
+
 impl Default for Ami {
     fn default() -> Self {
         Ami {
@@ -92,8 +158,12 @@ fn read(path: &Path) -> Result<String, String> {
 impl NodeFile {
     pub fn load(path: &Path) -> Result<NodeFile, String> {
         let dir = path.parent().unwrap_or(Path::new(""));
-        Self::parse(&read(path)?, |p| read(&dir.join(p)))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        let mut f = Self::parse(&read(path)?, |p| read(&dir.join(p)))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(n) = f.assistant.as_mut().and_then(|a| a.notes.as_mut()) {
+            *n = dir.join(&n);
+        }
+        Ok(f)
     }
 
     /// The nodes in `paths`, each a node's file or a folder of them.
@@ -151,6 +221,16 @@ impl NodeFile {
                 None => f.commands.push(c),
             }
         }
+        match &f.assistant {
+            None => f.commands.retain(|c| c.assistant.is_none()),
+            Some(a) if a.node == f.number || !a.node.bytes().all(|b| b.is_ascii_digit()) => {
+                return Err("assistant: node is a private node of its own".into());
+            }
+            Some(_) if f.callsign.is_empty() => {
+                return Err("assistant: it says the node's callsign, so give one".into());
+            }
+            Some(_) => {}
+        }
         for (i, c) in f.commands.iter().enumerate() {
             c.check()?;
             let rest = &f.commands[..i];
@@ -200,16 +280,24 @@ impl NodeFile {
         })
     }
 
-    /// The program that does `c`, or `None` if `arg` isn't right for it or
-    /// it is the dialplan's.
-    pub fn argv(&self, c: &Command, arg: &str) -> Option<Vec<String>> {
+    /// What does `c`, or `None` if `arg` isn't right for it or it is the
+    /// dialplan's.
+    pub fn doing(&self, c: &Command, arg: &str) -> Option<Doing> {
+        if let Some(does) = c.assistant {
+            return arg.is_empty().then_some(Doing::Assistant(does));
+        }
         let argv = c.argv(&self.number, arg)?;
+        Some(Doing::Program(self.as_user(argv)))
+    }
+
+    /// `argv` run as `run_as`.
+    pub fn as_user(&self, argv: impl IntoIterator<Item = String>) -> Vec<String> {
         let sudo = self.run_as.iter().flat_map(|u| {
             ["/usr/bin/sudo", "-n", "-u", u, "--"]
                 .into_iter()
                 .map(String::from)
         });
-        Some(sudo.chain(argv).collect())
+        sudo.chain(argv).collect()
     }
 }
 

@@ -91,7 +91,10 @@ function dataPanel() {
 
 // ----- users, groups and what they may do -----
 const VISITORS = 'anonymous';
-const groupLabel = (name) => (name === VISITORS ? 'Visitors' : name);
+const ASSISTANT = 'assistant';
+/** Nobody is put in these: one is everyone, the other the node's voice. */
+const PEOPLE = (g) => g.name !== VISITORS && g.name !== ASSISTANT;
+const groupLabel = (name) => ({ [VISITORS]: 'Visitors', [ASSISTANT]: 'Voice assistant' }[name] || name);
 
 /** Checkboxes for permissions, by section. `on` are ticked; `fixed` maps
  * ones that come from elsewhere to where from: ticked and not changeable.
@@ -132,9 +135,9 @@ function withAccess(el, draw) {
   again();
 }
 
-/** Tick boxes for groups. Visitors' permissions are everyone's already. */
+/** Tick boxes for the groups people can be in. */
 function groupPicker(groups, on) {
-  const boxes = groups.filter((g) => g.name !== VISITORS).map((g) => [g.name, h('input', {
+  const boxes = groups.filter(PEOPLE).map((g) => [g.name, h('input', {
     type: 'checkbox', checked: on.includes(g.name),
     // As the server has it: only groups with no more than you have.
     disabled: !(g.permissions[0] === '*' ? state.session.role === 'admin' : g.permissions.every((p) => can(p) || state.session.role === 'admin')),
@@ -277,7 +280,7 @@ function adminGroups(el) {
       const all = g.permissions[0] === '*';
       const summary = h('summary', {}, h('strong', {}, groupLabel(g.name)),
         h('span', { class: 'muted' }, all ? 'Everything' : `${g.permissions.length} permission${g.permissions.length === 1 ? '' : 's'}`,
-          g.name === VISITORS ? ' · anyone who isn’t signed in' : ` · ${fmtCount(g.members)} member${g.members === 1 ? '' : 's'}`));
+          g.name === VISITORS ? ' · anyone who isn’t signed in' : g.name === ASSISTANT ? ' · it tells this to anyone on the air' : ` · ${fmtCount(g.members)} member${g.members === 1 ? '' : 's'}`));
       const body = h('div', { class: 'panel-body' });
       const box = h('details', { class: 'panel group', open: g.name === open, ontoggle: () => { if (box.open) open = g.name; } }, summary, body);
       el.append(box);
@@ -293,7 +296,7 @@ function adminGroups(el) {
         await loadSession();
         again();
       }));
-      if (g.name !== VISITORS) {
+      if (PEOPLE(g)) {
         body.append(h('div', { class: 'row group-del' }, confirmButton('Delete group', g.members ? `Take it from ${g.members}?` : 'Delete?', async () => {
           await api(`/admin/groups/${g.name}`, { method: 'DELETE' });
           again();

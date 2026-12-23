@@ -17,6 +17,7 @@
 //! | `POST /api/v1/transcripts` | `transcripts.request` (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
 //! | `POST /api/v1/qsos/{id}/summary` | `summaries.request` (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
 //! | `GET /api/v1/recordings/{id}/srt` | `transcripts.view`: the transcript as a SubRip file |
+//! | `GET /api/v1/nets/conversations` | `nets.view` and `recordings.view`: talk long enough to be a net, whether or not one is written down (`since`, `until` Unix seconds; `freq` Hz for one channel, `without` to leave one out; `limit` of them with their recordings) |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
 //! | `PATCH /api/v1/recordings/{id}` | `recordings.star` (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | `recordings.delete` (+ CSRF): delete the recording's files and its row |
@@ -79,6 +80,7 @@
 
 mod access;
 pub mod accounts;
+pub mod assistant;
 pub mod audio;
 pub mod auth;
 pub mod egress;
@@ -269,6 +271,9 @@ pub struct AppState {
     pub time_zone: jiff::tz::TimeZone,
     /// One-time codes being set up.
     pub pending_codes: node::control::PendingCodes,
+    /// Requests come from a part of the scanner itself, with this group's
+    /// permissions, and not from the network.
+    pub acting: Option<&'static str>,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -336,6 +341,7 @@ impl AppState {
             nets: Default::default(),
             time_zone: jiff::tz::TimeZone::system(),
             pending_codes: Default::default(),
+            acting: None,
         }
     }
 }
@@ -351,6 +357,8 @@ enum Via {
         session: Session,
     },
     Token(Token),
+    /// A part of the scanner itself (see [`AppState::acting`]).
+    Program(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -365,6 +373,7 @@ impl Caller {
         match &self.via {
             Via::Session { session, .. } => session.username.clone(),
             Via::Token(t) => format!("token:{}", t.name),
+            Via::Program(name) => (*name).into(),
             _ => "-".into(),
         }
     }
@@ -502,6 +511,16 @@ impl AppState {
                 },
             });
         };
+        if let Some(group) = self.acting {
+            return blocking(move || {
+                Ok(Caller {
+                    perms: auth.group_perms(group).map_err(auth_err)?,
+                    class: egress::Class::Exempt,
+                    via: Via::Program(group),
+                })
+            })
+            .await;
+        }
         let cookie = session_cookie(headers);
         blocking(move || {
             let now = now_ns();
@@ -664,6 +683,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/qsos", get(list_qsos))
         .route("/api/v1/nets", get(list_nets).post(add_net))
         .route("/api/v1/nets/sessions", get(net_sessions))
+        .route("/api/v1/nets/conversations", get(conversations))
         .route("/api/v1/nets/{id}", put(edit_net).delete(delete_net))
         .route("/api/v1/qsos/{id}/summary", post(summarize_qso))
         .route(
@@ -800,6 +820,12 @@ pub fn spawn(
         .enable_all()
         .build()?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(addr))?;
+    for a in state.nodes.iter().filter_map(|n| n.assistant.as_ref()) {
+        a.connect(&state, rt.handle().clone());
+    }
+    if !state.nodes.is_empty() {
+        node::local::listen(&state.recordings, state.nodes.clone())?;
+    }
     std::thread::Builder::new()
         .name("web-main".into())
         .spawn(move || {

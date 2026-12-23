@@ -89,3 +89,11 @@ def test_lock_needs_the_scanner(ctl, scanner):
     assert "link_functions = functions-41759" in Path(ctl.LOCK_CONF.format("41759")).read_text()
     ctl.unlock("41759")
     assert not Path(ctl.LOCK_CONF.format("41759")).exists()
+
+
+def test_open_commands_go_to_the_scanner(ctl, scanner, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["node-ctl", "open", "41759", "86"])
+    assert ctl.main() == 0
+    assert scanner.asked == [b"open 41759 86\n"]
+    scanner.answer = b"error\n"
+    assert ctl.main() == 1

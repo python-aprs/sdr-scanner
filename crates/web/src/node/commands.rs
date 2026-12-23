@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 /// The longest number a command takes: a node number is 4 to 7 digits.
 const MAX_ARG: usize = 10;
-const ASTERISK: &str = "/usr/sbin/asterisk";
+pub(crate) const ASTERISK: &str = "/usr/sbin/asterisk";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,9 +42,52 @@ pub struct Command {
     /// Instead of either: a word for the dialplan, which does the rest of the
     /// work with the call it is in. Can't be done from the web.
     pub dialplan: Option<String>,
+    /// Instead of any of these: something the voice assistant does (see
+    /// [`crate::assistant`]). A node without `[assistant]` doesn't have the
+    /// command.
+    pub assistant: Option<Does>,
+    /// How the voice assistant puts it, with `{N}` for the number: "Link to
+    /// node {N}". Otherwise by its label.
+    pub say: Option<String>,
+    /// It is heard on the air for itself, so the assistant keeps quiet.
+    #[serde(default)]
+    pub heard: bool,
     /// Ask first on the web.
     #[serde(default)]
     pub confirm: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Does {
+    On,
+    Off,
+    /// Repeat each over, to hear oneself. Turns it on if it is off.
+    Echo,
+}
+
+impl Does {
+    pub fn word(self) -> &'static str {
+        match self {
+            Does::On => "on",
+            Does::Off => "off",
+            Does::Echo => "echo",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Does> {
+        [Does::On, Does::Off, Does::Echo]
+            .into_iter()
+            .find(|d| d.word() == w)
+    }
+}
+
+/// What carries a command out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Doing {
+    /// A program and its arguments.
+    Program(Vec<String>),
+    Assistant(Does),
 }
 
 impl Command {
@@ -80,7 +123,7 @@ impl Command {
     /// The program that does it on `node`, or `None` if `arg` isn't right
     /// for it or it is the dialplan's.
     pub(super) fn argv(&self, node: &str, arg: &str) -> Option<Vec<String>> {
-        if !self.arg_ok(arg) || !self.runs() {
+        if !self.arg_ok(arg) || !self.runs() || self.assistant.is_some() {
             return None;
         }
         Some(match &self.rpt {
@@ -96,6 +139,14 @@ impl Command {
         })
     }
 
+    /// As the voice assistant says it.
+    pub fn said(&self, arg: &str) -> String {
+        match &self.say {
+            Some(s) => s.replace("{N}", arg),
+            None => format!("{} {arg}", self.label).trim_end().into(),
+        }
+    }
+
     pub(super) fn check(&self) -> Result<(), String> {
         let bad = |m: &str| Err(format!("command {:?}: {m}", self.id));
         if !perm::valid_key(&self.permission()) || self.id.contains('.') {
@@ -105,9 +156,10 @@ impl Command {
             self.rpt.is_some(),
             !self.run.is_empty(),
             self.dialplan.is_some(),
+            self.assistant.is_some(),
         ];
         if ways.iter().filter(|w| **w).count() != 1 {
-            return bad("needs one of rpt, run and dialplan");
+            return bad("needs one of rpt, run, dialplan and assistant");
         }
         let uses = |s: &String| s.contains("{N}");
         if self.rpt.is_none()
@@ -160,7 +212,7 @@ pub fn check(
     node: &NodeFile,
     digits: &str,
     clock: &Clock,
-) -> crate::auth::Result<(String, Option<Vec<String>>)> {
+) -> crate::auth::Result<(String, Option<Doing>)> {
     let word = |w: &str| Ok((w.to_string(), None));
     if digits.len() <= DIGITS || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return word("unknown");
@@ -172,6 +224,21 @@ pub fn check(
     else {
         return word("unknown");
     };
+    authorize(auth, node, c, arg, code, clock, "over the air")
+}
+
+/// The same for a command that is already known: whether `code` lets its
+/// owner give it. `via` is for the activity log.
+pub fn authorize(
+    auth: &AuthStore,
+    node: &NodeFile,
+    c: &Command,
+    arg: &str,
+    code: &str,
+    clock: &Clock,
+    via: &str,
+) -> crate::auth::Result<(String, Option<Doing>)> {
+    let word = |w: &str| Ok((w.to_string(), None));
     let (user_id, username) = match auth.use_code(code, clock)? {
         Outcome::Right { user_id, username } => (user_id, username),
         Outcome::Wrong => return word("bad"),
@@ -181,20 +248,29 @@ pub fn check(
     let may: Perms = auth.permissions(Some(user_id))?;
     let what = describe(c, arg);
     if !may.has(&c.permission()) {
-        auth.audit(
-            now_ns(),
-            &username,
-            "node_command_denied",
-            &what,
-            "over the air",
-        );
+        auth.audit(now_ns(), &username, "node_command_denied", &what, via);
         return word("denied");
     }
-    auth.audit(now_ns(), &username, "node_command", &what, "over the air");
+    auth.audit(now_ns(), &username, "node_command", &what, via);
     Ok(match &c.dialplan {
         Some(w) => (w.replace("{N}", arg), None),
-        None => ("ok".into(), node.argv(c, arg)),
+        None => ("ok".into(), node.doing(c, arg)),
     })
+}
+
+/// Start a command's program and leave it to its work.
+pub fn start(argv: &[String]) -> Result<(), String> {
+    let (program, args) = argv.split_first().ok_or("no program")?;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    // Someone has to be told when it ends.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// For the activity log: `link 2560`.
@@ -226,14 +302,19 @@ mod tests {
         }
         let link = c.command("link").unwrap();
         assert_eq!(
-            c.argv(link, "2560").unwrap()[5..],
-            ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 ilink 3 2560"]
+            c.doing(link, "2560").unwrap(),
+            Doing::Program(c.as_user(
+                ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 ilink 3 2560"].map(String::from)
+            ))
         );
+        assert_eq!(link.said("2560"), "Link to node 2560");
         for no in ["", "25 60", "1;reboot", "٣", "12345678901"] {
-            assert_eq!(c.argv(link, no), None, "{no}");
+            assert_eq!(c.doing(link, no), None, "{no}");
         }
-        assert_eq!(c.argv(c.command("packet-on").unwrap(), "1"), None);
-        assert_eq!(c.argv(c.command("phone-patch").unwrap(), "1"), None);
+        assert_eq!(c.doing(c.command("packet-on").unwrap(), "1"), None);
+        assert_eq!(c.doing(c.command("phone-patch").unwrap(), "1"), None);
+        let echo = c.command("voice-echo").unwrap();
+        assert_eq!(c.doing(echo, ""), Some(Doing::Assistant(Does::Echo)));
     }
 
     #[test]
@@ -288,7 +369,10 @@ mod tests {
         }
         let (word, run) = go(format!("{code}32560"));
         assert_eq!(word, "ok");
-        assert_eq!(run.unwrap().last().unwrap(), "rpt cmd 41759 ilink 3 2560");
+        let Some(Doing::Program(argv)) = run else {
+            panic!("{run:?}");
+        };
+        assert_eq!(argv.last().unwrap(), "rpt cmd 41759 ilink 3 2560");
         assert_eq!(go(format!("{code}32560")), ("bad".into(), None));
         // Not one of theirs; the code is spent all the same.
         assert_eq!(go(format!("{}84", codes[0])), ("denied".into(), None));

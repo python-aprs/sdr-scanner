@@ -2,6 +2,7 @@
 """An AllStarLink node's end of the scanner: one-time codes for its commands.
 
     node-ctl code <node> <digits>    run by Asterisk: 6-digit code + command
+    node-ctl open <node> <keys>      run by Asterisk: a command that needs no code
     node-ctl lock | unlock <node>    (root) require codes, or stop requiring them
     node-ctl status <node>
 
@@ -35,14 +36,14 @@ NODE = re.compile(r"[0-9]{1,10}")
 TIMEOUT = 10  # seconds; someone is waiting on the air
 
 
-def check(node, digits):
+def ask(what, node, digits):
     # The dialplan plays the file named by our answer, so it has to be a word.
     if not re.fullmatch(r"[0-9]{1,40}", digits):
         return "unknown"
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(TIMEOUT)
         s.connect(SOCKET)
-        s.sendall(f"code {node} {digits}\n".encode())
+        s.sendall(f"{what} {node} {digits}\n".encode())
         answer = b""
         while not answer.endswith(b"\n"):
             got = s.recv(64)
@@ -53,6 +54,10 @@ def check(node, digits):
     if not re.fullmatch(r"[a-z]+( [0-9]+)?", word):
         raise ValueError(f"odd answer from the scanner: {word!r}")
     return word
+
+
+def check(node, digits):
+    return ask("code", node, digits)
 
 
 def reload_node():
@@ -102,6 +107,14 @@ def main():
             print(f"node-ctl: {type(e).__name__}: {e}", file=sys.stderr)
             print("error", end="")
         return 0
+    if args[:1] == ["open"] and len(args) == 3 and NODE.fullmatch(args[1]):
+        try:
+            word = ask(*args)
+        except (OSError, ValueError) as e:
+            word = f"{type(e).__name__}: {e}"
+        if word != "ok":
+            print(f"node-ctl: {word}", file=sys.stderr)
+        return 0 if word == "ok" else 1
     actions = {"lock": lock, "unlock": unlock, "status": status}
     if len(args) != 2 or args[0] not in actions or not NODE.fullmatch(args[1]):
         print(__doc__)

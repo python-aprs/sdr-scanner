@@ -5,15 +5,19 @@
 //! - [`monitor`]: what the node is doing now and its history, over AMI.
 //! - [`commands`]: what it can be told, on the Node page or over the air
 //!   with a one-time code ([`crate::otp`]).
+//! - [`local`]: what this machine's own programs can ask a running scanner.
 //! - [`render`]: the node's part of the Asterisk configuration.
 
 pub mod commands;
 pub(crate) mod control;
 pub mod file;
+pub mod local;
 pub mod monitor;
 pub mod render;
 
 use crate::*;
+use assistant::Assistant;
+use commands::Does;
 use file::NodeFile;
 use monitor::NodeMonitor;
 use std::path::Path;
@@ -23,6 +27,8 @@ pub struct Node {
     pub file: NodeFile,
     /// `None` without `[ami]` in the file.
     pub monitor: Option<Arc<NodeMonitor>>,
+    /// `None` without `[assistant]` in the file, or without a Mistral key.
+    pub assistant: Option<Arc<Assistant>>,
     /// Held while the node is given a command.
     pub(crate) turn: tokio::sync::Mutex<()>,
 }
@@ -32,6 +38,7 @@ impl Node {
         Node {
             file,
             monitor,
+            assistant: None,
             turn: Default::default(),
         }
     }
@@ -64,7 +71,30 @@ impl Node {
                 Some(m)
             }
         };
-        Ok(Node::new(file, monitor))
+        let mut node = Node::new(file, monitor);
+        if let Some(a) = &node.file.assistant {
+            node.assistant = Assistant::new(&node.file, a, node.monitor.clone(), out);
+            if node.assistant.is_none() {
+                eprintln!(
+                    "node {}: no voice assistant without MISTRAL_API_KEY",
+                    node.file.number
+                );
+            }
+        }
+        Ok(node)
+    }
+
+    pub(crate) fn assistant_does(&self, does: Does) -> Result<(), String> {
+        let a = self.assistant.as_ref();
+        a.ok_or("the voice assistant isn't set up on this scanner")?
+            .does(does)
+    }
+
+    /// End what it has under way, for when the scanner stops.
+    pub fn stop(&self) {
+        if let Some(a) = &self.assistant {
+            a.stop();
+        }
     }
 }
 

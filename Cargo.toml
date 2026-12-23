@@ -26,6 +26,7 @@ tempfile = "3"
 ctrlc = "3.4"
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "fs", "signal", "process", "time"] }
+regex = "1"
 tower = { version = "0.5", features = ["util"] }
 rayon = "1.10"
 rusqlite = { version = "0.37", features = ["bundled"] }

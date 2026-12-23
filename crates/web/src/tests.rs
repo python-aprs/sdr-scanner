@@ -2131,6 +2131,24 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
 }
 
 #[tokio::test]
+async fn conversations_need_both_the_nets_and_the_recordings() {
+    let (_dir, state, ..) = setup(CLOSED);
+    let uri = "/api/v1/nets/conversations?since=0&until=3600";
+    let both = [perm::NETS_VIEW, perm::RECORDINGS_VIEW];
+    for (i, (perms, want)) in [
+        (&both[..1], StatusCode::FORBIDDEN),
+        (&both[1..], StatusCode::FORBIDDEN),
+        (&both[..], StatusCode::OK),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, cookie, _) = account(&state, &format!("u{i}"), perms);
+        assert_eq!(get_with_cookie(&state, uri, &cookie).await, want);
+    }
+}
+
+#[tokio::test]
 async fn tones_digits_and_transcripts_are_hidden_without_their_permission() {
     let (_dir, state, id, _) = setup(CLOSED);
     let ix = Index::open(&state.recordings.join("index.sqlite")).unwrap();
@@ -2530,8 +2548,8 @@ async fn access_file_over_the_web() {
     let edited = format!("{text}\n[groups.ops]\npermissions = [\"channels.edit\"]\n");
     let auth = state.auth.clone().unwrap();
     for (uri, groups) in [
-        ("/api/v1/admin/acl?dry_run=true", 3),
-        ("/api/v1/admin/acl", 4),
+        ("/api/v1/admin/acl?dry_run=true", 4),
+        ("/api/v1/admin/acl", 5),
     ] {
         let r = post(uri, edited.clone()).await;
         assert_eq!(
