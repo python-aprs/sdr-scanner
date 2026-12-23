@@ -1,0 +1,39 @@
+# Node 41759, on scanner3. `scanner serve --node` reads it for the Node page,
+# and `scanner node render` writes the node's Asterisk functions from it.
+
+number = "41759"
+# What people know it by, and what authenticator apps call the codes.
+name = "KF7HVM radio"
+# Its radio's channel, which the scanner's reports leave out.
+frequency_mhz = 144.96
+# Asterisk's user, who may use `asterisk -rx`. The scanner's user needs to be
+# allowed to in sudoers.
+run_as = "asterisk"
+
+commands = "../commands.toml"
+# without = ["phone-patch"]
+
+# How the scanner watches the node. The user needs `read = call` in
+# manager.conf; its secret is SCANNER_AMI_SECRET in the environment or in .env
+# in the recordings folder.
+[ami]
+address = "127.0.0.1:5038"
+user = "scanner"
+names = "/home/scanner/out/astdb.txt"
+
+# app_rpt functions that anyone can key, beside the open commands. Left out,
+# because they need a code after *88 or aren't wanted: linking (2, 3), command
+# mode on another node (4), macros (5). Turning things off never needs a code.
+[functions]
+0 = "autopatchdn"        # hang up the patch
+6 = "autopatchup,noct=1,farenddisconnect=1,dialtime=20000"  # *6<ext> internal extension
+70 = "ilink,5"           # system status
+99 = "cop,6"             # PTT (phone only)
+713 = "status,13"        # version
+714 = "status,14"        # full status
+721 = "status,1"
+722 = "status,2"
+723 = "status,3"
+724 = "status,4"
+725 = "status,5"
+955 = "cop,55"           # play back one over

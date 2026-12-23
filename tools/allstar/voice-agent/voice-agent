@@ -15,10 +15,10 @@ by the chat model along with what it learned about each person, and can be
 looked up again word for word.
 
 Reading is open to anyone who can key the node, and goes through the scanner's
-own web API. Changing something on the node needs a one-time code (radio-otp),
+own web API. Changing something on the node needs a one-time code (node-ctl),
 and the model is not trusted with that: it can only propose an action. This
 program reads the action back in its own words, takes the six digits from the
-next over itself, and hands both to `radio-otp check`, which decides.
+next over itself, and hands both to `node-ctl code`, which decides.
 
 Settings come from the environment: see env.example.
 """
@@ -74,7 +74,7 @@ MEMORY = env("MEMORY", "/var/lib/voice-agent/memory.sqlite")
 LISTEN = env("USRP_LISTEN", "127.0.0.1:34003")
 USRP_NODE = env("USRP_NODE", "127.0.0.1:32003")
 IDLE_MIN = float(env("IDLE_MIN", "10"))
-OTP = env("OTP_CHECK", "sudo -n -u asterisk /usr/local/bin/radio-otp check").split()
+OTP = env("OTP_CHECK", "sudo -n -u asterisk /usr/local/bin/node-ctl code 41759").split()
 
 RATE = 8000
 FRAME = 320  # bytes in a USRP packet: 20 ms of 16-bit audio
@@ -1523,7 +1523,7 @@ Leave out one-time codes."""
 
 # ---- what it can do, with a one-time code ----
 
-# name: (radio-otp command, what it says it's about to do, what it says once
+# name: (node-ctl command, what it says it's about to do, what it says once
 # accepted). None: the routine is heard for itself, so we keep quiet.
 # There is no "unlink all": that would drop this program's own link too.
 ACTIONS = {
@@ -1560,14 +1560,14 @@ REFUSED = {
 
 
 def otp_check(digits):
-    """`radio-otp check`: verifies the code, uses it up and runs the command."""
+    """`node-ctl code`: verifies the code, uses it up and runs the command."""
     try:
         r = subprocess.run([*OTP, digits], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
-        log.error("radio-otp: %s", e)
+        log.error("node-ctl: %s", e)
         return "error"
     if r.stderr:
-        log.error("radio-otp: %s", r.stderr.strip())
+        log.error("node-ctl: %s", r.stderr.strip())
     return r.stdout.strip() or "error"
 
 

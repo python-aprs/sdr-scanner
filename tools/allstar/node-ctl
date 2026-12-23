@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""The node's end of one-time codes for DTMF commands.
+"""An AllStarLink node's end of the scanner: one-time codes for its commands.
 
-    radio-otp check <digits>       run by Asterisk: 6-digit code + command
-    radio-otp lock | unlock        (root) require codes, or stop requiring them
-    radio-otp status
+    node-ctl code <node> <digits>    run by Asterisk: 6-digit code + command
+    node-ctl lock | unlock <node>    (root) require codes, or stop requiring them
+    node-ctl status <node>
 
 On the air: *88, the code, the command: `*88 123456 84`. The scanner keeps the
 codes and decides: who a code belongs to, whether they may give that command,
-and what it runs. `check` asks it over a socket (scanner-node-code.socket),
-which works while `scanner serve` is stopped, and prints one word for the
-dialplan (see extensions.conf):
+and what it runs. `code` asks it over a socket (scanner-node.socket), which
+works while `scanner serve` is stopped, and prints one word for the dialplan
+(which `scanner node render` writes):
 
     ok            accepted; the command has been started
     patch <n>     accepted; the dialplan goes on to speed dial <n>
@@ -27,21 +27,22 @@ import socket
 import subprocess
 import sys
 
-SOCKET = os.environ.get("RADIO_OTP_SOCKET", "/run/scanner-node-code.sock")
+SOCKET = os.environ.get("SCANNER_NODE_SOCKET", "/run/scanner-node.sock")
 # Read at the end of the node's stanza in rpt.conf; present = codes required.
-LOCK_CONF = os.environ.get("RADIO_OTP_LOCK", "/etc/asterisk/custom/radio-otp-lock.conf")
+LOCK_CONF = os.environ.get("NODE_LOCK_CONF", "/etc/asterisk/custom/scanner-lock-{}.conf")
 ASTERISK = "/usr/sbin/asterisk"
+NODE = re.compile(r"[0-9]{1,10}")
 TIMEOUT = 10  # seconds; someone is waiting on the air
 
 
-def check(digits):
+def check(node, digits):
     # The dialplan plays the file named by our answer, so it has to be a word.
     if not re.fullmatch(r"[0-9]{1,40}", digits):
         return "unknown"
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(TIMEOUT)
         s.connect(SOCKET)
-        s.sendall(digits.encode() + b"\n")
+        s.sendall(f"code {node} {digits}\n".encode())
         answer = b""
         while not answer.endswith(b"\n"):
             got = s.recv(64)
@@ -62,52 +63,54 @@ def reload_node():
         print("Asterisk isn't running; this takes effect when it starts.")
 
 
-def lock():
+def lock(node):
     # No codes work without an answer, so don't lock everyone out. Too short
     # to be a code, so it can't use one up or count as a wrong one.
-    if check("0") != "unknown":
+    if check(node, "0") != "unknown":
         raise ValueError("the scanner can't check codes")
-    with open(LOCK_CONF + ".new", "w") as f:
-        f.write("; Written by `radio-otp lock`. `radio-otp unlock` removes it.\n")
+    conf = LOCK_CONF.format(node)
+    with open(conf + ".new", "w") as f:
+        f.write("; Written by `node-ctl lock`. `node-ctl unlock` removes it.\n")
         for table in ("functions", "link_functions", "phone_functions"):
-            f.write(f"{table} = functions-locked\n")
-    os.chmod(LOCK_CONF + ".new", 0o644)
-    os.replace(LOCK_CONF + ".new", LOCK_CONF)
+            f.write(f"{table} = functions-{node}\n")
+    os.chmod(conf + ".new", 0o644)
+    os.replace(conf + ".new", conf)
     reload_node()
     print("Codes are now required.")
 
 
-def unlock():
-    if os.path.exists(LOCK_CONF):
-        os.unlink(LOCK_CONF)
+def unlock(node):
+    conf = LOCK_CONF.format(node)
+    if os.path.exists(conf):
+        os.unlink(conf)
     reload_node()
     print("Codes are no longer required.")
 
 
-def status():
-    print("codes required" if os.path.exists(LOCK_CONF) else "codes not required")
-    check("0")
+def status(node):
+    print("codes required" if os.path.exists(LOCK_CONF.format(node)) else "codes not required")
+    check(node, "0")
     print("the scanner answers")
 
 
 def main():
     args = sys.argv[1:]
-    if args[:1] == ["check"] and len(args) == 2:
+    if args[:1] == ["code"] and len(args) == 3 and NODE.fullmatch(args[1]):
         try:
-            print(check(args[1]), end="")
+            print(check(*args[1:]), end="")
         except Exception as e:  # say so on the air, and accept nothing
-            print(f"radio-otp: {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"node-ctl: {type(e).__name__}: {e}", file=sys.stderr)
             print("error", end="")
         return 0
-    action = {"lock": lock, "unlock": unlock, "status": status}.get(" ".join(args))
-    if action is None:
+    actions = {"lock": lock, "unlock": unlock, "status": status}
+    if len(args) != 2 or args[0] not in actions or not NODE.fullmatch(args[1]):
         print(__doc__)
         return 2
     if os.geteuid() != 0:
         print("run with sudo", file=sys.stderr)
         return 1
     try:
-        action()
+        actions[args[0]](args[1])
         return 0
     except (OSError, ValueError) as e:
         print(f"the scanner isn't answering on {SOCKET}: {e}", file=sys.stderr)

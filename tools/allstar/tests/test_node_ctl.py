@@ -1,0 +1,91 @@
+"""node-ctl: passes digits to the scanner, and fails closed. The codes
+themselves are tested in crates/web, in otp.rs and node/commands.rs."""
+
+import importlib.machinery
+import importlib.util
+import socket
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+HERE = Path(__file__).parent.parent
+
+
+@pytest.fixture
+def ctl(tmp_path):
+    loader = importlib.machinery.SourceFileLoader("node_ctl", str(HERE / "node-ctl"))
+    spec = importlib.util.spec_from_loader("node_ctl", loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    m.SOCKET = str(tmp_path / "s")
+    m.LOCK_CONF = str(tmp_path / "lock-{}.conf")
+    m.reload_node = lambda: None
+    m.TIMEOUT = 1
+    return m
+
+
+@pytest.fixture
+def scanner(ctl):
+    """A stand-in for `scanner node request` behind its socket."""
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(ctl.SOCKET)
+    server.listen()
+    s = SimpleNamespace(answer=b"ok\n", asked=[])
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                s.asked.append(conn.recv(100))
+                conn.sendall(s.answer)
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield s
+    server.shutdown(socket.SHUT_RDWR)
+    server.close()
+
+
+def say(ctl, monkeypatch, capsys, digits):
+    monkeypatch.setattr("sys.argv", ["node-ctl", "code", "41759", digits])
+    assert ctl.main() == 0
+    return capsys.readouterr().out
+
+
+def test_passes_digits_and_word_on(ctl, scanner, monkeypatch, capsys):
+    assert say(ctl, monkeypatch, capsys, "12345684") == "ok"
+    assert scanner.asked == [b"code 41759 12345684\n"]
+    scanner.answer = b"patch 5\n"
+    assert say(ctl, monkeypatch, capsys, "12345675") == "patch 5"
+
+
+@pytest.mark.parametrize("answer", [b"", b"../../etc/x\n", b"ok\nok\n", b"\xff\n"])
+def test_odd_answers_are_errors(ctl, scanner, monkeypatch, capsys, answer):
+    scanner.answer = answer
+    assert say(ctl, monkeypatch, capsys, "12345684") == "error"
+
+
+def test_no_scanner_accepts_nothing(ctl, monkeypatch, capsys):
+    assert say(ctl, monkeypatch, capsys, "12345684") == "error"
+
+
+@pytest.mark.parametrize("digits", ["", "123456;84", "123456\n84", "٣", "1" * 41])
+def test_only_digits_reach_the_scanner(ctl, scanner, monkeypatch, capsys, digits):
+    assert say(ctl, monkeypatch, capsys, digits) == "unknown"
+    assert scanner.asked == []
+
+
+def test_lock_needs_the_scanner(ctl, scanner):
+    scanner.answer = b"error\n"
+    with pytest.raises(ValueError):
+        ctl.lock("41759")
+    assert not Path(ctl.LOCK_CONF.format("41759")).exists()
+    scanner.answer = b"unknown\n"
+    ctl.lock("41759")
+    assert "link_functions = functions-41759" in Path(ctl.LOCK_CONF.format("41759")).read_text()
+    ctl.unlock("41759")
+    assert not Path(ctl.LOCK_CONF.format("41759")).exists()

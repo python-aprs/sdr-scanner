@@ -395,6 +395,8 @@ function helpHead(which) {
 const NEWS = [
   { date: '2026-12-22', title: 'Nets', help: 'nets', prs: [97],
     text: 'A new Nets page lists the nets heard here and, for each, what was recorded every time it was due, lined up week by week and ready to play. It also points out conversations that repeat at the same time each week and may be nets nobody has named yet. A known net can be transcribed automatically.' },
+  { date: '2026-12-23', title: 'Several AllStar nodes', help: 'node', prs: [98],
+    text: 'A scanner can now look after more than one AllStar node. The Node page then has a link to each, with its own history and commands.' },
   { date: '2026-12-22', title: 'Give the node commands', help: 'codes', prs: [96],
     text: 'The Node page has buttons for linking, reports and packet mode, for those given them. Set up your own one-time codes for doing it from a radio on your account page.', admin: true },
   { date: '2026-12-22', title: 'Accounts for everyone', help: 'account', prs: [95],

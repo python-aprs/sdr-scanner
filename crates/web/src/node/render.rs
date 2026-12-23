@@ -1,0 +1,225 @@
+//! The node's part of the Asterisk configuration, written from its file, so
+//! that what can be keyed on the air and what the web offers are one list.
+//!
+//! - `rpt`: the functions of a node that wants one-time codes. The commands
+//!   that are `open` are in it; the rest go through `*88`, which hands the
+//!   digits to the dialplan. `node-ctl lock` points the node at it. The
+//!   radio, linked nodes and phone apps all get this table, as app_rpt can't
+//!   tell a phone app from a linked node.
+//! - `extensions`: that dialplan, which has the scanner check the code
+//!   (`scanner node request`) and says how it went.
+
+use super::commands::{Command, is_function};
+use super::file::NodeFile;
+use crate::otp::DIGITS;
+use std::fmt::Write;
+
+/// Where Asterisk reads a file from, under `/etc/asterisk/custom`, and what
+/// goes in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    pub path: String,
+    pub text: String,
+}
+
+/// What starts the command with a code: app_rpt's autopatch, which collects
+/// digits until the dialplan knows them.
+fn codes_function(node: &str) -> String {
+    format!(
+        "88 = autopatchup,noct=1,quiet=1,farenddisconnect=1,dialtime=10000,context=scanner-{node}\n"
+    )
+}
+
+/// The right side of `c`'s line in the function table.
+fn function(c: &Command, node: &str) -> Result<String, String> {
+    if let Some(f) = &c.rpt {
+        return Ok(f.clone());
+    }
+    let argv = match c.argv(node, "") {
+        Some(a) if !c.takes_arg() => a,
+        _ => {
+            return Err(format!(
+                "command {:?}: only rpt can be open and take a number",
+                c.id
+            ));
+        }
+    };
+    // app_rpt splits at commas and hands the rest to a shell.
+    let plain = |w: &String| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._-=:@+".contains(&b))
+    };
+    if !argv.iter().all(plain) {
+        return Err(format!(
+            "command {:?}: an open command's words are plain",
+            c.id
+        ));
+    }
+    Ok(format!("cmd,{}", argv.join(" ")))
+}
+
+fn functions(n: &NodeFile) -> Result<String, String> {
+    let node = &n.number;
+    let mut out = codes_function(node);
+    let mut taken = vec!["88"];
+    for c in n.commands().filter(|c| c.open) {
+        let Some(d) = &c.dtmf else { continue };
+        let keys = d.trim_end_matches(['N', 'X']);
+        taken.push(keys);
+        writeln!(out, "{keys} = {:<50} ; {}", function(c, node)?, c.label).unwrap();
+    }
+    for (keys, f) in &n.functions {
+        if keys.is_empty() || !keys.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("functions: {keys:?} is not digits"));
+        }
+        if taken.contains(&keys.as_str()) {
+            return Err(format!("functions: {keys} is a command's"));
+        }
+        let name = f.split(',').next().unwrap_or("");
+        if !(is_function(f) || name.starts_with("autopatch")) || f.contains([';', '\n', '[']) {
+            return Err(format!(
+                "functions: {keys} = {f:?} is not an app_rpt function"
+            ));
+        }
+        writeln!(out, "{keys} = {f}").unwrap();
+    }
+    Ok(out)
+}
+
+/// The patterns that start a check as soon as all digits are in.
+fn patterns(n: &NodeFile) -> Result<String, String> {
+    let code = "X".repeat(DIGITS);
+    let check = format!("1,Goto(scanner-{}-check,${{EXTEN}},1)", n.number);
+    // Digits that begin a command with a number of any length.
+    let mut long = Vec::new();
+    let mut lines = String::new();
+    for c in n.commands() {
+        let Some(d) = &c.dtmf else { continue };
+        if let Some(stem) = d.strip_suffix('N') {
+            if stem.len() != 1 {
+                return Err(format!("command {:?}: one digit, then N", c.id));
+            }
+            long.push(stem);
+            if !c.open {
+                // A node number has at least 4 digits.
+                writeln!(lines, "exten => _{code}{stem}XXX.,{check}").unwrap();
+            }
+        } else if !c.open && d.len() != 2 {
+            return Err(format!("command {:?}: two digits after a code", c.id));
+        }
+    }
+    let short: String = ('0'..='9')
+        .filter(|d| !long.contains(&d.to_string().as_str()))
+        .collect();
+    // Unknown ones too: someone waits to hear about it.
+    Ok(format!("exten => _{code}[{short}]X,{check}\n{lines}"))
+}
+
+pub fn render(n: &NodeFile) -> Result<Vec<Rendered>, String> {
+    let node = &n.number;
+    let head =
+        format!("; Written by `scanner node render` from node {node}'s file. Change that.\n\n");
+    let rpt = format!(
+        "{head}[functions-{node}]\n{}\n; To try codes out before `node-ctl lock`.\n[functions](+)\n{}",
+        functions(n)?,
+        codes_function(node),
+    );
+    let mut ext = format!(
+        "{head}[scanner-{node}]\n{}\n[scanner-{node}-check]\nexten => _X.,1,Answer()\n",
+        patterns(n)?
+    );
+    let mut then = |app: &str| writeln!(ext, " same => n{app}").unwrap();
+    then(&format!(
+        ",Set(RESULT=${{SHELL(/usr/local/bin/node-ctl code {node} ${{EXTEN}})}})"
+    ));
+    then(",NoOp(scanner: ${RESULT})");
+    then(",Wait(1)");
+    if n.commands().any(|c| {
+        c.dialplan
+            .as_deref()
+            .is_some_and(|w| w.starts_with("patch "))
+    }) {
+        then(",GotoIf($[\"${RESULT:0:6}\" = \"patch \"]?phone-patch,${RESULT:6},1)");
+    }
+    then(",GotoIf($[\"${RESULT}\" = \"ok\"]?ok)");
+    then(",GotoIf($[\"${RESULT}\" = \"\"]?failed)");
+    then(",Playback(/usr/local/share/radio-otp/${RESULT})");
+    then(",Hangup()");
+    then("(ok),Playback(beep)");
+    then(",Hangup()");
+    then("(failed),Playback(/usr/local/share/radio-otp/error)");
+    then(",Hangup()");
+    Ok(vec![
+        Rendered {
+            path: format!("rpt/scanner-{node}.conf"),
+            text: rpt,
+        },
+        Rendered {
+            path: format!("extensions/scanner-{node}.conf"),
+            text: ext,
+        },
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_commands_are_functions_and_the_rest_need_a_code() {
+        let [rpt, ext] = render(&NodeFile::shipped()).unwrap().try_into().unwrap();
+        assert_eq!(rpt.path, "rpt/scanner-41759.conf");
+        let table = rpt.text.split("[functions](+)").next().unwrap();
+        let has = |keys: &str| {
+            table
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{keys} = ")))
+                .map(|v| v.split(';').next().unwrap().trim())
+        };
+        assert_eq!(has("1"), Some("ilink,1"));
+        assert_eq!(has("711"), Some("status,11"));
+        assert_eq!(
+            has("81"),
+            Some("cmd,/usr/local/bin/node-report 41759 network")
+        );
+        assert_eq!(has("70"), Some("ilink,5"));
+        for coded in ["2", "3", "4", "5", "84", "7"] {
+            assert_eq!(has(coded), None, "{coded}");
+        }
+        for line in [
+            "exten => _XXXXXX[0456789]X,1,Goto(scanner-41759-check,${EXTEN},1)",
+            "exten => _XXXXXX3XXX.,1,Goto(scanner-41759-check,${EXTEN},1)",
+            " same => n,Set(RESULT=${SHELL(/usr/local/bin/node-ctl code 41759 ${EXTEN})})",
+        ] {
+            assert!(ext.text.lines().any(|l| l == line), "{line}\n{}", ext.text);
+        }
+        // Unlinking is open, so not here.
+        assert!(!ext.text.contains("_XXXXXX1"));
+    }
+
+    #[test]
+    fn what_app_rpt_would_misread_is_refused() {
+        let one = |s: &str| {
+            render(&NodeFile::of(&format!("[[command]]\nid = \"a\"\nlabel = \"A\"\n{s}")).unwrap())
+        };
+        assert!(one("dtmf = \"81\"\nopen = true\nrun = [\"/bin/true\", \"x\"]").is_ok());
+        for bad in [
+            "dtmf = \"81\"\nopen = true\nrun = [\"/bin/true\", \"a,b\"]",
+            "dtmf = \"81\"\nopen = true\nrun = [\"/bin/true\", \"a;b\"]",
+            "dtmf = \"8N\"\narg = \"x\"\nopen = true\nrun = [\"/bin/true\", \"{N}\"]",
+            "dtmf = \"811\"\nrun = [\"/bin/true\"]",
+        ] {
+            assert!(one(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            "88 = \"cop,6\"",
+            "7x = \"cop,6\"",
+            "70 = \"cmd,/bin/rm\"",
+            "70 = \"x\"",
+        ] {
+            let n = NodeFile::of(&format!("[functions]\n{bad}")).unwrap();
+            assert!(render(&n).is_err(), "{bad}");
+        }
+    }
+}

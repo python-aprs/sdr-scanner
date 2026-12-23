@@ -8,7 +8,7 @@ protecting take a one-time code, from an authenticator app or a printed list:
 |---|---|
 | `*88 <code> 84` | packet mode on |
 | `*88 <code> 3 <node>` | link to a node (`2 <node>` to only listen) |
-| `*88 <code> 7 <n>` | phone patch, speed dial `n` (needs `[phone-patch]` in the dialplan; without it, take `phone-patch` out of `node-commands.toml`) |
+| `*88 <code> 7 <n>` | phone patch, speed dial `n` (needs `[phone-patch]` in the dialplan; without it, leave `phone-patch` out with `without` in the node's file) |
 
 `*3`, `*2`, `*4`, `*5` and `*84` stop working without one. Status reports, ID,
 extensions (`*6`), and everything that turns something off (`*1`, `*0`, `*85`)
@@ -41,33 +41,29 @@ no answer to a wrong clock.
 
 ## How it works
 
-`*88` starts app_rpt's autopatch, which hands the digits to the dialplan
-(`extensions.conf`). That runs `radio-otp check`, which passes them to
-`scanner node-code` over a socket. The scanner checks the code, saves its use
-to disk, starts the command from `/etc/scanner-node-commands.toml` and answers
-with a word for the dialplan to say. If anything fails, nothing runs. For the
-phone patch, the same call goes on to `[phone-patch]`, extension = speed dial.
+`scanner node render` writes the node's functions and dialplan from its file
+(see [../README.md](../README.md)). `*88` starts app_rpt's autopatch, which
+hands the digits to that dialplan. It runs `node-ctl code`, which passes them
+to `scanner node request` over a socket. The scanner checks the code, saves its
+use to disk, starts the command and answers with a word for the dialplan to
+say. If anything fails, nothing runs. For the phone patch, the same call goes on
+to `[phone-patch]`, extension = speed dial.
 
-`scanner node-code` is a process of its own, started by systemd for each
+`scanner node request` is a process of its own, started by systemd for each
 check, so codes work while `scanner serve` is stopped.
 
-`radio-otp lock` points the node's function tables at `[functions-locked]`
-(`rpt.conf`), and `unlock` points them back.
+`node-ctl lock` points the node's function tables at the written
+`[functions-<node>]`, which has only the open commands, and `unlock` points
+them back at `[functions]`.
 
 ## Install
 
-Set the paths in `scanner-node-code@.service` and the node number in
-`node-commands.toml`. Then, in `tools/allstar`:
+Set up the node's file, `scanner-node.socket` and `node-ctl` as in
+[../README.md](../README.md). Then:
 
 ```sh
-sudo install -m 644 node-commands.toml /etc/scanner-node-commands.toml
-sudo install -m 644 scanner-node-code.socket scanner-node-code@.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now scanner-node-code.socket
-cd otp
-sudo install -m 755 radio-otp /usr/local/bin/
-sudo install -d /etc/asterisk/custom/extensions /usr/local/share/radio-otp
-sudo install -m 644 extensions.conf /etc/asterisk/custom/extensions/radio-otp.conf
-sudo install -m 644 rpt.conf /etc/asterisk/custom/rpt/radio-otp.conf
+sudo install -d /etc/asterisk/custom/{rpt,extensions} /usr/local/share/radio-otp
+sudo ~/sdr-scanner/target/release/scanner node render /etc/scanner/nodes --out /etc/asterisk/custom
 sudo apt install --no-install-recommends libttspico-utils sox
 sudo ./make-prompts
 ```
@@ -79,12 +75,11 @@ everything, allow that with `sudo visudo -f /etc/sudoers.d/scanner-node`:
 scanner ALL=(asterisk) NOPASSWD: ALL
 ```
 
-Add `--node-commands /etc/scanner-node-commands.toml` to `scanner serve` and
-restart it. In `/etc/asterisk`:
+In `/etc/asterisk`:
 
 - `modules.conf`: `load = func_shell.so`
 - end of `custom/extensions.conf`: `#tryinclude "custom/extensions/*.conf"`
-- end of the node's stanza in `rpt.conf`: `#tryinclude "custom/radio-otp-lock.conf"`
+- end of the node's stanza in `rpt.conf`: `#tryinclude "custom/scanner-lock-41759.conf"`
 
 Load them without a restart:
 
@@ -95,7 +90,7 @@ sudo asterisk -rx "module reload app_rpt.so"
 ```
 
 Set up your codes on the Account page, try one (`*88 <code> 3 <node>`), and
-then `sudo radio-otp lock` takes the commands away from everyone without one.
+then `sudo node-ctl lock 41759` takes the commands away from everyone without one.
 
 ### From radio-otp's own codes
 
@@ -116,4 +111,4 @@ scanner admin --db ~/out/auth.sqlite codes remove sam
 scanner admin --db ~/out/auth.sqlite audit               # who ran what
 ```
 
-Tests: `uvx pytest tests`, and `cargo test -p scanner-web` for the codes.
+Tests: `uvx pytest ../tests`, and `cargo test -p scanner-web` for the codes.

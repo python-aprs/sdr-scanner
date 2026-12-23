@@ -56,12 +56,61 @@ forwarded to it. Registration and links that the node places out (`*3<node>`)
 work, but other nodes can't connect in. To allow that, the node needs a tunnel
 to a host that has a public address.
 
+## Node files
+
+Each node is described by one file, such as [nodes/41759.toml](nodes/41759.toml):
+its number, its radio's channel, how to watch it, and what people can have it
+do. The commands most nodes share are in [commands.toml](commands.toml). Copy
+them and set yours:
+
+```sh
+sudo install -d /etc/scanner/nodes
+sudo install -m 644 commands.toml /etc/scanner/
+sudo install -m 644 nodes/41759.toml /etc/scanner/nodes/
+```
+
+Everything reads these files:
+
+- `scanner serve --node /etc/scanner/nodes` for the Node page. With several
+  nodes, the page has a link to each.
+- `scanner node render /etc/scanner/nodes --out /etc/asterisk/custom` writes
+  the functions that can be keyed and the dialplan for one-time codes. Run it
+  again after a change, then `sudo asterisk -rx "dialplan reload"` and
+  `sudo asterisk -rx "module reload app_rpt.so"`.
+- `scanner node request`, which answers the nodes' Asterisk through
+  `scanner-node.socket`: one-time codes, and counts for the spoken report. It
+  works while `scanner serve` is stopped. Set the paths in
+  `scanner-node@.service`, then:
+
+```sh
+sudo install -m 755 node-ctl node-report /usr/local/bin/
+sudo install -m 644 scanner-node.socket scanner-node@.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now scanner-node.socket
+```
+
+### From the separate files
+
+Before node files, a scanner had one node, set up with `--allstar-node`,
+`--ami`, `--ami-user`, `--node-names` and `--node-commands`, and two sockets.
+Take those options out of the scanner's unit and add `--node`. The history in
+`node.sqlite` moves to `node-<number>.sqlite` by itself. With the steps above
+and in [otp/README.md](otp/README.md) done, remove what they replace, once
+`node-ctl lock` has taken over from `radio-otp lock`:
+
+```sh
+sudo systemctl disable --now scanner-node-code.socket scanner-stats.socket
+sudo rm /etc/systemd/system/scanner-{node-code,stats}{.socket,@.service} \
+  /etc/scanner-node-commands.toml /usr/local/bin/radio-otp \
+  /etc/asterisk/custom/radio-otp-lock.conf \
+  /etc/asterisk/custom/{rpt,extensions}/radio-otp.conf
+```
+
 ## Node page
 
-With `--allstar-node`, the web UI gets a **Node** page: whether the node is
-transmitting or receiving and which link the audio comes from, the nodes it
-is linked to, and how often it has been on the air (history in
-`node.sqlite` in `--out`, kept 90 days). The scanner reads it over the
+With `[ami]` in a node's file, the web UI's **Node** page shows whether the
+node is transmitting or receiving and which link the audio comes from, the
+nodes it is linked to, and how often it has been on the air (history in
+`node-<number>.sqlite` in `--out`, kept 90 days). The scanner reads it over the
 Asterisk Manager Interface, as a user that can only read events.
 
 In `/etc/asterisk/manager.conf`, turn AMI on (loopback only) and add the
@@ -86,10 +135,8 @@ scanner's `--out` folder, `~/out/.env`:
 SCANNER_AMI_SECRET=<the same string>
 ```
 
-and add `--allstar-node 41759` (the node number) to `scanner serve` (`--ami` and
-`--ami-user` default to `127.0.0.1:5038` and `scanner`). For callsigns and
-locations of linked nodes, give it the AllStarLink node list with
-`--node-names`; it is read again when it changes, so a daily timer can
+For callsigns and locations of linked nodes, `names` in `[ami]` is the
+AllStarLink node list; it is read again when it changes, so a daily timer can
 refresh it:
 
 ```sh
@@ -101,32 +148,19 @@ catches up when it comes back.
 
 ## Spoken reports
 
-`node-report network` speaks the host's addresses, whether the internet and
-the public page are up, and its uptime. `node-report scanner` speaks the
-busiest frequencies of the last 3 hours by talk time with their QSOs, the
+`node-report <node> network` speaks the host's addresses, whether the internet
+and the public page are up, and its uptime. `node-report <node> scanner` speaks
+the busiest frequencies of the last 3 hours by talk time with their QSOs, the
 calls and packets heard, and how long the scanner has been running. Add
-`--text` to print one instead.
-
-The counts come from `scanner stats`, run as the scanner's user by a socket
-unit, so Asterisk needs no access to the recordings. Set the paths, the node's
-frequency and the config in `scanner-stats@.service`, then:
+`--text` to print one instead. They are commands in `commands.toml`, and the
+counts come through `scanner-node.socket`, so Asterisk needs no access to the
+recordings. Speech needs:
 
 ```sh
 sudo apt install --no-install-recommends libttspico-utils sox
-sudo install -m 755 node-report /usr/local/bin/
-sudo install -m 644 scanner-stats.socket scanner-stats@.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now scanner-stats.socket
 ```
 
-and in the node's `[functions]`:
-
-```ini
-81 = cmd,/usr/local/bin/node-report network
-82 = cmd,/usr/local/bin/node-report scanner
-83 = cmd,/usr/local/bin/node-report phone
-```
-
-`node-report phone` is for a site whose internet is an Android phone tethered
+`node-report <node> phone` is for a site whose internet is an Android phone tethered
 by USB to an OpenWrt router. It speaks the phone's battery, charging state,
 temperature (Celsius), LTE signal and uptime. `phone-status` gets them with adb
 on the router, over ssh, so it needs:
@@ -187,11 +221,10 @@ them off. See [winlink/README.md](winlink/README.md).
 
 ## Commands and one-time codes
 
-`node-commands.toml` lists what people can have the node do. With `scanner
-serve --node-commands`, those given a command get a button for it on the Node
-page. Over the air, commands that link nodes, turn packet mode on or make phone
-calls can require a one-time code, which people set up on their Account page.
-See [otp/README.md](otp/README.md).
+`commands.toml` lists what people can have the nodes do. Those given a command
+get a button for it on the Node page. Over the air, commands that link nodes,
+turn packet mode on or make phone calls can require a one-time code, which
+people set up on their Account page. See [otp/README.md](otp/README.md).
 
 ## Voice assistant
 

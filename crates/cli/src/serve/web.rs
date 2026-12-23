@@ -79,12 +79,6 @@ impl Web {
             .map(|h| h.parse())
             .transpose()
             .context("--client-ip-header")?;
-        state.node_commands = o
-            .node_commands
-            .as_deref()
-            .map(|p| scanner_web::commands::Commands::load(p).map(Arc::new))
-            .transpose()
-            .map_err(|e| anyhow::anyhow!("--node-commands: {e}"))?;
         state.spectrum = web.spectrum.clone();
         state.channels = channels.list.clone();
         state.settings = Some(channels.settings.clone());
@@ -120,12 +114,11 @@ impl Web {
         }
         state.stored = stored;
         state.time_zone = o.time_zone.clone();
-        if let Some(n) = &o.node {
-            state.node = Some(
-                scanner_web::node::NodeMonitor::start(n.clone())
-                    .context("starting the AllStarLink node monitor")?,
-            );
-            eprintln!("AllStarLink node {} over AMI at {}", n.node, n.ami);
+        for file in &o.nodes {
+            let node = scanner_web::node::Node::start(file.clone(), o.out)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            eprintln!("AllStarLink node {}", file.number);
+            state.nodes.push(Arc::new(node));
         }
         let eg = Arc::new(scanner_web::egress::Egress::new(
             o.anon_egress_bytes,

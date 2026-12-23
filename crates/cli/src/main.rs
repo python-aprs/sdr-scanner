@@ -33,7 +33,7 @@ mod admin;
 mod dmr_ids;
 mod kiss;
 mod nets;
-mod node_code;
+mod node;
 mod outputs;
 #[cfg_attr(not(feature = "sdrplay"), allow(dead_code))]
 mod pulse;
@@ -86,10 +86,9 @@ enum Cmd {
     /// the busiest frequencies with their QSOs, and how many calls and
     /// packets.
     Stats(stats::StatsArgs),
-    /// Check a one-time code and node command (digits on stdin) and run the
-    /// command: what the node's dialplan asks through a systemd socket (see
-    /// tools/allstar/otp).
-    NodeCode(node_code::NodeCodeArgs),
+    /// AllStarLink nodes: write their Asterisk configuration, and answer
+    /// their Asterisk (see tools/allstar).
+    Node(node::NodeArgs),
     /// Sweep the SDRplay radio's gain over the profile's band and suggest
     /// gain and detection thresholds for `serve`.
     Calibrate(CalibrateArgs),
@@ -275,30 +274,13 @@ struct ServeArgs {
     /// keep it on loopback. Off by default.
     #[arg(long)]
     feed: Option<std::net::SocketAddr>,
-    /// Show this AllStarLink node (its number, as in rpt.conf) on the web
-    /// UI's Node page: when it transmits, what it's linked to, and its
-    /// history. Read over the Asterisk Manager Interface (--ami), as
-    /// --ami-user, whose secret is SCANNER_AMI_SECRET in the environment or
-    /// in a `.env` file in --out. Off by default.
-    #[arg(long, value_name = "NODE")]
-    allstar_node: Option<String>,
-    /// Asterisk Manager Interface address, for --allstar-node.
-    #[arg(long, default_value = "127.0.0.1:5038")]
-    ami: String,
-    /// AMI user, for --allstar-node. It needs `read = call` in manager.conf
-    /// and nothing else.
-    #[arg(long, default_value = "scanner")]
-    ami_user: String,
-    /// AllStarLink node list (`node|callsign|description|location` lines,
-    /// such as https://allmondb.allstarlink.org/), to name the nodes on the
-    /// Node page.
-    #[arg(long, value_name = "FILE")]
-    node_names: Option<PathBuf>,
-    /// What people can have the node do (see
-    /// tools/allstar/node-commands.toml): buttons on the Node page and, with
-    /// one-time codes, commands over the air. Off by default.
-    #[arg(long, value_name = "FILE")]
-    node_commands: Option<PathBuf>,
+    /// Look after an AllStarLink node: the web UI's Node page shows what it
+    /// is doing and gives it commands. A node's file, or a folder of them,
+    /// such as tools/allstar/nodes; may be repeated. The secret of the AMI
+    /// user in it is SCANNER_AMI_SECRET in the environment or in a `.env`
+    /// file in --out.
+    #[arg(long, value_name = "PATH")]
+    node: Vec<PathBuf>,
     /// Accounts database (default: auth.sqlite in --out).
     #[arg(long)]
     auth_db: Option<PathBuf>,
@@ -624,7 +606,7 @@ fn main() -> Result<()> {
         Cmd::DmrIds(a) => dmr_ids::run(a),
         Cmd::Nets(a) => nets::run(a),
         Cmd::Stats(a) => stats::run(a),
-        Cmd::NodeCode(a) => node_code::run(a),
+        Cmd::Node(a) => node::run(a),
         Cmd::Calibrate(a) => calibrate(a),
         Cmd::Pulse(a) => pulse_watch(a),
         Cmd::Serve(a) => {
@@ -657,25 +639,8 @@ fn main() -> Result<()> {
                         .with_context(|| format!("--http {s:?} is not an address"))?,
                 ),
             };
-            let node = match &a.allstar_node {
-                None => None,
-                Some(n) => Some(scanner_web::node::NodeOptions {
-                    node: n.trim().to_string(),
-                    ami: a.ami.clone(),
-                    user: a.ami_user.clone(),
-                    secret: scanner_web::node::secret_from_env(&a.tuning.out).with_context(
-                        || {
-                            format!(
-                                "--allstar-node needs the AMI secret in {} (environment or {})",
-                                scanner_web::node::SECRET_VAR,
-                                a.tuning.out.join(".env").display()
-                            )
-                        },
-                    )?,
-                    db: a.tuning.out.join(scanner_web::node::FILE),
-                    names: a.node_names.clone(),
-                }),
-            };
+            let nodes = scanner_web::node::file::NodeFile::load_all(&a.node)
+                .map_err(|e| anyhow::anyhow!("--node: {e}"))?;
             serve::serve(serve::ServeOptions {
                 source: a.source,
                 sdrplay,
@@ -693,7 +658,6 @@ fn main() -> Result<()> {
                     .unwrap_or_else(|| a.tuning.out.join("auth.sqlite")),
                 insecure_cookies: a.insecure_cookies,
                 client_ip_header: a.client_ip_header,
-                node_commands: a.node_commands,
                 transcribe_model: a.transcribe_model.clone(),
                 summary_model: a.summary_model.clone(),
                 time_zone: a
@@ -714,7 +678,7 @@ fn main() -> Result<()> {
                     .map(|s| std::time::Duration::from_secs_f64(s.max(0.5))),
                 kiss: a.kiss,
                 feed: a.feed,
-                node,
+                nodes,
             })
         }
         Cmd::Config {

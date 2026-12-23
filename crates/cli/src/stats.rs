@@ -17,23 +17,23 @@ const MARGIN_NS: i64 = 3 * 3600 * 1_000_000_000;
 pub struct StatsArgs {
     /// Recordings folder (serve's --out).
     #[arg(long, default_value = "out")]
-    out: PathBuf,
+    pub out: PathBuf,
     /// Count the last this many hours.
     #[arg(long, default_value_t = 3.0)]
-    hours: f64,
+    pub hours: f64,
     /// List this many of the busiest frequencies.
     #[arg(long, default_value_t = 3)]
-    top: usize,
+    pub top: usize,
     /// Leave out a frequency (MHz), such as a node's own. May be repeated.
     #[arg(long)]
-    exclude: Vec<f64>,
+    pub exclude: Vec<f64>,
     /// Band-profile config file, to count a repeater's input and output as
     /// one. Without it only frequencies heard carrying the same audio are.
     #[arg(long)]
-    config: Option<PathBuf>,
+    pub config: Option<PathBuf>,
     /// Profile to use (default: every profile in the file).
     #[arg(long)]
-    profile: Option<String>,
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]

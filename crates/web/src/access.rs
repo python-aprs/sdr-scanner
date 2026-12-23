@@ -87,13 +87,17 @@ impl AppState {
     /// The permissions this scanner knows.
     pub(crate) fn catalog(&self) -> Vec<perm::Info> {
         let mut list = perm::catalog();
-        if let Some(c) = &self.node_commands {
-            // After the Node tab's own.
-            let at = list
-                .iter()
-                .rposition(|p| p.section == "Node")
-                .map_or(0, |i| i + 1);
-            list.splice(at..at, c.catalog());
+        // After the Node tab's own.
+        let mut at = list
+            .iter()
+            .rposition(|p| p.section == "Node")
+            .map_or(0, |i| i + 1);
+        for info in self.nodes.iter().flat_map(|n| n.file.catalog()) {
+            // One permission for the same command on every node.
+            if !list.iter().any(|p| p.key == info.key) {
+                list.insert(at, info);
+                at += 1;
+            }
         }
         list
     }

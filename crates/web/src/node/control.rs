@@ -14,24 +14,17 @@ const SETUP_NS: i64 = 15 * 60 * 1_000_000_000;
 /// Secrets shown but not yet confirmed, by account, and when.
 pub type PendingCodes = Arc<Mutex<HashMap<i64, ([u8; 20], i64)>>>;
 
-impl AppState {
-    fn commands(&self) -> Result<Arc<commands::Commands>, ApiError> {
-        self.node_commands.clone().ok_or(ApiError(
-            StatusCode::NOT_FOUND,
-            "this scanner has no node commands".into(),
-        ))
-    }
-}
-
 /// The commands this caller may give.
 pub(crate) async fn list_commands(
     State(s): State<AppState>,
     headers: HeaderMap,
+    UrlQuery(which): UrlQuery<Which>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let c = s.caller(&headers).await?;
-    let cmds = s.commands()?;
+    let node = s.node(which.node.as_deref())?;
     Ok(Json(
-        cmds.iter()
+        node.file
+            .commands()
             .filter(|x| c.signed_in() && c.has(&x.permission()))
             .map(|x| {
                 serde_json::json!({
@@ -42,7 +35,7 @@ pub(crate) async fn list_commands(
                     "dtmf": x.dtmf,
                     "open": x.open,
                     "confirm": x.confirm,
-                    "web": !x.run.is_empty(),
+                    "web": x.runs(),
                 })
             })
             .collect(),
@@ -63,10 +56,11 @@ pub(crate) async fn give_command(
     client: Client,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
+    UrlQuery(which): UrlQuery<Which>,
     Json(req): Json<Give>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let c = s.caller(&headers).await?;
-    let cmds = s.commands()?;
+    let node = s.node(which.node.as_deref())?;
     // It keys a transmitter: someone has to answer for it, whatever visitors
     // have been given.
     if !c.signed_in() {
@@ -76,25 +70,29 @@ pub(crate) async fn give_command(
         ));
     }
     c.require_write(&format!("node.run.{id}"), &headers)?;
-    let cmd = cmds
-        .get(&id)
+    let cmd = node
+        .file
+        .command(&id)
         .ok_or(ApiError(StatusCode::NOT_FOUND, "no such command".into()))?;
-    let argv = cmds.argv(cmd, req.arg.trim()).ok_or(ApiError(
+    let argv = node.file.argv(cmd, req.arg.trim()).ok_or(ApiError(
         StatusCode::BAD_REQUEST,
         match &cmd.arg {
-            _ if cmd.run.is_empty() => "that one works only over the air".into(),
+            _ if !cmd.runs() => "that one works only over the air".into(),
             Some(a) => format!("{a}: digits only").into(),
             None => "this command takes no number".into(),
         },
     ))?;
     // One at a time, so a row of clicks doesn't pile up on the node.
-    let _turn = s.node_turn.try_lock().map_err(|_| {
+    let _turn = node.turn.try_lock().map_err(|_| {
         ApiError(
             StatusCode::CONFLICT,
             "the node is busy with another command; try again in a moment".into(),
         )
     })?;
-    let what = commands::describe(cmd, req.arg.trim());
+    let mut what = commands::describe(cmd, req.arg.trim());
+    if s.nodes.len() > 1 {
+        what += &format!(" on {}", node.file.number);
+    }
     s.audit(&c, "node_command", &what, &client);
     let failed = |why: String| {
         eprintln!("node command {what}: {why}");
@@ -141,7 +139,7 @@ pub(crate) async fn my_codes(
     State(s): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.commands()?;
+    s.node(None)?;
     let (_, me, auth) = holder(&s, &headers).await?;
     let codes = blocking(move || auth.code_status(me.user_id).map_err(auth_err)).await?;
     Ok(Json(serde_json::json!({ "codes": codes })))
@@ -172,7 +170,7 @@ pub(crate) async fn start_codes(
     headers: HeaderMap,
     Json(req): Json<WithPassword>,
 ) -> Result<Response, ApiError> {
-    let cmds = s.commands()?;
+    let node = s.node(None)?;
     let (c, me, auth) = holder(&s, &headers).await?;
     c.require_csrf(&headers)?;
     if let Err(resp) =
@@ -188,7 +186,7 @@ pub(crate) async fn start_codes(
         p.insert(me.user_id, (secret, now));
     }
     let key = otp::base32(&secret);
-    let name = percent(cmds.name());
+    let name = percent(&node.file.name);
     let uri = format!(
         "otpauth://totp/{name}:{}?secret={key}&issuer={name}",
         percent(&me.username)

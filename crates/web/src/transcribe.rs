@@ -39,25 +39,7 @@ const LOOKBACK_NS: i64 = 2 * 3600 * 1_000_000_000;
 /// `MISTRAL_API_KEY` from the environment, else from `<dir>/.env`
 /// (`KEY=value` lines, `export` and quotes allowed).
 pub fn key_from_env(dir: &Path) -> Option<String> {
-    var_from_env(dir, "MISTRAL_API_KEY")
-}
-
-/// `name` from the environment, else from `<dir>/.env` (`KEY=value` lines,
-/// `export` and quotes allowed).
-pub fn var_from_env(dir: &Path, name: &str) -> Option<String> {
-    if let Ok(k) = std::env::var(name)
-        && !k.trim().is_empty()
-    {
-        return Some(k.trim().to_string());
-    }
-    let text = std::fs::read_to_string(dir.join(".env")).ok()?;
-    text.lines().find_map(|l| {
-        let l = l.trim();
-        let l = l.strip_prefix("export ").unwrap_or(l);
-        let v = l.strip_prefix(name)?.trim_start().strip_prefix('=')?.trim();
-        let v = v.trim_matches(|c| c == '"' || c == '\'');
-        (!v.is_empty()).then(|| v.to_string())
-    })
+    crate::var_from_env(dir, "MISTRAL_API_KEY")
 }
 
 enum Job {

@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Speak a status report on an AllStarLink node.
 
-    node-report network          addresses, internet, public page, uptime
-    node-report scanner          what the scanner heard in the last hours
-    node-report phone            the tethered phone's battery and signal
-    node-report <any> --text     print the words instead
+    node-report <node> network          addresses, internet, public page, uptime
+    node-report <node> scanner          what the scanner heard in the last hours
+    node-report <node> phone            the tethered phone's battery and signal
+    node-report <node> <any> --text     print the words instead
 
-Meant for DTMF functions in rpt.conf (`cmd`), so it runs as asterisk. The
-scanner's counts come from `scanner stats` over a socket, as asterisk can't
-read the recordings (see scanner-stats.socket), and the phone's state likewise comes
-from `phone-status`, as asterisk has no login on the router. Speech is pico2wave: it
+Meant for DTMF functions (`cmd` in rpt.conf), so it runs as asterisk. The
+scanner's counts come over a socket, as asterisk can't read the recordings
+(see scanner-node.socket), and the phone's state likewise comes from `phone-status`, as asterisk has no login on the router. Speech is pico2wave: it
 takes half a second of CPU. Piper took 36 s of it and starved the scanner.
 """
 
@@ -24,8 +23,7 @@ import tempfile
 import time
 import urllib.request
 
-NODE = os.environ.get("NODE", "41759")
-STATS = "/run/scanner-stats.sock"
+SCANNER = "/run/scanner-node.sock"
 PHONE = "/run/phone-status.sock"
 STATUS = "http://127.0.0.1:8080/api/v1/status"
 SITE = "https://sdr.python-aprs.org/"
@@ -65,16 +63,18 @@ def call_sign(name):
     return m and spell(m.group())
 
 
-def ask(path):
-    """The JSON report a socket unit gives."""
+def ask(path, request=""):
+    """The JSON a socket unit answers."""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(20)
         s.connect(path)
+        if request:
+            s.sendall(request.encode() + b"\n")
         with s.makefile() as f:
             return json.load(f)
 
 
-def network():
+def network(node):
     words = ["Network report."]
     for link in json.loads(run("ip", "-j", "-4", "addr", "show", "up")):
         name = link["ifname"]
@@ -104,10 +104,10 @@ def network():
     return " ".join(words)
 
 
-def scanner():
+def scanner(node):
     words = []
     try:
-        st = ask(STATS)
+        st = ask(SCANNER, f"stats {node}")
         words.append(f"Scanner report, last {st['hours']:g} hours.")
         for b in st["top"]:
             name = call_sign(b["name"])
@@ -127,7 +127,7 @@ def scanner():
     return " ".join(words)
 
 
-def phone():
+def phone(node):
     try:
         st = ask(PHONE)
         if "error" in st:
@@ -150,22 +150,23 @@ def phone():
         return "Phone report not available."
 
 
-def speak(text):
+def speak(node, text):
     with tempfile.TemporaryDirectory(prefix="node-report-") as d:
         subprocess.run(["pico2wave", "-l", "en-US", "-w", f"{d}/speech.wav", text], check=True)
         subprocess.run(
             ["sox", f"{d}/speech.wav", "-r", "8000", "-c", "1", "-t", "ul", f"{d}/r.ulaw", "gain", "-n", "-4"],
             check=True, stderr=subprocess.DEVNULL,
         )
-        run("/usr/sbin/asterisk", "-rx", f"rpt localplay {NODE} {d}/r")
+        run("/usr/sbin/asterisk", "-rx", f"rpt localplay {node} {d}/r")
         # 8000 bytes a second; it starts once the channel is clear.
         time.sleep(os.path.getsize(f"{d}/r.ulaw") / 8000 + REST)
 
 
 def main():
-    report = {"network": network, "scanner": scanner, "phone": phone}[sys.argv[1]]
+    node = sys.argv[1]
+    report = {"network": network, "scanner": scanner, "phone": phone}[sys.argv[2]]
     if "--text" in sys.argv:
-        print(report())
+        print(report(node))
         return
     with open("/tmp/node-report.lock", "w") as lock:
         try:
@@ -173,7 +174,7 @@ def main():
         except BlockingIOError:
             return  # one is playing, or just has
         os.nice(19)
-        speak(report())
+        speak(node, report(node))
 
 
 if __name__ == "__main__":

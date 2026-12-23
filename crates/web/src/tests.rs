@@ -1983,6 +1983,11 @@ const CLOSED: Public = Public {
     audio: false,
 };
 
+fn a_node(commands: &str) -> Arc<node::Node> {
+    let file = node::file::NodeFile::of(commands).unwrap();
+    Arc::new(node::Node::new(file, None))
+}
+
 /// Every route that isn't open to all, with the permissions of which any
 /// one lets a caller in, and none of the others do. A new route must be
 /// added here.
@@ -1992,7 +1997,7 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
     // Without the number it takes, it is refused and nothing runs.
     let commands =
         r#"command = [{id = "say", label = "Say", arg = "Number", run = ["/bin/false", "{N}"]}]"#;
-    state.node_commands = Some(Arc::new(commands::Commands::parse(commands).unwrap()));
+    state.nodes = vec![a_node(commands)];
     let names = &[
         perm::CHANNELS_VIEW,
         perm::LIVE_VIEW,
@@ -2560,7 +2565,7 @@ async fn node_commands_need_their_own_permission() {
         "#,
         out.display()
     );
-    state.node_commands = Some(Arc::new(commands::Commands::parse(&toml).unwrap()));
+    state.nodes = vec![a_node(&toml)];
     let auth = state.auth.clone().unwrap();
     let edit = accounts::GroupEdit {
         permissions: Some(vec!["node.run.say".into()]),
@@ -2637,12 +2642,61 @@ async fn node_commands_need_their_own_permission() {
 }
 
 #[tokio::test]
+async fn a_command_goes_to_the_node_it_is_for() {
+    let (dir, mut state, _, token) = setup(Public::default());
+    let out = dir.path().join("said");
+    let node = |n: &str, own: &str| {
+        let text = format!(
+            r#"
+            number = "{n}"
+            [[command]]
+            id = "say"
+            label = "Say"
+            run = ["/bin/sh", "-c", "echo {{node}} >> {0}"]
+            {own}
+            "#,
+            out.display()
+        );
+        Arc::new(node::Node::new(
+            node::file::NodeFile::parse_alone(&text).unwrap(),
+            None,
+        ))
+    };
+    let own = "[[command]]\nid = \"own\"\nlabel = \"Own\"\nrun = [\"/bin/true\"]";
+    state.nodes = vec![node("2000", ""), node("2001", own)];
+    let ask = |method: &str, path: &str| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/node/commands{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    for (path, want) in [
+        ("/say", StatusCode::OK),
+        ("/say?node=2001", StatusCode::OK),
+        ("/own?node=2001", StatusCode::OK),
+        ("/own", StatusCode::NOT_FOUND),
+        ("/say?node=2002", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(send(&state, ask("POST", path)).await.status, want, "{path}");
+    }
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "2000\n2001\n");
+    let list = send(&state, ask("GET", "?node=2001")).await.json();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    // One box to tick for a command both have.
+    let keys: Vec<String> = state.catalog().into_iter().map(|p| p.key).collect();
+    assert_eq!(keys.iter().filter(|k| *k == "node.run.say").count(), 1);
+}
+
+#[tokio::test]
 async fn codes_are_set_up_with_the_password_and_a_right_code() {
     let (_dir, mut state, _, token) = setup(Public::default());
-    state.node_commands = Some(Arc::new(
-        commands::Commands::parse(include_str!("../../../tools/allstar/node-commands.toml"))
-            .unwrap(),
-    ));
+    state.nodes = vec![Arc::new(node::Node::new(
+        node::file::NodeFile::shipped(),
+        None,
+    ))];
     let r = login(&state, "masen", PASSWORD).await;
     let csrf = r.json()["csrf_token"].as_str().unwrap().to_string();
     let cookie = r.cookie().unwrap();

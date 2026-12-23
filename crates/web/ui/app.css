@@ -659,6 +659,9 @@ a.chip:hover { border-color: var(--accent); text-decoration: none; }
 }
 
 /* ---------- node ---------- */
+.node-others { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 12px; }
+.node-others[hidden] { display: none; }
+.node-others a[aria-current] { color: var(--text); font-weight: 650; text-decoration: none; }
 .node-state { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .node-pill { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; font-size: 17px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
 .node-pill i { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }

@@ -1,4 +1,4 @@
-"""voice-agent against a stand-in Mistral, scanner, radio-otp and USRP channel."""
+"""voice-agent against a stand-in Mistral, scanner, node-ctl and USRP channel."""
 
 import base64
 import importlib.machinery
@@ -724,20 +724,21 @@ def test_only_real_nodes(va, world):
 
 
 def test_actions_are_in_the_nodes_commands(va):
-    table = tomllib.loads((HERE / "../node-commands.toml").read_text())["command"]
+    table = tomllib.loads((HERE / "../commands.toml").read_text())["command"]
 
     def find(digits):
         for c in table:
             stem = c.get("dtmf", "-").rstrip("NX")
             if digits == stem or ("arg" in c and digits.startswith(stem)):
-                return [w.replace("{N}", digits[len(stem) :]) for w in c.get("run", ["dialplan"])]
+                words = [c["rpt"].replace(",", " "), "{N}"] if "rpt" in c else c.get("run", ["-"])
+                return " ".join(words).replace("{N}", digits[len(stem) :]).strip()
 
     got = {a: find(c[0].format(node="2000")) for a, c in va.ACTIONS.items()}
-    assert got["link"][-1] == "rpt cmd 41759 ilink 3 2000"
-    assert got["monitor"][-1] == "rpt cmd 41759 ilink 2 2000"
-    assert got["unlink"][-1] == "rpt cmd 41759 ilink 1 2000"
-    assert got["identify"][-1] == "rpt cmd 41759 status 11"
-    assert got["phone_report"][-1] == "phone"
+    assert got["link"] == "ilink 3 2000"
+    assert got["monitor"] == "ilink 2 2000"
+    assert got["unlink"] == "ilink 1 2000"
+    assert got["identify"] == "status 11"
+    assert got["phone_report"].endswith(" phone")
     assert all(got.values())
 
 

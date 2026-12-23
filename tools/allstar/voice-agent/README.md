@@ -18,7 +18,7 @@ or after an hour.
 
 ```
 radio ── node 41759 ══ link ══ node 1997 (chan_usrp) ── voice-agent ── Mistral
-                                                          │   └─ radio-otp (actions)
+                                                          │   └─ node-ctl (actions)
                                                           └─ scanner's web API (questions)
 ```
 
@@ -95,19 +95,19 @@ off, or delete rows from `conversations` and `people`.
 ## Actions need a one-time code
 
 The assistant reads the action back and asks for a code from
-[radio-otp](../otp/README.md), which you read out: "one two three, four five
+[node-ctl](../otp/README.md), which you read out: "one two three, four five
 six". The chat model can only propose an action. The program words the
-read-back, takes the code from the next over, and gives both to `radio-otp
-check`, so a model that misheard or was talked into something can't run it.
+read-back, takes the code from the next over, and gives both to `node-ctl
+code`, so a model that misheard or was talked into something can't run it.
 The model never sees a code, not even one read out when no action is waiting,
 and an answer in which it asks for a code or says one was refused isn't sent.
-All of radio-otp's rules hold, including the
+All of node-ctl's rules hold, including the
 lockout after 5 wrong codes, which also counts misheard ones.
 
 - "Cancel" drops the action, as do two minutes without a code.
 - As with DTMF, everyone hears the code. It is used up at once, unless it was
   misheard: then it stays good for up to a minute, so read out a new one.
-- The actions are in `ACTIONS` in `voice-agent` and in `node-commands.toml`. The
+- The actions are in `ACTIONS` in `voice-agent` and in `commands.toml`. The
   code's owner needs the permission for the one they ask for.
   The phone patch isn't one: key `*88`, the code, `7` and the digit.
 
@@ -117,7 +117,7 @@ permission `node.run.voice-on`.
 
 ## Install
 
-Needs radio-otp, `sox`, `libttspico-utils` and `load = chan_usrp.so` in
+Needs node-ctl, `sox`, `libttspico-utils` and `load = chan_usrp.so` in
 `modules.conf`.
 
 ```sh
@@ -128,8 +128,8 @@ sudo install -m 600 deploy/env.example /etc/voice-agent/env    # then fill in th
 sudo install -m 440 deploy/sudoers /etc/sudoers.d/voice-agent
 sudo install -m 644 deploy/voice-agent.service /etc/systemd/system/
 sudo install -m 644 deploy/voice-agent.conf /etc/asterisk/custom/rpt/
-sudo install -m 644 ../node-commands.toml /etc/scanner-node-commands.toml
-sudo install -m 644 ../otp/rpt.conf /etc/asterisk/custom/rpt/radio-otp.conf
+sudo install -m 644 ../commands.toml /etc/scanner/
+sudo ~/sdr-scanner/target/release/scanner node render /etc/scanner/nodes --out /etc/asterisk/custom
 sudo install -m 755 ../winlink/deploy/packet-mode /usr/local/bin/
 sudo systemctl daemon-reload
 ```

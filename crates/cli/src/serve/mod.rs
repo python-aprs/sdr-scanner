@@ -143,8 +143,6 @@ pub struct ServeOptions<'a> {
     pub insecure_cookies: bool,
     /// Header with the visitor's address, from a proxy on this machine.
     pub client_ip_header: Option<String>,
-    /// What people can have the AllStarLink node do.
-    pub node_commands: Option<PathBuf>,
     /// Mistral model for transcripts (on when there's an API key).
     pub transcribe_model: String,
     /// Mistral chat model for QSO summaries.
@@ -171,8 +169,8 @@ pub struct ServeOptions<'a> {
     pub kiss: Option<std::net::SocketAddr>,
     /// Take a node's key state and audio on this address (see [`feed`]).
     pub feed: Option<std::net::SocketAddr>,
-    /// Watch an AllStarLink node over AMI for the web UI's Node page.
-    pub node: Option<scanner_web::node::NodeOptions>,
+    /// The AllStarLink nodes to look after.
+    pub nodes: Vec<scanner_web::node::file::NodeFile>,
 }
 
 pub fn serve(o: ServeOptions) -> Result<()> {

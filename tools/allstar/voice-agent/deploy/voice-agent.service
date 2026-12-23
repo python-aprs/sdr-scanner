@@ -19,6 +19,6 @@ ExecStopPost=-+/usr/sbin/asterisk -rx "rpt cmd 41759 ilink 1 1997"
 # A session has an end even if someone keeps it busy.
 RuntimeMaxSec=1h
 TimeoutStopSec=20
-# No PrivateTmp or NoNewPrivileges: node-report, started through radio-otp,
-# hands Asterisk a file in /tmp, and radio-otp runs through sudo.
+# No PrivateTmp or NoNewPrivileges: node-report, started through node-ctl,
+# hands Asterisk a file in /tmp, and node-ctl runs through sudo.
 ProtectHome=yes

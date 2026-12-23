@@ -47,26 +47,27 @@ function shortDay(d) {
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(d);
 }
 
-/** Buttons for the commands this person may give the node; hidden when
- * there are none. */
-function commandsPanel() {
+/** Buttons for the commands this person may give `node` (null: the first);
+ * hidden when there are none. */
+function commandsPanel(node) {
   const body = h('div', { class: 'node-commands' });
   const said = h('p', { role: 'status', class: 'node-said' });
   const el = h('section', { class: 'panel', hidden: true },
     h('div', { class: 'panel-head' }, h('h2', {}, 'Commands'), helpLink('codes')), body, said);
+  const which = node ? `?node=${node}` : '';
   const say = (cls, text) => { said.className = `node-said ${cls}`; said.textContent = text; };
   const give = async (c, arg) => {
     const what = arg ? `${c.label}: ${arg}` : c.label;
     say('muted', `${what}…`);
     for (const b of body.querySelectorAll('button')) b.disabled = true;
     try {
-      const r = await api(`/node/commands/${c.id}`, { method: 'POST', body: { arg } });
+      const r = await api(`/node/commands/${c.id}${which}`, { method: 'POST', body: { arg } });
       say('ok', r.done ? `${what}: sent.` : `${what}: started, still going.`);
     } catch (ex) { say('error', `${what}: ${ex.message}`); } finally {
       for (const b of body.querySelectorAll('button')) b.disabled = false;
     }
   };
-  api('/node/commands').then((all) => {
+  api(`/node/commands${which}`).then((all) => {
     if (!all.length) return;
     const withNumber = all.filter((c) => c.web && c.arg), plain = all.filter((c) => c.web && !c.arg);
     // Commands that take the same kind of number share its box.
@@ -101,10 +102,13 @@ function commandButton(c, act) {
   return b;
 }
 
-function viewNode(root) {
+/** The node of #/node?node=2000, else the scanner's first. */
+function viewNode(root, params) {
+  const picked = params.get('node');
+  const others = h('nav', { class: 'node-others', 'aria-label': 'Nodes', hidden: true });
   const title = h('h1', {}, 'Node');
   const sub = h('span', { class: 'muted' });
-  root.append(h('div', { class: 'page-title' }, title, helpLink('node'), sub));
+  root.append(h('div', { class: 'page-title' }, title, helpLink('node'), sub), others);
   const onAir = h('div', { class: 'node-state', role: 'status', 'aria-live': 'polite' });
   const stats = h('div', { class: 'stats' });
   const linksBody = h('tbody');
@@ -120,7 +124,7 @@ function viewNode(root) {
   const panel = (name, ...kids) => h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, name)), ...kids);
   const table = (cls, heads, body) => h('div', { class: 'table-wrap' }, h('table', { class: `node-table node-${cls} stack` },
     h('thead', {}, h('tr', {}, heads.map((t) => h('th', { class: /^(Length|Overs|Talk|Linked)/.test(t) ? 'num' : null }, t)))), body));
-  root.append(onAir, commandsPanel(), stats,
+  root.append(onAir, commandsPanel(picked), stats,
     h('div', { class: 'grid node-grid' },
       panel('Linked nodes', table('links', ['Node', 'Name', 'Mode', 'Way', 'Linked for', 'Talking'], linksBody), network),
       panel('Activity', h('div', { class: 'node-legend' },
@@ -172,6 +176,9 @@ function viewNode(root) {
     const me = nameOf(n.node);
     title.textContent = `Node ${n.node}`;
     sub.textContent = me ? [me.callsign, me.description].filter(Boolean).join(' · ') : '';
+    others.hidden = data.nodes.length < 2;
+    fill(others, data.nodes.map((x) => h('a', { href: `#/node?node=${x.number}`, 'aria-current': x.number === n.node ? 'page' : null },
+      h('span', { class: 'mono' }, x.number), ` ${x.name}`)));
     let cls, head, detail;
     if (!n.ami) {
       cls = 'off'; head = 'Not connected to the node';
@@ -274,7 +281,7 @@ function viewNode(root) {
     const wantFull = !data || t - lastFull > 30000;
     const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
     try {
-      const r = await api(wantFull ? `/node?day0=${midnight.getTime()}` : '/node?history=false');
+      const r = await api(`/node?${wantFull ? `day0=${midnight.getTime()}` : 'history=false'}${picked ? `&node=${picked}` : ''}`);
       if (stopped) return;
       skew = r.server_ms - Date.now();
       const changed = data && shape(data.now) !== shape(r.now);

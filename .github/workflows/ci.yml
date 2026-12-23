@@ -100,16 +100,16 @@ jobs:
       # test_e2e needs direwolf and takes minutes; it's skipped here.
       - run: uv run --extra test pytest -v
 
-  radio-otp:
-    name: One-time codes (Python)
+  allstar:
+    name: AllStarLink node scripts (Python)
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: tools/allstar/otp
+        working-directory: tools/allstar
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uvx ruff format --line-length 100 --check radio-otp tests
+      - run: uvx ruff format --line-length 100 --check node-ctl tests
       - run: uvx pytest -v tests
 
   voice-agent:

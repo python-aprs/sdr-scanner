@@ -1,7 +1,6 @@
-//! The AllStarLink node next to the scanner, watched over the Asterisk
-//! Manager Interface (AMI): whether it is transmitting or receiving now, the
-//! nodes it is linked to, and a history of both kept in `node.sqlite` in the
-//! recordings folder (`serve --node`).
+//! An AllStarLink node, watched over the Asterisk Manager Interface (AMI):
+//! whether it is transmitting or receiving now, the nodes it is linked to,
+//! and a history of both kept in the recordings folder.
 //!
 //! A thread logs in to AMI with events on, so app_rpt's `RPT_TXKEYED`,
 //! `RPT_RXKEYED` and `RPT_ALINKS` arrive as they change, and asks for
@@ -24,14 +23,8 @@ use rusqlite::{Connection, params};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The history, in the recordings folder.
-pub const FILE: &str = "node.sqlite";
-/// Environment variable (or `.env` line in the recordings folder) with the
-/// AMI user's secret.
-pub const SECRET_VAR: &str = "SCANNER_AMI_SECRET";
 /// History older than this is deleted.
 const KEEP_DAYS: i64 = 90;
 const XSTAT_EVERY: Duration = Duration::from_secs(5);
@@ -45,7 +38,7 @@ const LOCAL: &str = "local";
 /// A link whose connect time moved by more than this reconnected.
 const RELINK_MS: i64 = 30_000;
 
-/// What `serve --node` was given.
+/// What to watch.
 #[derive(Debug, Clone)]
 pub struct NodeOptions {
     /// The node's number, as in rpt.conf.
@@ -54,16 +47,27 @@ pub struct NodeOptions {
     pub ami: String,
     pub user: String,
     pub secret: String,
-    /// The history (normally [`FILE`] in the recordings folder).
+    /// The history (see [`history_file`]).
     pub db: PathBuf,
     /// An AllStarLink node list (`node|callsign|description|location` per
     /// line), for names.
     pub names: Option<PathBuf>,
 }
 
-/// The secret from the environment, or from a `.env` file in `dir`.
-pub fn secret_from_env(dir: &Path) -> Option<String> {
-    transcribe::var_from_env(dir, SECRET_VAR)
+/// Where the node's history is, in the recordings folder. The one from when
+/// a scanner could only have one node becomes the first node's.
+pub(super) fn history_file(out: &Path, node: &str) -> std::io::Result<PathBuf> {
+    let db = out.join(format!("node-{node}.sqlite"));
+    let old = out.join("node.sqlite");
+    if old.exists() && !db.exists() {
+        // What the last run hadn't yet folded in goes along, first.
+        let wal = out.join("node.sqlite-wal");
+        if wal.exists() {
+            std::fs::rename(wal, out.join(format!("node-{node}.sqlite-wal")))?;
+        }
+        std::fs::rename(old, &db)?;
+    }
+    Ok(db)
 }
 
 fn now_ms() -> i64 {
@@ -1061,12 +1065,15 @@ pub(crate) async fn node_status(
     let c = s.caller(&headers).await?;
     c.require(perm::NODE_VIEW)?;
     let dtmf = c.has(perm::DTMF_VIEW);
-    let Some(mon) = s.node.clone() else {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "no AllStarLink node is set up on this scanner".into(),
-        ));
-    };
+    let mon = s.node(p.node.as_deref())?.monitor.clone().ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "this scanner isn't watching that node".into(),
+    ))?;
+    let nodes: Vec<serde_json::Value> = s
+        .nodes
+        .iter()
+        .map(|n| serde_json::json!({ "number": n.file.number, "name": n.file.name }))
+        .collect();
     let limit = p.limit.unwrap_or(100).clamp(1, 500);
     blocking(move || {
         let now = now_ms();
@@ -1121,6 +1128,7 @@ pub(crate) async fn node_status(
             "server_ms": now,
             "history": hist,
             "names": names,
+            "nodes": nodes,
         })))
     })
     .await
@@ -1128,6 +1136,8 @@ pub(crate) async fn node_status(
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct NodeQuery {
+    /// Which node; the first without it.
+    node: Option<String>,
     /// Overs to list (default 100).
     limit: Option<usize>,
     /// Unix ms of the start of the caller's today.
@@ -1305,6 +1315,23 @@ parrot_ena: 0\r\n";
     }
 
     #[test]
+    fn an_old_history_becomes_the_first_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("node.sqlite");
+        let mut m = Monitor::new("1999", Some(open_db(&old).unwrap()));
+        m.event(1_000, &ev("RPT_RXKEYED", "1"));
+        m.event(3_000, &ev("RPT_RXKEYED", "0"));
+        // Not closed, so what it wrote is still in the -wal file.
+        std::mem::forget(m);
+        let first = history_file(dir.path(), "1999").unwrap();
+        let h = history(&open_db(&first).unwrap(), 5_000, 9, 0).unwrap();
+        assert_eq!(h.overs.len(), 1);
+        assert!(!old.exists());
+        let second = history_file(dir.path(), "2000").unwrap();
+        assert!(first != second && !second.exists());
+    }
+
+    #[test]
     fn names_file() {
         let n =
             parse_names("2000|WB6NIL|ASL Public Hub|Los Angeles, CA\nbad line\n1999|KF7HVM||\n");
@@ -1339,7 +1366,7 @@ parrot_ena: 0\r\n";
             ami: addr,
             user: "scanner".into(),
             secret: "pw".into(),
-            db: dir.path().join(FILE),
+            db: dir.path().join("node.sqlite"),
             names: None,
         })
         .unwrap();

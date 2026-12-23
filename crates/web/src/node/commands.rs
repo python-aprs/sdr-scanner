@@ -1,35 +1,20 @@
-//! What people can have the AllStarLink node do: link to another node, go
-//! into packet mode, say its ID. The operator lists the commands in a file
-//! (`--node-commands`, see `tools/allstar/node-commands.toml`), and each has
-//! a permission of its own, `node.run.<id>`.
+//! What people can have a node do: link to another node, go into packet
+//! mode, say its ID. The operator lists the commands in the node's file (see
+//! [`file`](super::file) and `tools/allstar/commands.toml`), and each has a
+//! permission of its own, `node.run.<id>`, on every node that has it.
 //!
 //! They are given on the Node page, or over the air with a one-time code
 //! ([`check`], see [`crate::otp`]).
 
+use super::file::NodeFile;
 use crate::auth::{AuthStore, now_ns};
 use crate::otp::{Clock, DIGITS, Outcome};
-use crate::perm::{self, Info, Perms};
+use crate::perm::{self, Perms};
 use serde::Deserialize;
-use std::path::Path;
 
 /// The longest number a command takes: a node number is 4 to 7 digits.
 const MAX_ARG: usize = 10;
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    /// What authenticator apps call the codes.
-    #[serde(default = "default_name")]
-    name: String,
-    /// Run the commands as this user, with `sudo -n`.
-    run_as: Option<String>,
-    #[serde(default, rename = "command")]
-    commands: Vec<Command>,
-}
-
-fn default_name() -> String {
-    "Radio node".into()
-}
+const ASTERISK: &str = "/usr/sbin/asterisk";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,10 +32,14 @@ pub struct Command {
     pub open: bool,
     /// What the number is, for a command that takes one: "Node number".
     pub arg: Option<String>,
-    /// The program and its arguments; `{N}` stands for the number.
+    /// An app_rpt function, as in rpt.conf: `ilink,3`. The number, if it
+    /// takes one, goes to it.
+    pub rpt: Option<String>,
+    /// Instead of `rpt`: a program and its arguments; `{N}` stands for the
+    /// number and `{node}` for this node's.
     #[serde(default)]
     pub run: Vec<String>,
-    /// Instead of `run`: a word for the dialplan, which does the rest of the
+    /// Instead of either: a word for the dialplan, which does the rest of the
     /// work with the call it is in. Can't be done from the web.
     pub dialplan: Option<String>,
     /// Ask first on the web.
@@ -83,17 +72,51 @@ impl Command {
         self.arg_ok(arg).then_some(arg)
     }
 
-    fn check(&self) -> Result<(), String> {
+    /// Whether it can be done without a call to hand over to.
+    pub fn runs(&self) -> bool {
+        self.dialplan.is_none()
+    }
+
+    /// The program that does it on `node`, or `None` if `arg` isn't right
+    /// for it or it is the dialplan's.
+    pub(super) fn argv(&self, node: &str, arg: &str) -> Option<Vec<String>> {
+        if !self.arg_ok(arg) || !self.runs() {
+            return None;
+        }
+        Some(match &self.rpt {
+            Some(f) => {
+                let cmd = format!("rpt cmd {node} {} {arg}", f.replace(',', " "));
+                vec![ASTERISK.into(), "-rx".into(), cmd.trim_end().into()]
+            }
+            None => self
+                .run
+                .iter()
+                .map(|w| w.replace("{node}", node).replace("{N}", arg))
+                .collect(),
+        })
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
         let bad = |m: &str| Err(format!("command {:?}: {m}", self.id));
         if !perm::valid_key(&self.permission()) || self.id.contains('.') {
             return bad("an id is lowercase letters, digits, - and _");
         }
-        if self.run.is_empty() == self.dialplan.is_none() {
-            return bad("needs either run or dialplan");
+        let ways = [
+            self.rpt.is_some(),
+            !self.run.is_empty(),
+            self.dialplan.is_some(),
+        ];
+        if ways.iter().filter(|w| **w).count() != 1 {
+            return bad("needs one of rpt, run and dialplan");
         }
         let uses = |s: &String| s.contains("{N}");
-        if self.takes_arg() != (self.run.iter().any(uses) || self.dialplan.iter().any(uses)) {
+        if self.rpt.is_none()
+            && self.takes_arg() != (self.run.iter().any(uses) || self.dialplan.iter().any(uses))
+        {
             return bad("arg and {N} go together");
+        }
+        if self.rpt.as_ref().is_some_and(|r| !is_function(r)) {
+            return bad("rpt is a function and its number, such as ilink,3");
         }
         if self.run.first().is_some_and(|p| !p.starts_with('/')) {
             return bad("give the program's whole path");
@@ -111,67 +134,14 @@ impl Command {
     }
 }
 
-/// The commands file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Commands(File);
-
-impl Commands {
-    pub fn load(path: &Path) -> Result<Commands, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    pub fn parse(text: &str) -> Result<Commands, String> {
-        let f: File = toml::from_str(text).map_err(|e| e.to_string())?;
-        for (i, c) in f.commands.iter().enumerate() {
-            c.check()?;
-            if f.commands[..i].iter().any(|d| d.id == c.id) {
-                return Err(format!("two commands are called {:?}", c.id));
-            }
-        }
-        Ok(Commands(f))
-    }
-
-    pub fn name(&self) -> &str {
-        &self.0.name
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &Command> {
-        self.0.commands.iter()
-    }
-
-    pub fn get(&self, id: &str) -> Option<&Command> {
-        self.iter().find(|c| c.id == id)
-    }
-
-    /// Their permissions, as the web UI lists them.
-    pub fn catalog(&self) -> Vec<Info> {
-        self.iter()
-            .map(|c| Info {
-                key: c.permission(),
-                section: "Node commands",
-                label: c.label.clone(),
-                detail: c.detail.clone(),
-            })
-            .collect()
-    }
-
-    /// What to run for `c`, or `None` if `arg` isn't right for it or it is
-    /// the dialplan's.
-    pub fn argv(&self, c: &Command, arg: &str) -> Option<Vec<String>> {
-        if !c.arg_ok(arg) || c.run.is_empty() {
-            return None;
-        }
-        let sudo = self.0.run_as.iter().flat_map(|u| {
-            ["/usr/bin/sudo", "-n", "-u", u, "--"]
-                .into_iter()
-                .map(String::from)
-        });
-        Some(
-            sudo.chain(c.run.iter().map(|w| w.replace("{N}", arg)))
-                .collect(),
-        )
-    }
+/// `ilink,3`: an app_rpt function and which of its methods.
+pub(super) fn is_function(s: &str) -> bool {
+    s.split_once(',').is_some_and(|(name, n)| {
+        !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_lowercase())
+            && !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// What to tell the dialplan about digits keyed after `*88`, and what to run.
@@ -187,7 +157,7 @@ impl Commands {
 /// | `locked` | too many wrong codes |
 pub fn check(
     auth: &AuthStore,
-    commands: &Commands,
+    node: &NodeFile,
     digits: &str,
     clock: &Clock,
 ) -> crate::auth::Result<(String, Option<Vec<String>>)> {
@@ -196,8 +166,8 @@ pub fn check(
         return word("unknown");
     }
     let (code, keyed) = digits.split_at(DIGITS);
-    let Some((c, arg)) = commands
-        .iter()
+    let Some((c, arg)) = node
+        .commands()
         .find_map(|c| c.matches(keyed).map(|arg| (c, arg)))
     else {
         return word("unknown");
@@ -223,7 +193,7 @@ pub fn check(
     auth.audit(now_ns(), &username, "node_command", &what, "over the air");
     Ok(match &c.dialplan {
         Some(w) => (w.replace("{N}", arg), None),
-        None => ("ok".into(), commands.argv(c, arg)),
+        None => ("ok".into(), node.argv(c, arg)),
     })
 }
 
@@ -240,15 +210,11 @@ mod tests {
 
     const KEY: &[u8] = b"12345678901234567890";
 
-    fn shipped() -> Commands {
-        Commands::parse(include_str!("../../../tools/allstar/node-commands.toml")).unwrap()
-    }
-
     #[test]
     fn the_shipped_file_has_the_commands() {
-        let c = shipped();
+        let c = NodeFile::shipped();
         let find = |digits: &str| {
-            c.iter()
+            c.commands()
                 .find_map(|x| x.matches(digits).map(|a| (x.id.as_str(), a.to_string())))
         };
         assert_eq!(find("32560"), Some(("link", "2560".into())));
@@ -258,7 +224,7 @@ mod tests {
         for no in ["", "3", "7", "719", "84x", "3;id", "312345678901"] {
             assert_eq!(find(no), None, "{no}");
         }
-        let link = c.get("link").unwrap();
+        let link = c.command("link").unwrap();
         assert_eq!(
             c.argv(link, "2560").unwrap()[5..],
             ["/usr/sbin/asterisk", "-rx", "rpt cmd 41759 ilink 3 2560"]
@@ -266,19 +232,21 @@ mod tests {
         for no in ["", "25 60", "1;reboot", "٣", "12345678901"] {
             assert_eq!(c.argv(link, no), None, "{no}");
         }
-        assert_eq!(c.argv(c.get("packet-on").unwrap(), "1"), None);
-        assert_eq!(c.argv(c.get("phone-patch").unwrap(), "1"), None);
+        assert_eq!(c.argv(c.command("packet-on").unwrap(), "1"), None);
+        assert_eq!(c.argv(c.command("phone-patch").unwrap(), "1"), None);
     }
 
     #[test]
     fn a_bad_file_is_refused() {
-        let one = |s: &str| Commands::parse(&format!("[[command]]\nlabel = \"x\"\n{s}"));
+        let one = |s: &str| NodeFile::of(&format!("[[command]]\nlabel = \"x\"\n{s}"));
         assert!(one("id = \"a\"\nrun = [\"/bin/true\"]").is_ok());
         for bad in [
             "id = \"A b\"\nrun = [\"/bin/true\"]",
             "id = \"a.b\"\nrun = [\"/bin/true\"]",
             "id = \"a\"",
             "id = \"a\"\nrun = [\"true\"]",
+            "id = \"a\"\nrun = [\"/bin/true\"]\nrpt = \"status,11\"",
+            "id = \"a\"\nrpt = \"status 11; core stop now\"",
             "id = \"a\"\nrun = [\"/bin/true\", \"{N}\"]",
             "id = \"a\"\nrun = [\"/bin/true\"]\ndtmf = \"3N\"",
             "id = \"a\"\nrun = [\"/bin/true\"]\ndtmf = \"3*\"",
@@ -310,7 +278,7 @@ mod tests {
             .set_codes(id, KEY, &totp(KEY, then), then * 1_000_000_000)
             .unwrap()
             .unwrap();
-        let cmds = shipped();
+        let cmds = NodeFile::shipped();
         let go = |digits: String| check(&auth, &cmds, &digits, &clock(NOW)).unwrap();
 
         // An unknown command leaves the code alone.

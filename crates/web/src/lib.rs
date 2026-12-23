@@ -27,9 +27,9 @@
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
 //! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view` or `ft8.view` for the list without lockouts |
-//! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, and names for the nodes in them (see [`node`]); 404 without `serve --node` (`limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
-//! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (see [`commands`]) |
-//! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number |
+//! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, names for the nodes in them, and `nodes`, all there are (see [`node`]); 404 without `serve --node` (`node`: its number, else the first; `limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
+//! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (`node`), see [`node::commands`] |
+//! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number (`node`) |
 //! | `GET /api/v1/storage` | `admin.storage`: disk usage, budget, free space and what retention deleted |
 //! | `GET /api/v1/egress` | `admin.traffic`: bytes sent per class this month and earlier ones (see [`egress`]) |
 //! | `PATCH /api/v1/channels/{freq_hz}` | `channels.edit` (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
@@ -81,11 +81,9 @@ mod access;
 pub mod accounts;
 pub mod audio;
 pub mod auth;
-pub mod commands;
 pub mod egress;
 pub mod live;
 pub mod node;
-pub mod node_control;
 pub mod otp;
 pub mod perm;
 pub mod transcribe;
@@ -116,14 +114,14 @@ use scanner_store::settings::{Override, Settings};
 use scanner_store::{Index, PacketQuery, Query, Row, Span, merge_spans};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use access::*;
 use channels::*;
 pub use nets::NetCache;
 use nets::*;
-use node_control::*;
+use node::control::*;
 use packets::*;
 use qsos::*;
 use recordings::*;
@@ -261,19 +259,15 @@ pub struct AppState {
     pub stored: StoredFeed,
     /// Speech to text; `None` when no API key is set up.
     pub transcriber: Option<Arc<transcribe::Transcriber>>,
-    /// The AllStarLink node next to the scanner; `None` when there is none.
-    pub node: Option<Arc<node::NodeMonitor>>,
+    /// The AllStarLink nodes this scanner looks after.
+    pub nodes: Vec<Arc<node::Node>>,
     /// The recordings as the Nets page reads them.
     pub nets: Arc<NetCache>,
     /// Where the scanner is: nets keep local time, and the machine's clock
     /// may be set to another zone.
     pub time_zone: jiff::tz::TimeZone,
-    /// What people can have the node do; `None` for nothing.
-    pub node_commands: Option<Arc<commands::Commands>>,
-    /// Held while the node is given a command.
-    pub node_turn: Arc<tokio::sync::Mutex<()>>,
     /// One-time codes being set up.
-    pub pending_codes: node_control::PendingCodes,
+    pub pending_codes: node::control::PendingCodes,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -337,11 +331,9 @@ impl AppState {
             packets: packet_feed(),
             stored: stored_feed(),
             transcriber: None,
-            node: None,
+            nodes: Vec::new(),
             nets: Default::default(),
             time_zone: jiff::tz::TimeZone::system(),
-            node_commands: None,
-            node_turn: Default::default(),
             pending_codes: Default::default(),
         }
     }
@@ -612,6 +604,25 @@ impl AppState {
     }
 }
 
+/// A setting that doesn't belong on the command line, such as a key: from
+/// the environment, else from `<dir>/.env` (`KEY=value` lines, `export` and
+/// quotes allowed).
+pub fn var_from_env(dir: &Path, name: &str) -> Option<String> {
+    if let Ok(k) = std::env::var(name)
+        && !k.trim().is_empty()
+    {
+        return Some(k.trim().to_string());
+    }
+    let text = std::fs::read_to_string(dir.join(".env")).ok()?;
+    text.lines().find_map(|l| {
+        let l = l.trim();
+        let l = l.strip_prefix("export ").unwrap_or(l);
+        let v = l.strip_prefix(name)?.trim_start().strip_prefix('=')?.trim();
+        let v = v.trim_matches(|c| c == '"' || c == '\'');
+        (!v.is_empty()).then(|| v.to_string())
+    })
+}
+
 fn auth_err(e: auth::AuthError) -> ApiError {
     match e {
         auth::AuthError::Invalid(m) => ApiError(StatusCode::BAD_REQUEST, m.into()),
@@ -664,7 +675,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/winlink", get(list_winlink))
         .route("/api/v1/winlink/messages/{mid}", get(winlink_message))
         .route("/api/v1/ft8", get(list_ft8))
-        .route("/api/v1/node", get(node::node_status))
+        .route("/api/v1/node", get(node::monitor::node_status))
         .route("/api/v1/node/commands", get(list_commands))
         .route("/api/v1/node/commands/{id}", post(give_command))
         .route(
