@@ -43,6 +43,12 @@ fn identity<'a>(key: &str, value: &'a str) -> &'a str {
     }
 }
 
+/// A section's name without the template it may be given with:
+/// `41759(node-main)`.
+fn bare(section: &str) -> &str {
+    section.split('(').next().unwrap_or(section)
+}
+
 fn line(key: &str, value: &str) -> String {
     if key.starts_with('#') {
         return format!("{key} {value}");
@@ -94,7 +100,7 @@ impl Conf {
     /// Whether the section has the key (and, for one that repeats, this
     /// item).
     pub fn has(&self, section: &str, key: &str, item: Option<&str>) -> bool {
-        let bare = section.split('(').next().unwrap_or(section);
+        let bare = bare(section);
         let same = |v: &str| item.is_none_or(|x| identity(key, x) == identity(key, v));
         self.section(bare)
             .is_some_and(|r| !self.find(r, |k, v| k == key && same(v)).is_empty())
@@ -157,7 +163,7 @@ impl Conf {
     }
 
     pub fn unset(&mut self, section: &str, key: &str) {
-        let Some(r) = self.section(section) else {
+        let Some(r) = self.section(bare(section)) else {
             return;
         };
         for i in self.find(r, |k, _| k == key) {
@@ -167,7 +173,7 @@ impl Conf {
 
     /// Take a section out.
     pub fn remove(&mut self, section: &str) {
-        if let Some(r) = self.section(section) {
+        if let Some(r) = self.section(bare(section)) {
             self.0.drain(r.start - 1..r.end);
         }
     }
@@ -235,6 +241,17 @@ linkunkeyct_1997 =
 #tryinclude \"custom/y.conf\"
 ";
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn a_section_given_with_its_template_is_the_same_one() {
+        let text =
+            "[41759](node-main)\nduplex = 1\ntotime = 60000\n\n[1999](node-main)\nduplex = 2\n";
+        let out = edited(text, |c| {
+            c.unset("41759(node-main)", "totime");
+            c.remove("1999(node-main)");
+        });
+        assert_eq!(out, "[41759](node-main)\nduplex = 1\n; totime = 60000\n\n");
     }
 
     #[test]

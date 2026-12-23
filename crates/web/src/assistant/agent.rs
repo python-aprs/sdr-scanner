@@ -555,7 +555,8 @@ impl Agent {
             LazyLock::new(|| any_case(r"\b(?:cancel|never ?mind|negative|disregard)\b"));
         static NODE: LazyLock<Regex> = LazyLock::new(|| any_case(r"\b(?:node|link)\b"));
         static CODE: LazyLock<Regex> = LazyLock::new(|| any_case(r"\bcode\b"));
-        let mut p = self.pending.take_if(|p| p.until > Instant::now())?;
+        // One that waited too long is no longer asked for, nor told of.
+        let mut p = self.pending.take().filter(|p| p.until > Instant::now())?;
         if CANCEL.is_match(text) {
             return Some(("Cancelled.".into(), false));
         }

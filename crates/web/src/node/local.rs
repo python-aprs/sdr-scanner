@@ -23,10 +23,20 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(crate) fn listen(out: &Path, nodes: Vec<Arc<Node>>) -> io::Result<()> {
     let path = out.join(FILE);
-    // Left by the last run.
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    // Made in a folder of our own and then moved, so that nobody else can
+    // open it before it is ours alone, whatever the umask.
+    let dir = out.join(format!(".{FILE}.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+    let made = (|| -> io::Result<UnixListener> {
+        let listener = UnixListener::bind(dir.join(FILE))?;
+        std::fs::set_permissions(dir.join(FILE), std::fs::Permissions::from_mode(0o600))?;
+        // Over the one left by the last run.
+        std::fs::rename(dir.join(FILE), &path)?;
+        Ok(listener)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    let listener = made?;
     std::thread::Builder::new()
         .name("node-local".into())
         .spawn(move || {

@@ -94,7 +94,14 @@ impl Voice {
 fn pico(text: &str) -> Result<Vec<i16>, String> {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let file = std::env::temp_dir().join(format!("scanner-say-{}-{n}.wav", std::process::id()));
+    // A folder of our own: a name in the shared one can be guessed, and a
+    // link put there for pico2wave to write through.
+    let dir = std::env::temp_dir().join(format!("scanner-say-{}-{n}", std::process::id()));
+    let mut private = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("say.wav");
     let made = Command::new("pico2wave")
         .args(["-l", "en-US", "-w"])
         .arg(&file)
@@ -102,7 +109,7 @@ fn pico(text: &str) -> Result<Vec<i16>, String> {
         .status()
         .map_err(|e| e.to_string())
         .and_then(|_| std::fs::read(&file).map_err(|e| e.to_string()));
-    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_dir_all(&dir);
     to_node(&made?)
 }
 
