@@ -2683,7 +2683,7 @@ async fn a_command_goes_to_the_node_it_is_for() {
             None,
         ))
     };
-    let own = "[[command]]\nid = \"own\"\nlabel = \"Own\"\nrun = [\"/bin/true\"]";
+    let own = "[[command]]\nid = \"own\"\nlabel = \"Own\"\nrun = [\"/bin/sh\", \"-c\", \":\"]";
     state.nodes = vec![node("2000", ""), node("2001", own)];
     let ask = |method: &str, path: &str| {
         Request::builder()
