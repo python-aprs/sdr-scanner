@@ -56,13 +56,13 @@ pub type Result<T> = std::result::Result<T, AuthError>;
 pub use scanner_core::clock::now_ns;
 
 /// 32 random bytes, base64url without padding (43 characters).
-fn random_secret() -> String {
+pub(crate) fn random_secret() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("the OS random number generator failed");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
-fn sha256_hex(s: &str) -> String {
+pub(crate) fn sha256_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -207,6 +207,10 @@ pub static SCHEMA: Schema = Schema {
         Migration {
             description: "the voice assistant's group",
             up: Up::Sql(crate::accounts::ASSISTANT_GROUP),
+        },
+        Migration {
+            description: "a hub's sites",
+            up: Up::Sql(crate::hub::registry::V7),
         },
     ],
 };

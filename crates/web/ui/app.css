@@ -84,6 +84,13 @@ a:hover { text-decoration: underline; }
 .brand:hover { text-decoration: none; }
 .brand-name { font-weight: 650; letter-spacing: 0.01em; }
 .brand-sub { color: var(--muted); font-size: 12.5px; }
+.site-pick { max-width: 170px; padding: 4px 8px; }
+.site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; align-items: start; }
+.site-air { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.site-air li { display: flex; align-items: center; gap: 9px; }
+.site-foot { margin: 10px 0 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.site-tag { font-size: 12.5px; white-space: nowrap; }
+.site-more { padding: 10px 16px; }
 .tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 .tabs a {
   color: var(--muted); padding: 7px 12px; border-radius: 7px; font-weight: 520; white-space: nowrap;

@@ -140,6 +140,10 @@ impl SourceSpec {
 
 pub struct ServeOptions<'a> {
     pub source: SourceSpec,
+    /// The scanner this one is a site of.
+    pub hub: Option<scanner_web::hub::site::HubAddress>,
+    /// What this one is called among its sites.
+    pub site_label: String,
     /// Radio settings for `SourceSpec::Sdrplay` (the serial comes from the
     /// source spec).
     pub sdrplay: scanner_sources::sdrplay::SdrplayConfig,

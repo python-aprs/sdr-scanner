@@ -268,6 +268,18 @@ const HELP = [
     ],
   },
   {
+    id: 'sites', title: 'Several sites',
+    blocks: [
+      'One scanner can be the way in to others, at other places or on other bands. When there are any, a list next to the name at the top says which one the pages are about. Every page works for each of them, and an address says which site it belongs to.',
+      { dl: [
+        ['All sites', 'What each site is hearing now, and everyone’s latest recordings in one list. The name of a site leads to the recording on its own page, with its transcript and the filters.'],
+        ['Away', 'A site whose connection is down goes on recording by itself. What it had heard until then can still be searched here, and what it hears meanwhile follows when it is back. Its live page and its node need the connection.'],
+        ['Sound', 'A recording’s sound is fetched from the site when it is first played, so that takes a moment longer.'],
+        ['Accounts', 'Your account, what you may do and your one-time codes are the same at every site. They are changed only at the main one.'],
+      ] },
+    ],
+  },
+  {
     id: 'modes', title: 'What gets decoded',
     blocks: [
       'Every FM channel is checked for digital and packet signals, so a channel listed as FM can still show a DMR or packet call. What the scanner finds is tagged on the recording and can be searched on [Recordings](#/recordings).',
@@ -393,6 +405,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what visitors usually can't use.
 const NEWS = [
+  { date: '2026-12-23', title: 'Several sites in one place', help: 'sites', prs: [98],
+    text: 'Scanners at other places can now be used from this one, with one account. Pick a site at the top, or see what all of them hear on the All sites page.' },
   { date: '2026-12-23', title: 'Several AllStar nodes', help: 'node', prs: [98],
     text: 'A scanner can now look after more than one AllStar node. The Node page then has a link to each, with its own history and commands.' },
   { date: '2026-12-23', title: 'The voice assistant moved in', help: 'node', prs: [98],

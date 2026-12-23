@@ -282,6 +282,15 @@ struct ServeArgs {
     /// file in --out.
     #[arg(long, value_name = "PATH")]
     node: Vec<PathBuf>,
+    /// Be a site of another scanner, the hub, at this https address: it can
+    /// then be used from there too, with the hub's accounts, which replace
+    /// the ones here. The site's key, made on the hub's Admin page, is
+    /// SCANNER_HUB_KEY in the environment or in a `.env` file in --out.
+    #[arg(long, value_name = "URL")]
+    hub: Option<String>,
+    /// What to call this scanner among its sites, when it is the hub.
+    #[arg(long, default_value = "This scanner")]
+    site_label: String,
     /// Accounts database (default: auth.sqlite in --out).
     #[arg(long)]
     auth_db: Option<PathBuf>,
@@ -642,7 +651,22 @@ fn main() -> Result<()> {
             };
             let nodes = scanner_web::node::file::NodeFile::load_all(&a.node)
                 .map_err(|e| anyhow::anyhow!("--node: {e}"))?;
+            let hub = a
+                .hub
+                .as_deref()
+                .map(|url| {
+                    let key = scanner_web::var_from_env(&a.tuning.out, "SCANNER_HUB_KEY")
+                        .context("--hub needs SCANNER_HUB_KEY, from the hub's Admin page")?;
+                    scanner_web::hub::site::HubAddress::new(url, key)
+                        .map_err(|e| anyhow::anyhow!("--hub: {e}"))
+                })
+                .transpose()?;
+            if hub.is_some() && http.is_none() {
+                anyhow::bail!("--hub needs the web interface (--http)");
+            }
             serve::serve(serve::ServeOptions {
+                hub,
+                site_label: a.site_label.clone(),
                 source: a.source,
                 sdrplay,
                 airspy,

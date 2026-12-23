@@ -8,6 +8,7 @@ function viewAdmin(root, params) {
     ['users', 'Users', ['admin.users'], adminUsers],
     ['groups', 'Groups', ['admin.users'], adminGroups],
     ['signups', 'Sign-ups and file', ['admin.users'], adminSignUps],
+    ['sites', 'Sites', ['admin.sites'], adminSites],
     ['tokens', 'API tokens', ['admin.tokens'], (el) => el.append(tokensPanel(true))],
     ['log', 'Activity', ['admin.audit'], adminLog],
   ].filter(([, , perms]) => perms.some(can));
@@ -369,6 +370,7 @@ function adminLog(el) {
     login: 'Logged in', logout: 'Logged out', login_failed: 'Failed login', login_refused: 'Login refused', signed_up: 'Signed up',
     user_created: 'Added user', user_changed: 'Changed user', user_deleted: 'Deleted user', password_set: 'Set password for', password_changed: 'Changed their password',
     group_created: 'Added group', group_changed: 'Changed group', group_deleted: 'Deleted group', sign_ups_changed: 'Changed sign-ups', access_imported: 'Loaded an access file',
+    site_added: 'Added site', site_removed: 'Removed site', accounts_synced: 'Took over the accounts',
   };
   const tbody = h('tbody');
   el.append(h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Latest activity')),

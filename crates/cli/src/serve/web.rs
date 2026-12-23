@@ -131,13 +131,16 @@ impl Web {
             state.nodes.push(Arc::new(node));
         }
         web.nodes = state.nodes.clone();
+        if o.hub.is_none() {
+            state.hub = Some(scanner_web::hub::Hub::new(o.out, o.site_label.clone()));
+        }
         let eg = Arc::new(scanner_web::egress::Egress::new(
             o.anon_egress_bytes,
             Some(channels.settings.clone()),
         ));
         state.egress = Some(eg.clone());
         web.egress = Some(eg);
-        scanner_web::spawn(addr, state)
+        scanner_web::spawn(addr, state, o.hub.clone())
             .with_context(|| format!("starting the web API on {addr}"))?;
         eprintln!("web interface on http://{addr}/");
         Ok(web)

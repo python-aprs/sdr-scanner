@@ -42,6 +42,7 @@ pub const ADMIN_TRAFFIC: &str = "admin.traffic";
 pub const ADMIN_AUDIT: &str = "admin.audit";
 pub const ADMIN_TOKENS: &str = "admin.tokens";
 pub const ADMIN_USERS: &str = "admin.users";
+pub const ADMIN_SITES: &str = "admin.sites";
 
 /// One permission, as the web UI lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -210,6 +211,12 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
         "Administration",
         "Manage users and groups",
         "Can only hand out permissions they have themselves",
+    ),
+    (
+        ADMIN_SITES,
+        "Administration",
+        "Manage sites",
+        "The other scanners used through this one. Adding one takes the admins group",
     ),
 ];
 

@@ -12,7 +12,7 @@
 // transmission that isn't muted (pins don't matter), "all" everything
 // that isn't muted. Pins, mutes and the mode belong to this tab
 // (sessionStorage), so other tabs and visitors keep their own.
-const LISTEN_KEY = 'scanner.listen';
+const LISTEN_KEY = siteKey('scanner.listen');
 const MATCH_HZ = 3e3;   // a transmission within this of a pin or mute matches
 const listen = {
   supported: typeof AudioDecoder !== 'undefined' && typeof AudioContext !== 'undefined',
@@ -99,7 +99,7 @@ const listen = {
   connect() {
     if (this.ws || this.paused) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/api/v1/audio`);
+    const ws = new WebSocket(`${proto}//${location.host}${API}/audio`);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = () => { this.retry = 1000; this.send(); };

@@ -1,0 +1,161 @@
+// Several scanners as one: the site picker and the All sites page.
+// One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
+
+// ---------- sites ----------
+// Every page works for one site: this scanner at /, another one used through
+// it at /site/<name>/ (see SITE in 01-core.js). Changing sites is following
+// a link, so an address always says which site it is about.
+const siteHref = (name, hash) => `${name ? `/site/${encodeURIComponent(name)}/` : '/'}${hash}`;
+const siteLabel = (name) => {
+  const s = (state.sites || []).find((x) => (x.name || '') === (name || ''));
+  return s ? s.label : name || '';
+};
+
+/** Fill the picker in the top bar; without other sites there is none. */
+async function loadSites() {
+  try { state.sites = await api('/sites', { hub: true }); } catch (_) { state.sites = []; }
+  const pick = $('#site-pick');
+  const many = state.sites.length > 1;
+  pick.hidden = !many;
+  $('#brand-sub').hidden = many;
+  if (!many) return;
+  fill(pick,
+    h('option', { value: '*', selected: state.view === 'sites' }, 'All sites'),
+    state.sites.map((s) => h('option', { value: s.name || '', selected: state.view !== 'sites' && (s.name || '') === SITE }, s.connected ? s.label : `${s.label} (away)`)));
+  pick.onchange = () => {
+    if (pick.value === '*') { location.href = siteHref('', '#/sites'); return; }
+    // The same page there, without what was picked here: a channel or a
+    // recording is one site's own.
+    const page = state.view === 'sites' ? 'live' : state.view;
+    const to = siteHref(pick.value, `#/${page}`);
+    if (to.split('#')[0] === location.pathname) location.hash = `#/${page}`;
+    else location.href = to;
+  };
+}
+
+/** What every site is hearing, and all their recordings in one list. */
+function viewSites(root) {
+  const cards = h('div', { class: 'site-cards' });
+  const list = h('ul', { class: 'rec-list' });
+  const more = h('button', { type: 'button' }, 'Older');
+  const moreRow = h('div', { class: 'row site-more', hidden: true }, more);
+  const empty = h('div', { class: 'empty' }, 'Loading…');
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'All sites'), helpLink('sites')), cards,
+    can('recordings.view') ? h('section', { class: 'panel' },
+      h('div', { class: 'panel-head' }, h('h2', {}, 'Latest recordings, everywhere')), empty, list, moreRow) : null);
+
+  // --- a card for each site ---
+  const bodies = new Map();
+  function drawCards() {
+    fill(cards, (state.sites || []).map((s) => {
+      const body = h('div', { class: 'panel-body' });
+      bodies.set(s.name || '', body);
+      return h('section', { class: 'panel' },
+        h('div', { class: 'panel-head' }, h('h2', {}, h('a', { href: siteHref(s.name, '#/live') }, s.label)), h('span', { class: 'spacer' }),
+          h('span', { class: `link-state ${s.connected ? 'up' : 'down'}` }, h('i'), h('span', {}, s.connected ? 'Connected' : 'Away'))), body);
+    }));
+  }
+  async function look() {
+    if (document.visibilityState !== 'visible') return;
+    try {
+      const was = JSON.stringify(state.sites);
+      state.sites = await api('/sites', { hub: true });
+      if (was !== JSON.stringify(state.sites) || !bodies.size) drawCards();
+    } catch (_) { /* as it was */ }
+    await Promise.all((state.sites || []).map(async (s) => {
+      const body = bodies.get(s.name || '');
+      if (!body) return;
+      if (!s.connected) {
+        const seen = s.last_seen_ns ? ` since ${dateTimeFmt.format(nsDate(s.last_seen_ns))}` : '';
+        fill(body, h('p', { class: 'muted' }, s.last_seen_ns ? `Not connected${seen}. What it heard until then is still here.` : 'Has not connected yet.'));
+        return;
+      }
+      if (!can('live.view')) { fill(body, h('p', { class: 'muted' }, 'Live status is private.')); return; }
+      try {
+        const st = await api(s.name ? `/sites/${s.name}/status` : '/status', { hub: true });
+        const air = st.active.length
+          ? h('ul', { class: 'site-air' }, st.active.map((a) => h('li', {}, h('span', { class: 'mono' }, MHZ(a.freq_hz)), h('span', { class: 'muted' }, fmtSecs(a.secs)))))
+          : h('p', { class: 'muted' }, 'Nothing on the air right now.');
+        fill(body, air, h('p', { class: 'muted site-foot' }, `${st.source} · up ${fmtUptime(st.uptime_s)}`));
+      } catch (ex) { fill(body, h('p', { class: 'muted' }, ex.message)); }
+    }));
+  }
+
+  // --- the recordings, newest first ---
+  let items = [];
+  let nextUntil = null;
+  const page = (until) => api(`/sites/recordings?limit=50${until ? `&until=${until}` : ''}`, { hub: true })
+    // Their transcripts are on each site's own pages.
+    .then((r) => ({ ...r, items: r.items.map((x) => ({ ...x, transcript: null })) }));
+  function drawList() {
+    empty.hidden = items.length > 0;
+    empty.textContent = 'No recordings yet.';
+    moreRow.hidden = !nextUntil;
+    const now = player.open ? player.list[player.index] : null;
+    fill(list, items.map((r, i) => h('li', { dataset: { rec: recKey(r) }, class: now && recKey(now) === recKey(r) ? 'playing' : '' },
+      canPlay() ? playButton(items, i, { label: 'All sites', title: 'Previous and next follow the recordings of all sites', more: older, hasMore: () => !!nextUntil }) : null,
+      h('span', { class: 'f' }, MHZ(r.freq_hz)),
+      h('a', { class: 'site-tag', href: siteHref(r.site, `#/recordings?id=${r.id}`) }, siteLabel(r.site)),
+      h('span', { class: 'meta' }, [`${dayLabel(nsDate(r.start_ns))} ${timeFmt.format(nsDate(r.start_ns))}`, r.channel, callLabel(r), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')))));
+  }
+  async function older() {
+    more.disabled = true;
+    try {
+      const r = await page(nextUntil);
+      // The player follows this same array.
+      items.push(...r.items); nextUntil = r.next_until; drawList();
+    } finally { more.disabled = false; }
+  }
+  more.onclick = () => older().catch((ex) => { more.textContent = ex.message; });
+  async function newest() {
+    if (!can('recordings.view') || document.visibilityState !== 'visible') return;
+    try {
+      const r = await page();
+      const have = new Set(items.map(recKey));
+      const fresh = r.items.filter((x) => !have.has(recKey(x)));
+      if (items.length && fresh.length < r.items.length) items = [...fresh, ...items];
+      else { items = r.items; nextUntil = r.next_until; }
+      // A site that was away brings older ones along.
+      items.sort((a, b) => b.start_ns - a.start_ns);
+      if (fresh.length || !items.length) drawList();
+    } catch (ex) { if (!items.length) { empty.hidden = false; empty.textContent = ex.message; } }
+  }
+
+  look(); newest();
+  const timers = [setInterval(look, 5000), setInterval(newest, 10000)];
+  return () => timers.forEach(clearInterval);
+}
+
+/** Admin: the sites used through this scanner. */
+function adminSites(el) {
+  const tbody = h('tbody');
+  const name = h('input', { type: 'text', required: true, maxlength: 32, pattern: '[a-z0-9][a-z0-9\\-]*', placeholder: 'scanner2', title: 'Lowercase letters, digits and dashes' });
+  const label = h('input', { type: 'text', maxlength: 60, placeholder: 'What people see' });
+  const msg = h('div');
+  const add = h('form', { class: 'filters', onsubmit: async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api('/admin/sites', { method: 'POST', body: { name: name.value.trim(), label: label.value } });
+      fill(msg, h('div', { class: 'secret' }, h('code', {}, r.key)),
+        h('p', { class: 'muted' }, 'It won’t be shown again. At the site, put it in ', h('code', {}, 'SCANNER_HUB_KEY'), ' in the ', h('code', {}, '.env'), ' file in its recordings folder, and start it with ', h('code', {}, `--hub ${location.origin}`), '.'));
+      name.value = ''; label.value = '';
+      load();
+    } catch (ex) { fill(msg, h('div', { class: 'error' }, ex.message)); }
+  } }, h('label', {}, 'Name', name), h('label', {}, 'Label', label), h('button', { type: 'submit' }, 'Add, or make a new key'));
+  el.append(h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Sites'), helpLink('sites')),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'stack' }, h('thead', {}, h('tr', {}, ['Site', 'Name', 'Connection', ''].map((t) => h('th', {}, t)))), tbody)),
+    h('div', { class: 'panel-body' },
+      h('p', { class: 'muted' }, 'Other scanners used through this one. A site gets all the accounts here, with their passwords (hashed) and one-time codes, and its own accounts are replaced by them. Add only machines you run.'),
+      state.session.role === 'admin' ? add : null, msg)));
+  async function load() {
+    try { state.sites = await api('/sites', { hub: true }); } catch (ex) { fill(tbody, h('tr', {}, h('td', { colspan: 4, class: 'error' }, ex.message))); return; }
+    const others = state.sites.filter((s) => s.name);
+    fill(tbody, others.length ? others.map((s) => h('tr', {},
+      h('td', {}, h('a', { href: siteHref(s.name, '#/live') }, s.label)), h('td', { class: 'mono' }, s.name),
+      h('td', {}, s.connected ? 'Connected' : s.last_seen_ns ? `Away since ${dateTimeFmt.format(nsDate(s.last_seen_ns))}` : 'Never connected'),
+      h('td', {}, confirmButton('Remove', 'Delete its copy here too?', async () => { await api(`/admin/sites/${s.name}`, { method: 'DELETE' }); await load(); loadSites(); }, 'danger'))))
+      : h('tr', {}, h('td', { colspan: 4, class: 'empty' }, 'None yet.')));
+  }
+  load();
+}
+

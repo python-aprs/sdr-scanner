@@ -19,6 +19,7 @@
 //! | `GET /api/v1/recordings/{id}/srt` | `transcripts.view`: the transcript as a SubRip file |
 //! | `GET /api/v1/nets/conversations` | `nets.view` and `recordings.view`: talk long enough to be a net, whether or not one is written down (`since`, `until` Unix seconds; `freq` Hz for one channel, `without` to leave one out; `limit` of them with their recordings) |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
+//! | `/api/v1/sites...`, `/api/v1/admin/sites...` | the other scanners used through this one (see [`hub`]) |
 //! | `PATCH /api/v1/recordings/{id}` | `recordings.star` (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | `recordings.delete` (+ CSRF): delete the recording's files and its row |
 //! | `GET /api/v1/recordings/{id}/audio` | `recordings.play`: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
@@ -93,6 +94,7 @@ pub mod transcribe;
 pub mod ui;
 
 mod channels;
+pub mod hub;
 mod nets;
 mod packets;
 mod qsos;
@@ -109,7 +111,7 @@ use axum::extract::{
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use perm::Perms;
 use scanner_store::dmr_ids::{DmrIds, Talkgroup, User as DmrUser};
@@ -276,6 +278,19 @@ pub struct AppState {
     /// Requests come from a part of the scanner itself, with this group's
     /// permissions, and not from the network.
     pub acting: Option<&'static str>,
+    /// Where this state's API is, for the addresses in its answers:
+    /// `/api/v1`, or `/api/v1/sites/<name>` for the copy of a site's index.
+    pub base: Arc<str>,
+    /// Folder of the DMR id lists.
+    pub dmr_ids: PathBuf,
+    /// For a copy of a site's index: up to when (Unix ms) it is complete.
+    pub synced: Option<Arc<std::sync::atomic::AtomicI64>>,
+    /// The sites this scanner is the hub of; `None` if it can't be one.
+    pub hub: Option<hub::HubHandle>,
+    /// The hub this scanner is a site of, as an address to show.
+    pub hub_address: Option<Arc<str>>,
+    /// Requests come from the hub, which says who is asking.
+    pub(crate) linked: bool,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -321,6 +336,12 @@ impl AppState {
         }
         AppState {
             status,
+            base: "/api/v1".into(),
+            dmr_ids: recordings.clone(),
+            synced: None,
+            hub: None,
+            hub_address: None,
+            linked: false,
             recordings,
             public,
             auth,
@@ -361,6 +382,8 @@ enum Via {
     Token(Token),
     /// A part of the scanner itself (see [`AppState::acting`]).
     Program(&'static str),
+    /// Someone using this site through the hub.
+    Hub(String),
 }
 
 #[derive(Debug, Clone)]
@@ -376,13 +399,18 @@ impl Caller {
             Via::Session { session, .. } => session.username.clone(),
             Via::Token(t) => format!("token:{}", t.name),
             Via::Program(name) => (*name).into(),
+            Via::Hub(who) => who.clone(),
             _ => "-".into(),
         }
     }
 
     /// Someone with an account, or their script.
     fn signed_in(&self) -> bool {
-        matches!(self.via, Via::Session { .. } | Via::Token(_))
+        match &self.via {
+            Via::Session { .. } | Via::Token(_) => true,
+            Via::Hub(who) => who != "-",
+            _ => false,
+        }
     }
 
     fn has(&self, key: &str) -> bool {
@@ -501,6 +529,9 @@ impl AppState {
     /// Who is calling, and what they may do. A bearer token wins over a
     /// cookie.
     async fn caller(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
+        if self.linked {
+            return Ok(hub::site::caller(headers));
+        }
         let token = bearer(headers);
         let Some(auth) = self.auth.clone() else {
             return Ok(Caller {
@@ -622,7 +653,7 @@ impl AppState {
     /// The DMR id names, if any lists have been imported (`scanner dmr-ids
     /// import`); without them calls just show their numbers.
     fn dmr_ids(&self) -> Option<DmrIds> {
-        DmrIds::open_reader(&self.recordings.join(scanner_store::dmr_ids::FILE)).ok()
+        DmrIds::open_reader(&self.dmr_ids.join(scanner_store::dmr_ids::FILE)).ok()
     }
 }
 
@@ -669,7 +700,8 @@ pub fn router(state: AppState) -> Router {
     for path in ui::paths() {
         r = r.route(path, get(ui::asset));
     }
-    r.route("/api/v1/status", get(status))
+    r.route("/site/{name}/", get(ui::site_page))
+        .route("/api/v1/status", get(status))
         .route("/api/v1/channels", get(channels))
         .route("/api/v1/storage", get(storage))
         .route("/api/v1/egress", get(egress_report))
@@ -745,6 +777,16 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(1024 * 1024)),
         )
         .route("/api/v1/admin/audit", get(audit_log))
+        .route("/api/v1/admin/sites", post(hub::add_site))
+        .route("/api/v1/admin/sites/{site}", delete(hub::remove_site))
+        .route("/api/v1/sites", get(hub::list_sites))
+        .route("/api/v1/sites/recordings", get(hub::all_recordings))
+        .route("/api/v1/sites/{site}/{*path}", any(hub::at_site))
+        .route("/api/v1/link", get(hub::connect))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            hub::site::accounts_are_the_hubs,
+        ))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(axum::middleware::from_fn(ui::security_headers))
         .layer(axum::middleware::from_fn_with_state(
@@ -767,7 +809,8 @@ async fn count_egress(
     // Only a real login can be exempt, so a made-up cookie can't move
     // traffic off the budget. (Visitors never are; asking the database
     // about each of their requests would be a waste.)
-    let creds = bearer(req.headers()).is_some() || session_cookie(req.headers()).is_some();
+    let creds =
+        s.linked || bearer(req.headers()).is_some() || session_cookie(req.headers()).is_some();
     let class = if creds {
         s.caller(req.headers())
             .await
@@ -810,12 +853,14 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "worker failed".into()))?
 }
 
-/// Run the API on its own thread with a small tokio runtime, so the DSP
+/// Run the API on its own thread, connected to a hub if this is a site with a small tokio runtime, so the DSP
 /// threads stay plain std threads.
 pub fn spawn(
     addr: std::net::SocketAddr,
-    state: AppState,
+    mut state: AppState,
+    site_of: Option<hub::site::HubAddress>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    state.hub_address = site_of.as_ref().map(|h| h.shown.as_str().into());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("web")
@@ -832,6 +877,9 @@ pub fn spawn(
         .name("web-main".into())
         .spawn(move || {
             rt.block_on(async move {
+                if let Some(h) = site_of {
+                    tokio::spawn(hub::site::stay_connected(state.clone(), h));
+                }
                 if let Some(e) = state.egress.clone() {
                     tokio::spawn(async move {
                         let mut t = tokio::time::interval(std::time::Duration::from_secs(10));

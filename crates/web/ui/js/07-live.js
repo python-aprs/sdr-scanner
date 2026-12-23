@@ -24,7 +24,7 @@ const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallL
 // times, and the span it covers. Saved every few seconds while frames
 // arrive and when the page is left; used only when the span and width
 // still match. The time since then shows as a pause in the labels.
-const WF_KEY = 'scanner.waterfall';
+const WF_KEY = siteKey('scanner.waterfall');
 const WF_KEEP_MS = 12 * 3600e3;
 const waterfallSaved = (() => {
   let v = null;

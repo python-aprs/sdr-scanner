@@ -14,10 +14,13 @@
 //! [`Acl`] is all of that but the accounts themselves, as a TOML file to
 //! keep in version control or copy to another scanner.
 
+pub mod shared;
+
 use crate::auth::{
     AuthError, AuthStore, Result, check_password_rules, check_username, hash_password,
 };
 use crate::perm::{self, Perms};
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

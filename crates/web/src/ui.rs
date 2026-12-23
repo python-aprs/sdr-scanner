@@ -32,6 +32,7 @@ const APP_JS: &str = concat!(
     include_str!("../ui/js/09-recordings.js"),
     include_str!("../ui/js/09-qsos.js"),
     include_str!("../ui/js/09-nets.js"),
+    include_str!("../ui/js/09-sites.js"),
     include_str!("../ui/js/10-packets.js"),
     include_str!("../ui/js/11-channels.js"),
     include_str!("../ui/js/11-node.js"),
@@ -171,6 +172,12 @@ pub async fn asset(uri: axum::http::Uri, headers: HeaderMap) -> Response {
         HeaderValue::from_static(a.content_type),
     );
     (StatusCode::OK, h, bodies()[i].as_slice()).into_response()
+}
+
+/// `index.html` again, for the pages of another site (`/site/<name>/`): the
+/// script reads which one from the address.
+pub async fn site_page(headers: HeaderMap) -> Response {
+    asset(axum::http::Uri::from_static("/"), headers).await
 }
 
 /// Content Security Policy: only this origin's own scripts, styles, media

@@ -30,6 +30,13 @@ ureq.workspace = true
 toml.workspace = true
 regex.workspace = true
 tower.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio-util.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+yamux.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -315,7 +315,7 @@ pub(crate) async fn net_sessions(
                     .takes
                     .iter()
                     .filter(|_| calls)
-                    .map(|t| take_json(t, &mut rows, &snr, ids.as_ref(), sees))
+                    .map(|t| take_json(t, &mut rows, &snr, &s.base, ids.as_ref(), sees))
                     // Deleted since the recordings were read.
                     .filter(|t| t.rec.is_some())
                     .collect(),
@@ -433,7 +433,7 @@ pub(crate) async fn conversations(
                 talk_secs: c.talk_secs,
                 recs: rows
                     .into_iter()
-                    .map(|r| recording(r, ids.as_ref(), sees))
+                    .map(|r| recording(&s.base, r, ids.as_ref(), sees))
                     .collect(),
                 opening_copies: overs[a..b]
                     .iter()

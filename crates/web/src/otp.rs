@@ -9,8 +9,9 @@
 //! ([`perm::NODE_CODES`]).
 //!
 //! The secrets have to be readable to check a code, so unlike passwords they
-//! are stored as they are. They never leave `auth.sqlite` once set up, and
-//! are not part of the access file.
+//! are stored as they are. A hub gives them
+//! to its sites (see [`crate::accounts::shared`]); otherwise they never leave
+//! `auth.sqlite` once set up, and are not part of the access file.
 
 use crate::accounts::Status;
 use crate::auth::{AuthError, AuthStore, Result, constant_time_eq};

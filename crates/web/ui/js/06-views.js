@@ -7,7 +7,7 @@ const view = () => $('#view');
 
 // Each list page's filters and selection (its URL query), kept for this
 // tab so going back to the page from another one finds it as it was left.
-const TAB_KEY = 'scanner.tabs';
+const TAB_KEY = siteKey('scanner.tabs');
 const KEPT = ['recordings', 'packets'];
 const tabState = (() => { try { return JSON.parse(sessionStorage.getItem(TAB_KEY) || '{}') || {}; } catch (_) { return {}; } })();
 function keepQuery(name, query) {
@@ -67,7 +67,7 @@ function route() {
   }
   if (KEPT.includes(name)) keepQuery(name, query || '');
   const params = new URLSearchParams(query || '');
-  const views = { live: viewLive, recordings: viewRecordings, nets: viewNets, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, account: viewAccount, help: viewHelp, news: viewNews };
+  const views = { live: viewLive, sites: viewSites, recordings: viewRecordings, nets: viewNets, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, account: viewAccount, help: viewHelp, news: viewNews };
   state.view = views[name] ? name : homeView();
   // Someone without a session who opens Admin wants to log in.
   if (state.view === 'admin' && !canOpen('admin') && !signedIn()) state.view = 'account';
@@ -80,6 +80,7 @@ function route() {
   view().replaceChildren();
   cleanup = fn(view(), params) || null;
   live.sendConfig();
+  if (state.sites) $('#site-pick').value = state.view === 'sites' ? '*' : SITE;
 }
 
 /** In place of a page this user may not see. */
