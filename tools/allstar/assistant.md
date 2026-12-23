@@ -74,15 +74,12 @@ scanner is stopped.
 
 ## Set up
 
-1. `sudo apt install libttspico-utils`: its voice when Mistral can't be
-   reached.
-2. Give the node's file an `[assistant]` section, as in
-   [nodes/41759.toml](nodes/41759.toml), and a `callsign`.
-3. Set `MISTRAL_API_KEY` for `scanner serve`, as for transcripts.
-4. `scanner node render` writes its private node into Asterisk's files. Put
-   `load = chan_usrp.so` in `modules.conf`, and `linkunkeyct_1997 =` in the
-   radio node's stanza of `rpt.conf` for no courtesy tone after its answers.
-   Restart Asterisk; `rpt localnodes` should list 1997.
+1. Give the node's file an `[assistant]` section, as in
+   [nodes/41759.toml](nodes/41759.toml), and a `callsign`. For no courtesy tone
+   after its answers, also `linkunkeyct_1997 = ""` in the node's stanza there.
+2. Set `MISTRAL_API_KEY` for `scanner serve`, as for transcripts.
+3. Run `scanner node install` (see [README.md](README.md)) and restart
+   Asterisk. `rpt localnodes` should list 1997.
 
 `notes` in that section names a text file about the station, which the chat
 model gets as it is with every question.

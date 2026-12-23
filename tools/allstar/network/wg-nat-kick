@@ -1,0 +1,12 @@
+#!/bin/sh
+# If wg0 has had no handshake for 150 s, move to a new local UDP port so the
+# site NATs (router, phone, carrier) build a fresh mapping. A switch of uplink
+# can leave the old flow stuck: the far end answers but the replies never arrive.
+# Run every minute by wg-nat-kick.timer.
+h=$(wg show wg0 latest-handshakes 2>/dev/null | cut -f2) || exit 0
+[ -n "$h" ] || exit 0
+age=$(( $(date +%s) - h ))
+[ "$age" -gt 150 ] || exit 0
+port=$(shuf -i 20000-60000 -n 1)
+wg set wg0 listen-port "$port"
+logger -t wg-nat-kick "no handshake for ${age}s, wg0 now on udp/$port"

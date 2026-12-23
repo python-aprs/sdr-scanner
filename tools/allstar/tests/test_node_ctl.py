@@ -97,3 +97,20 @@ def test_open_commands_go_to_the_scanner(ctl, scanner, monkeypatch):
     assert scanner.asked == [b"open 41759 86\n"]
     scanner.answer = b"error\n"
     assert ctl.main() == 1
+
+
+def test_parrot_waits_for_the_call_to_end(ctl, monkeypatch):
+    states = [("1", "1"), ("0", "1"), ("0", "0")]
+    ran = []
+
+    def run(cmd, **_):
+        ran.append(cmd[-1])
+        if "xnode" not in cmd[-1]:
+            return SimpleNamespace(stdout="")
+        tx, up = states.pop(0)
+        return SimpleNamespace(stdout=f"RPT_TXKEYED={tx}\nRPT_AUTOPATCHUP={up}\n")
+
+    monkeypatch.setattr(ctl.subprocess, "run", run)
+    monkeypatch.setattr(ctl.time, "sleep", lambda s: None)
+    ctl.parrot("41759")
+    assert ran == ["rpt xnode 41759"] * 3 + ["rpt cmd 41759 cop 55"]

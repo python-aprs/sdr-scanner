@@ -32,19 +32,11 @@ sudo python3 -m venv --system-site-packages /opt/winlink-gw/venv
 sudo /opt/winlink-gw/venv/bin/pip install .
 
 sudo install -d -m 750 -g winlink /etc/winlink-gw
-sudo install -m 644 deploy/direwolf.conf /etc/winlink-gw/
-sudo install -m 640 -g winlink deploy/env.example /etc/winlink-gw/env   # then set the password
-sudo install -m 644 deploy/winlink-modem.service deploy/winlink-gw.service \
-    deploy/winlink-gw.target /etc/systemd/system/
-sudo install -m 755 deploy/packet-mode /usr/local/bin/
-sudo install -m 440 deploy/sudoers /etc/sudoers.d/winlink-gw
-sudo install -m 644 deploy/winlink.conf /etc/asterisk/custom/rpt/
-sudo systemctl daemon-reload
 ```
 
-In `/etc/asterisk/modules.conf`, change `noload = chan_usrp.so` to
-`load = chan_usrp.so`, then restart Asterisk. `rpt localnodes` should list
-1998 and 41759.
+Then put `"winlink"` in `with` in the node's file and run `scanner node install`
+(see [../README.md](../README.md)), which installs what is in `deploy/`.
+Restart Asterisk; `rpt localnodes` should list 1998 and 41759.
 
 `/etc/winlink-gw/env` holds the gateway callsign, the grid square, and the
 gateway callsign's Winlink password (`WINLINK_GW_PASSWORD`).

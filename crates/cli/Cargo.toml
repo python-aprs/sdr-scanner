@@ -33,3 +33,6 @@ serde.workspace = true
 toml.workspace = true
 ctrlc.workspace = true
 rpassword.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

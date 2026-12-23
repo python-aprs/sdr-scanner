@@ -28,15 +28,13 @@ Runs on a Raspberry Pi 4's built-in Bluetooth with a Pixel 2.
    ```
 
    An `asl3-asterisk-modules` upgrade puts the stock driver back.
-3. In `modules.conf`, `load` `chan_mobile.so` and `func_timeout.so`.
+3. Put `"phone-patch"` in `with` in the node's file and run `scanner node
+   install` (see [../README.md](../README.md)). Fill in the addresses in
+   `chan_mobile.conf` and your speed dials in `custom/extensions/phone-patch.conf`;
+   the installer writes those only once.
 4. On a simplex node (`duplex` 0 or 1), app_rpt keys the transmitter by VOX on
-   the caller's audio. In the node's stanza in `rpt.conf`:
-
-   ```ini
-   voxtimeout = 20000   ; longest the caller holds the transmitter (ms)
-   voxrecover = 2000    ; then listen this long, so the radio side can break in
-   ```
-
+   the caller's audio, for at most `voxtimeout` and then listening for
+   `voxrecover`, both in the node's file.
    A pause in the caller's audio also unkeys, and restarts the count.
 
 ## If the Bluetooth controller hangs

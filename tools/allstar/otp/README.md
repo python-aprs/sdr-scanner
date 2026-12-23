@@ -58,38 +58,8 @@ them back at `[functions]`.
 
 ## Install
 
-Set up the node's file, `scanner-node.socket` and `node-ctl` as in
-[../README.md](../README.md). Then:
-
-```sh
-sudo install -d /etc/asterisk/custom/{rpt,extensions} /usr/local/share/radio-otp
-sudo ~/sdr-scanner/target/release/scanner node render /etc/scanner/nodes --out /etc/asterisk/custom
-sudo apt install --no-install-recommends libttspico-utils sox
-sudo ./make-prompts
-```
-
-The scanner's user runs the commands as `asterisk`. Unless it may use sudo for
-everything, allow that with `sudo visudo -f /etc/sudoers.d/scanner-node`:
-
-```
-scanner ALL=(asterisk) NOPASSWD: ALL
-```
-
-In `/etc/asterisk`:
-
-- `modules.conf`: `load = func_shell.so`
-- end of `custom/extensions.conf`: `#tryinclude "custom/extensions/*.conf"`
-- end of the node's stanza in `rpt.conf`: `#tryinclude "custom/scanner-lock-41759.conf"`
-
-Load them without a restart:
-
-```sh
-sudo asterisk -rx "module load func_shell.so"
-sudo asterisk -rx "dialplan reload"
-sudo asterisk -rx "module reload app_rpt.so"
-```
-
-Set up your codes on the Account page, try one (`*88 <code> 3 <node>`), and
+`scanner node install` sets it up with the node (see
+[../README.md](../README.md)). Set up your codes on the Account page, try one (`*88 <code> 3 <node>`), and
 then `sudo node-ctl lock 41759` takes the commands away from everyone without one.
 
 ### From radio-otp's own codes

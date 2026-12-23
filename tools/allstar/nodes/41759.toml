@@ -10,8 +10,12 @@ frequency_mhz = 144.96
 # Asterisk's user, who may use `asterisk -rx`. The scanner's user needs to be
 # allowed to in sudoers.
 run_as = "asterisk"
+time_zone = "America/Los_Angeles"
 # This machine's private nodes, not worth a mention: Winlink.
 private = ["1998"]
+
+# What `scanner node install` sets up beside the node itself (../install.toml).
+with = ["winlink", "phone-patch", "phone-uplink", "tunnel", "uplink-fallback"]
 
 commands = "../commands.toml"
 # without = ["phone-patch"]
@@ -52,3 +56,46 @@ not_while = "winlink-gw.target"
 724 = "status,4"
 725 = "status,5"
 955 = "cop,55"           # play back one over
+
+# What is this node's own in Asterisk's files: see ../install.toml.
+[asterisk."modules.conf".modules]
+load = ["chan_usbradio.so"]
+noload = ["chan_simpleusb.so"]
+
+[asterisk."rpt.conf"."41759(node-main)"]
+# chan_usbradio: the radio (an Alinco DR-135T on a CM108) has no squelch line,
+# so squelch is by noise.
+rxchannel = "Radio/41759"
+duplex = 1               # simplex: telemetry and ID, no repeating
+outstreamcmd = "/usr/local/bin/scanner-feed.py,144960000"  # audio to the scanner
+idrecording = "|iKF7HVM"
+idtime = 540000
+totime = 60000           # longest transmission (ms)
+hangtime = 100
+althangtime = 0          # packet mode (cop,19): unkey as soon as a frame ends
+nounkeyct = 1            # without it the node keys up silent after every over
+linkunkeyct_1997 = ""    # no courtesy tone after the assistant, nor Dire Wolf
+linkunkeyct_1998 = ""
+voxtimeout = 20000       # phone patch: longest the caller holds the transmitter
+voxrecover = 2000        # then listen this long, so the radio can break in
+"#tryinclude" = '"custom/scanner-lock-41759.conf"'
+
+# Tones and levels, as set with radio-tune-menu.
+[asterisk."usbradio.conf"."41759(node-main)"]
+ctcssfrom = "dsp"
+rxctcssfreqs = "114.8"
+txctcssfreqs = "114.8"
+txctcssdefault = "114.8"
+rxsqhyst = 500
+txmixb = "composite"
+txtoctype = "no"
+txoffdelay = 60
+rxmixerset = 625
+txmixaset = 900
+txmixbset = 900
+rxvoiceadj = 0.5
+rxctcssadj = 0.5
+txctcssadj = 200
+rxsquelchadj = 700
+fever = 1
+txslimsp = 12000

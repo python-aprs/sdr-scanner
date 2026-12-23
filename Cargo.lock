@@ -1152,6 +1152,7 @@ dependencies = [
  "scanner-web",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
 ]
 

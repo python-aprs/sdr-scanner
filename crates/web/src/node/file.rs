@@ -38,6 +38,14 @@ pub struct NodeFile {
     /// Nodes of this machine's own, which nobody needs to hear about.
     #[serde(default)]
     pub private: Vec<String>,
+    /// Its people's, for what it says; `scanner node install` needs it.
+    pub time_zone: Option<String>,
+    /// For `scanner node install`: optional parts, and what to set in
+    /// Asterisk's files (see `tools/allstar/install.toml`).
+    #[serde(default)]
+    pub with: Vec<String>,
+    #[serde(default)]
+    pub asterisk: toml::Table,
     /// The voice assistant (see [`crate::assistant`]).
     pub assistant: Option<AssistantFile>,
     /// app_rpt functions beside the commands, open to everyone:

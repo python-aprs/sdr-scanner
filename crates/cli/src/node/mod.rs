@@ -11,6 +11,9 @@
 //! | `open <node> <keys>` | starts a command that needs no code, by its DTMF digits |
 //! | `stats <node>` | what the scanner heard lately, as JSON (see [`stats`]) |
 
+mod conf;
+mod install;
+
 use crate::stats;
 use anyhow::{Context, Result, anyhow, bail};
 use scanner_web::auth::AuthStore;
@@ -41,6 +44,10 @@ enum NodeCmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Set up this machine for its nodes: their Asterisk settings, scripts
+    /// and units, from the repository. Shows what would change until given
+    /// `--apply`.
+    Install(install::InstallArgs),
     /// Type to a node's voice assistant instead of keying it, to try it off
     /// the air. Asks the running `scanner serve`.
     Ask {
@@ -90,6 +97,7 @@ pub fn run(a: NodeArgs) -> Result<()> {
             }
             Ok(())
         }
+        NodeCmd::Install(a) => install::run(&a),
         NodeCmd::Ask { node, out, text } => {
             let said = local::request(&out, &format!("ask {node} {text}"))
                 .context("is `scanner serve` running?")?;

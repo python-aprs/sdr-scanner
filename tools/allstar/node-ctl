@@ -3,6 +3,7 @@
 
     node-ctl code <node> <digits>    run by Asterisk: 6-digit code + command
     node-ctl open <node> <keys>      run by Asterisk: a command that needs no code
+    node-ctl parrot <node>           play back the next over, once a call is down
     node-ctl lock | unlock <node>    (root) require codes, or stop requiring them
     node-ctl status <node>
 
@@ -27,6 +28,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 
 SOCKET = os.environ.get("SCANNER_NODE_SOCKET", "/run/scanner-node.sock")
 # Read at the end of the node's stanza in rpt.conf; present = codes required.
@@ -58,6 +60,21 @@ def ask(what, node, digits):
 
 def check(node, digits):
     return ask("code", node, digits)
+
+
+def parrot(node):
+    """Extension 600's part: its call has to be down, and the node unkeyed."""
+
+    def asterisk(command):
+        r = subprocess.run([ASTERISK, "-rx", command], capture_output=True, text=True)
+        return r.stdout.splitlines()
+
+    for _ in range(60):
+        time.sleep(0.3)
+        now = asterisk(f"rpt xnode {node}")
+        if "RPT_TXKEYED=0" in now and "RPT_AUTOPATCHUP=0" in now:
+            asterisk(f"rpt cmd {node} cop 55")
+            return
 
 
 def reload_node():
@@ -115,6 +132,9 @@ def main():
         if word != "ok":
             print(f"node-ctl: {word}", file=sys.stderr)
         return 0 if word == "ok" else 1
+    if args[:1] == ["parrot"] and len(args) == 2 and NODE.fullmatch(args[1]):
+        parrot(args[1])
+        return 0
     actions = {"lock": lock, "unlock": unlock, "status": status}
     if len(args) != 2 or args[0] not in actions or not NODE.fullmatch(args[1]):
         print(__doc__)

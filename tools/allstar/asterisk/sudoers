@@ -1,0 +1,2 @@
+# The scanner runs the nodes' commands as Asterisk's user.
+scanner ALL=(asterisk) NOPASSWD: ALL
