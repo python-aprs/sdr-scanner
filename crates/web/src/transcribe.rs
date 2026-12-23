@@ -5,7 +5,8 @@
 //! worker thread sends each one's WAV to Mistral and stores the text and its
 //! timed segments. A transcript asked for with `follow` carries on along its
 //! QSO: when a new over joins that QSO, it is asked for too, so a QSO in
-//! progress is transcribed as it goes.
+//! progress is transcribed as it goes. So are the nets marked for it (see
+//! [`scanner_store::settings::NetInfo::auto_transcribe`]), while they last.
 //!
 //! A transcribed QSO can also be summarized: [`Transcriber::summarize`] asks
 //! Mistral's chat model for a short overview (who, what about).
@@ -14,11 +15,13 @@
 //! in the recordings folder. Without one there is no transcription.
 
 use crate::{ChannelsHandle, StoredFeed};
+use jiff::tz::TimeZone;
+use scanner_store::settings::Settings;
 use scanner_store::transcripts::Segment;
 use scanner_store::{Index, Query, Stored, qso};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The model used unless `serve --transcribe-model` says otherwise.
@@ -28,6 +31,8 @@ pub const DEFAULT_MODEL: &str = "voxtral-mini-latest";
 pub const DEFAULT_SUMMARY_MODEL: &str = "mistral-medium-latest";
 const BASE: &str = "https://api.mistral.ai/v1";
 
+/// Copies of an over on linked frequencies start within this of each other.
+const SAME_NS: i64 = 1_500_000_000;
 /// How far back the worker looks for the rest of a new over's QSO.
 const LOOKBACK_NS: i64 = 2 * 3600 * 1_000_000_000;
 
@@ -103,13 +108,15 @@ fn agent() -> ureq::Agent {
 impl Transcriber {
     /// Start the worker on the recordings in `dir`. It hears of new ones
     /// from `stored` (and tells it when a transcript is done, so open pages
-    /// refresh); `channels` gives the repeater pairs a QSO spans.
+    /// refresh); `channels` gives the repeater pairs a QSO spans, `nets`
+    /// the nets to transcribe and the time zone they keep.
     pub fn start(
         dir: PathBuf,
         api: Api,
         channels: ChannelsHandle,
+        nets: Option<(Arc<Settings>, TimeZone)>,
         stored: &StoredFeed,
-    ) -> std::io::Result<std::sync::Arc<Self>> {
+    ) -> std::io::Result<Arc<Self>> {
         let (tx, rx) = channel();
         let mut events = stored.subscribe();
         let fwd = tx.clone();
@@ -138,12 +145,13 @@ impl Transcriber {
                     dir,
                     api,
                     channels,
+                    nets,
                     done,
                 }
                 .run(rx)
             })?;
         tx.send(Job::Wake).ok();
-        Ok(std::sync::Arc::new(Transcriber {
+        Ok(Arc::new(Transcriber {
             api: mine,
             tx: Mutex::new(tx),
         }))
@@ -203,6 +211,7 @@ struct Worker {
     dir: PathBuf,
     api: Api,
     channels: ChannelsHandle,
+    nets: Option<(Arc<Settings>, TimeZone)>,
     done: StoredFeed,
 }
 
@@ -222,9 +231,9 @@ impl Worker {
                 continue;
             };
             if let Job::Stored(id) = job
-                && let Err(e) = self.follow(&ix, id)
+                && let Err(e) = self.follow(&ix, id).and_then(|()| self.net(&ix, id))
             {
-                eprintln!("transcripts: following #{id}'s QSO: {e}");
+                eprintln!("transcripts: following #{id}: {e}");
             }
             // Everything waiting, oldest first.
             while let Ok(Some((id, wav))) = ix.next_transcript() {
@@ -296,6 +305,38 @@ impl Worker {
         if ix.follows(&earlier)? {
             ix.request_transcripts(&[id], true, now_ns())?;
         }
+        Ok(())
+    }
+
+    /// A new recording is part of a net marked to be transcribed: ask for
+    /// it, unless another frequency's copy is asked for or stronger.
+    fn net(&self, ix: &Index, id: i64) -> Result<(), scanner_store::index::IndexError> {
+        let (Some((settings, tz)), Some(row)) = (&self.nets, ix.get(id)?) else {
+            return Ok(());
+        };
+        let wanted = |freq, tg, start| crate::nets::wants_transcript(settings, tz, freq, tg, start);
+        if row.transcript.is_some() || !wanted(row.freq_hz, row.dst_id, row.start_ns) {
+            return Ok(());
+        }
+        let near = ix.net_overs(row.start_ns - SAME_NS)?;
+        let Some(me) = near.iter().find(|o| o.call.id == id) else {
+            return Ok(());
+        };
+        let copies: Vec<_> = near
+            .iter()
+            .filter(|o| {
+                o.call.id != id
+                    && o.call.start_ns <= row.start_ns + SAME_NS
+                    && wanted(o.call.freq_hz, o.talkgroup, o.call.start_ns)
+            })
+            .collect();
+        let ids: Vec<i64> = copies.iter().map(|o| o.call.id).collect();
+        if copies.iter().any(|o| o.call.snr_db > me.call.snr_db)
+            || !ix.transcripts(&ids)?.is_empty()
+        {
+            return Ok(());
+        }
+        ix.request_transcripts(&[id], false, now_ns())?;
         Ok(())
     }
 

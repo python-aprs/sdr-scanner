@@ -67,7 +67,7 @@ function route() {
   }
   if (KEPT.includes(name)) keepQuery(name, query || '');
   const params = new URLSearchParams(query || '');
-  const views = { live: viewLive, recordings: viewRecordings, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, account: viewAccount, help: viewHelp, news: viewNews };
+  const views = { live: viewLive, recordings: viewRecordings, nets: viewNets, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, account: viewAccount, help: viewHelp, news: viewNews };
   state.view = views[name] ? name : homeView();
   // Someone without a session who opens Admin wants to log in.
   if (state.view === 'admin' && !canOpen('admin') && !signedIn()) state.view = 'account';

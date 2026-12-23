@@ -21,6 +21,8 @@ pub const RECORDINGS_VIEW: &str = "recordings.view";
 pub const RECORDINGS_PLAY: &str = "recordings.play";
 pub const RECORDINGS_STAR: &str = "recordings.star";
 pub const RECORDINGS_DELETE: &str = "recordings.delete";
+pub const NETS_VIEW: &str = "nets.view";
+pub const NETS_EDIT: &str = "nets.edit";
 pub const TONES_VIEW: &str = "tones.view";
 pub const DTMF_VIEW: &str = "dtmf.view";
 pub const TRANSCRIPTS_VIEW: &str = "transcripts.view";
@@ -82,6 +84,18 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
         "Recordings",
         "Delete recordings",
         "For everyone, for good",
+    ),
+    (
+        NETS_VIEW,
+        "Nets",
+        "See the Nets tab",
+        "Regular nets and when each was heard. Its calls show only with the Recordings tab",
+    ),
+    (
+        NETS_EDIT,
+        "Nets",
+        "Change nets",
+        "Name, edit and delete them, for everyone. Transcribing one automatically takes asking for transcripts too",
     ),
     (
         TONES_VIEW,

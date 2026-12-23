@@ -1,0 +1,76 @@
+# Nets heard near Mount Rainier and Portland, for the web UI's Nets page:
+#
+#     scanner nets import config/rainier-nets.toml --out <recordings folder>
+#
+# adds the ones it doesn't have yet; after that, edit them on the page.
+# Times are local. `mhz` lists every frequency that carries a net. Worked out
+# in December 2026 from a month of recordings and their transcripts, except
+# where a note says otherwise.
+
+[[nets]]
+name = "Cowlitz County ACS"
+days = ["mon"]
+start = "20:00"
+minutes = 30
+mhz = [147.26, 147.86]
+
+[[nets]]
+name = "Oxcom"
+days = ["mon"]
+start = "19:00"
+minutes = 30
+mhz = [145.45]
+
+[[nets]]
+name = "Oregon Original DMR Net"
+days = ["mon"]
+start = "19:00"
+minutes = 30
+mhz = [146.50, 146.73]
+talkgroup = 3141
+
+[[nets]]
+name = "Tuesday net on 146.88"
+days = ["tue"]
+start = "19:00"
+minutes = 30
+mhz = [146.88]
+note = "Masen knows of it; its name isn't confirmed."
+
+[[nets]]
+name = "Wednesday net on 146.96"
+days = ["wed"]
+start = "20:00"
+minutes = 60
+mhz = [146.96]
+note = "Masen knows of it; its name isn't confirmed."
+
+[[nets]]
+name = "DMR Cascades Coffee Net"
+days = ["mon", "wed", "fri"]
+start = "08:00"
+minutes = 60
+mhz = [146.50]
+talkgroup = 3191
+
+[[nets]]
+name = "529 Technical Discussion Net"
+days = ["mon", "tue", "wed", "thu", "fri"]
+start = "10:00"
+minutes = 60
+mhz = [147.18, 145.41]
+
+[[nets]]
+name = "Oregon ARES District 1"
+days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+start = "19:30"
+minutes = 30
+mhz = [147.04, 147.32, 146.72]
+
+[[nets]]
+name = "Happy Hour Net"
+days = ["mon", "tue", "wed", "thu", "fri"]
+start = "17:00"
+minutes = 30
+mhz = [146.50]
+talkgroup = 3141

@@ -162,6 +162,7 @@ pub(crate) async fn channels(
         perm::CHANNELS_VIEW,
         perm::LIVE_VIEW,
         perm::RECORDINGS_VIEW,
+        perm::NETS_VIEW,
         perm::PACKETS_VIEW,
         perm::FT8_VIEW,
     ])?;

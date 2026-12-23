@@ -200,6 +200,10 @@ pub static SCHEMA: Schema = Schema {
             description: "one-time codes for node commands",
             up: Up::Sql(crate::otp::V4),
         },
+        Migration {
+            description: "the Nets tab, for all who have the Recordings tab",
+            up: Up::Sql(crate::accounts::NETS_VIEW),
+        },
     ],
 };
 
@@ -825,5 +829,32 @@ mod tests {
         drop(a);
         let err = AuthStore::open(&p).err().unwrap().to_string();
         assert!(err.contains("newer scanner"), "{err}");
+    }
+
+    #[test]
+    fn those_with_the_recordings_tab_get_the_nets_tab() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let before = Schema {
+            migrations: &SCHEMA.migrations[..4],
+            ..SCHEMA
+        };
+        migrate::migrate(&mut db, &before).unwrap();
+        db.execute_batch(
+            "INSERT INTO users (id, username, password_hash, created_ns)
+                 VALUES (1, 'a', 'h', 0), (2, 'b', 'h', 0);
+             INSERT INTO user_perms VALUES (1, 'recordings.view'), (2, 'live.view');",
+        )
+        .unwrap();
+        let a = AuthStore::init(db).unwrap();
+        let has = |sql: &str| -> i64 { a.db().query_row(sql, [], |r| r.get(0)).unwrap() };
+        // The members group had it; visitors and user 2 didn't.
+        assert_eq!(
+            has("SELECT sum(group_id) FROM group_perms WHERE perm = 'nets.view'"),
+            3
+        );
+        assert_eq!(
+            has("SELECT sum(user_id) FROM user_perms WHERE perm = 'nets.view'"),
+            1
+        );
     }
 }

@@ -1,9 +1,10 @@
 //! Settings changed while the scanner runs (from the web UI or API), kept in
 //! `settings.sqlite` next to the recordings so they survive a restart. For
 //! now: per-frequency lockout and priority overrides on top of the config
-//! file, and the bytes the web interface sent each month.
+//! file, the bytes the web interface sent each month, and the known nets.
 
 use crate::migrate::{self, MigrateError, Migration, Schema, Up};
+use crate::nets::Schedule;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::sync::Mutex;
@@ -44,6 +45,25 @@ pub static SCHEMA: Schema = Schema {
             );",
             ),
         },
+        Migration {
+            description: "nets table",
+            up: Up::Sql(
+                "CREATE TABLE nets (
+                id              INTEGER PRIMARY KEY,
+                name            TEXT    NOT NULL,
+                is_net          INTEGER NOT NULL,
+                days            INTEGER NOT NULL,
+                start_min       INTEGER NOT NULL,
+                minutes         INTEGER NOT NULL,
+                freqs           TEXT    NOT NULL,
+                talkgroup       INTEGER,
+                auto_transcribe INTEGER NOT NULL DEFAULT 0,
+                note            TEXT    NOT NULL DEFAULT '',
+                updated_ns      INTEGER NOT NULL,
+                updated_by      TEXT    NOT NULL
+            );",
+            ),
+        },
     ],
 };
 
@@ -64,6 +84,64 @@ pub struct Override {
     pub priority: Option<bool>,
     pub updated_ns: i64,
     pub updated_by: String,
+}
+
+/// A net someone has written down, or a regular conversation they've said
+/// isn't one (so it isn't suggested again).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Net {
+    pub id: i64,
+    #[serde(flatten)]
+    pub info: NetInfo,
+    pub updated_ns: i64,
+    pub updated_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NetInfo {
+    pub name: String,
+    /// False: looked at, and not a net.
+    #[serde(default = "yes")]
+    pub is_net: bool,
+    #[serde(flatten)]
+    pub when: Schedule,
+    /// Transcribe its recordings as they come in.
+    #[serde(default)]
+    pub auto_transcribe: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl NetInfo {
+    /// Why this can't be saved, if it can't.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let w = &self.when;
+        if self.is_net && self.name.trim().is_empty() {
+            Err("the net needs a name")
+        } else if self.name.chars().count() > 80 || self.note.chars().count() > 500 {
+            Err("a name can have 80 characters and a note 500")
+        } else if w.days == 0 || w.days > 127 {
+            Err("pick at least one weekday")
+        } else if w.start_min >= 1440 {
+            Err("the start is a time of day, in minutes after midnight")
+        } else if !(5..=360).contains(&w.minutes) {
+            Err("the length is 5 minutes to 6 hours")
+        } else if w.freqs.is_empty() || w.freqs.len() > 12 {
+            Err("give 1 to 12 frequencies")
+        } else if w
+            .freqs
+            .iter()
+            .any(|f| !(100_000..=6_000_000_000).contains(f))
+        {
+            Err("frequencies are in Hz")
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub struct Settings {
@@ -165,6 +243,87 @@ impl Settings {
         Ok(rows)
     }
 
+    /// The nets, oldest entry first.
+    pub fn nets(&self) -> Result<Vec<Net>, SettingsError> {
+        let db = self.db();
+        let mut st = db.prepare(
+            "SELECT id, name, is_net, days, start_min, minutes, freqs, talkgroup,
+                    auto_transcribe, note, updated_ns, updated_by FROM nets ORDER BY id",
+        )?;
+        let rows = st
+            .query_map([], |r| {
+                let freqs: String = r.get(6)?;
+                Ok(Net {
+                    id: r.get(0)?,
+                    info: NetInfo {
+                        name: r.get(1)?,
+                        is_net: r.get(2)?,
+                        when: Schedule {
+                            days: r.get(3)?,
+                            start_min: r.get(4)?,
+                            minutes: r.get(5)?,
+                            freqs: freqs.split(',').filter_map(|f| f.parse().ok()).collect(),
+                            talkgroup: r.get(7)?,
+                        },
+                        auto_transcribe: r.get(8)?,
+                        note: r.get(9)?,
+                    },
+                    updated_ns: r.get(10)?,
+                    updated_by: r.get(11)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Save a net: a new one, or over `id`. Returns its id, or `None` when
+    /// there is no net `id`.
+    pub fn save_net(
+        &self,
+        id: Option<i64>,
+        n: &NetInfo,
+        now_ns: i64,
+        by: &str,
+    ) -> Result<Option<i64>, SettingsError> {
+        let db = self.db();
+        let freqs: Vec<String> = n.when.freqs.iter().map(i64::to_string).collect();
+        let vals = params![
+            id,
+            n.name.trim(),
+            n.is_net,
+            n.when.days,
+            n.when.start_min,
+            n.when.minutes,
+            freqs.join(","),
+            n.when.talkgroup,
+            n.auto_transcribe,
+            n.note.trim(),
+            now_ns,
+            by
+        ];
+        if id.is_some() {
+            let hit = db.execute(
+                "UPDATE nets SET name = ?2, is_net = ?3, days = ?4, start_min = ?5, minutes = ?6,
+                        freqs = ?7, talkgroup = ?8, auto_transcribe = ?9, note = ?10,
+                        updated_ns = ?11, updated_by = ?12 WHERE id = ?1",
+                vals,
+            )?;
+            return Ok(id.filter(|_| hit > 0));
+        }
+        db.execute(
+            "INSERT INTO nets (id, name, is_net, days, start_min, minutes, freqs, talkgroup,
+                    auto_transcribe, note, updated_ns, updated_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            vals,
+        )?;
+        Ok(Some(db.last_insert_rowid()))
+    }
+
+    /// Forget a net. False if there was none.
+    pub fn delete_net(&self, id: i64) -> Result<bool, SettingsError> {
+        Ok(self.db().execute("DELETE FROM nets WHERE id = ?1", [id])? > 0)
+    }
+
     /// Back to the config file for this frequency. False if there was no
     /// override.
     pub fn clear(&self, freq_hz: i64) -> Result<bool, SettingsError> {
@@ -225,6 +384,66 @@ mod tests {
             vec![("2026-11", "admin", 7), ("2026-11", "anonymous", 120)]
         );
         assert_eq!(s.egress(12).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn nets_are_saved_changed_and_forgotten() {
+        let s = Settings::in_memory().unwrap();
+        let mut n = NetInfo {
+            name: " ACS ".into(),
+            is_net: true,
+            when: Schedule {
+                days: 1,
+                start_min: 1200,
+                minutes: 30,
+                freqs: vec![147_260_000, 147_860_000],
+                talkgroup: None,
+            },
+            auto_transcribe: false,
+            note: String::new(),
+        };
+        let id = s.save_net(None, &n, 5, "masen").unwrap().unwrap();
+        n.name = "ACS".into();
+        assert_eq!(s.nets().unwrap()[0].info, n);
+        n.auto_transcribe = true;
+        n.when.talkgroup = Some(3);
+        assert_eq!(s.save_net(Some(id), &n, 6, "rick").unwrap(), Some(id));
+        assert_eq!(s.save_net(Some(99), &n, 6, "rick").unwrap(), None);
+        let all = s.nets().unwrap();
+        assert_eq!((all.len(), all[0].updated_by.as_str()), (1, "rick"));
+        assert_eq!(all[0].info, n);
+        assert!(s.delete_net(id).unwrap() && !s.delete_net(id).unwrap());
+
+        assert!(n.check().is_ok());
+        for bad in [
+            NetInfo {
+                name: " ".into(),
+                ..n.clone()
+            },
+            NetInfo {
+                when: Schedule {
+                    days: 0,
+                    ..n.when.clone()
+                },
+                ..n.clone()
+            },
+            NetInfo {
+                when: Schedule {
+                    start_min: 1440,
+                    ..n.when.clone()
+                },
+                ..n.clone()
+            },
+            NetInfo {
+                when: Schedule {
+                    freqs: vec![146],
+                    ..n.when.clone()
+                },
+                ..n.clone()
+            },
+        ] {
+            assert!(bad.check().is_err());
+        }
     }
 
     #[test]

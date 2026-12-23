@@ -129,6 +129,7 @@ const ADMIN_PERMS = ['admin.users', 'admin.storage', 'admin.traffic', 'admin.aud
 const TABS = {
   live: ['live.view'],
   recordings: ['recordings.view'],
+  nets: ['nets.view'],
   packets: ['packets.view', 'winlink.view'],
   ft8: ['ft8.view'],
   node: ['node.view'],

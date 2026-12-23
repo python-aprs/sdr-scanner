@@ -302,6 +302,21 @@ load can only use what earlier files declare.
   (`merge`), so a busy net night stays a few bars. Packets stay single
   dots, drawn faint so busy hours look brighter. Click a merged bar to zoom
   in; drag to narrow the page to a time range.
+- **Nets**: nets someone has written down (the `nets` table in
+  `settings.sqlite`) and, for each, what was recorded every time it was due
+  over the last five weeks; plus conversations that repeat at the same time
+  on the same weekday and may be nets. `scanner_store::nets` works both out
+  from the recordings at each request, and nothing is stored: overs are
+  grouped by channel and DMR talkgroup, a half hour counts with 10 overs and
+  4 minutes of talk, and a time of the week has to be heard in 3 weeks and
+  75 % of those the scanner was recording. Channels that carried the same
+  overs count as one. Times are local to `serve --time-zone`. A net with
+  `auto_transcribe` has each session transcribed as it comes in, up to its
+  usual length, one copy per over. `nets.view` shows the page (its calls
+  need `recordings.view` as well) and `nets.edit` changes nets; setting one to
+  transcribe itself also needs `transcripts.request`. `scanner nets import
+  config/rainier-nets.toml --out <folder>` adds a file's nets, and `scanner
+  nets find` prints the search's results.
 - **Packets**: decoded AX.25 frames, filtered by channel or frequency,
   Since and Until, and text anywhere in the `SRC>DEST,PATH:info` line. Its
   Winlink view (`#/packets?view=winlink`, `GET /api/v1/winlink`) shows the

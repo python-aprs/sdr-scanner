@@ -10,6 +10,9 @@
 //! | `GET /api/v1/recordings` | `recordings.view`; tones, digits and transcripts are left out without `tones.view`, `dtmf.view` and `transcripts.view` |
 //! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together), and a `cursor` (Unix ms): rows from there on are all a browser that cached these must fetch again (`since`) |
 //! | `GET /api/v1/qsos` | same as the list, same filters: the recordings grouped into QSOs (see [`scanner_store::qso`]) that start in a window (`before` Unix seconds, `hours` default 12), lone overs only with `orphans=true`, `gap` seconds between overs (default 60); `next_before` pages back |
+//! | `GET /api/v1/nets` | `nets.view`: nets written down, with each time they were due in the last weeks (`sessions`), and conversations that look like one (see [`scanner_store::nets`]) |
+//! | `GET /api/v1/nets/sessions` | `nets.view`: what was heard each time a net was due, newest first, with its recordings for those with `recordings.view`: a net's `id`, or a schedule (`days`, `start_min`, `minutes`, `freqs` in Hz, `talkgroup`); `before` and `since` Unix seconds, `limit` default 5 |
+//! | `POST /api/v1/nets`, `PUT`/`DELETE /api/v1/nets/{id}` | `nets.edit` (+ CSRF): write down a net, or that something isn't one (`is_net` false); `auto_transcribe` transcribes it as it comes in, and setting it up takes `transcripts.request` too |
 //! | `GET /api/v1/transcripts?ids=1,2` | `transcripts.view`: those recordings' transcripts (`status`, `text`, `segments`) |
 //! | `POST /api/v1/transcripts` | `transcripts.request` (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
 //! | `POST /api/v1/qsos/{id}/summary` | `summaries.request` (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
@@ -23,7 +26,7 @@
 //! | `GET /api/v1/winlink` | `winlink.view`: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
 //! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
-//! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `packets.view` or `ft8.view` for the list without lockouts |
+//! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view` or `ft8.view` for the list without lockouts |
 //! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, and names for the nodes in them (see [`node`]); 404 without `serve --node` (`limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
 //! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (see [`commands`]) |
 //! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number |
@@ -89,6 +92,7 @@ pub mod transcribe;
 pub mod ui;
 
 mod channels;
+mod nets;
 mod packets;
 mod qsos;
 mod recordings;
@@ -117,6 +121,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use access::*;
 use channels::*;
+pub use nets::NetCache;
+use nets::*;
 use node_control::*;
 use packets::*;
 use qsos::*;
@@ -158,6 +164,7 @@ impl Public {
         let live: &[&str] = &[perm::LIVE_VIEW, perm::CHANNELS_VIEW, perm::NODE_VIEW];
         let recordings: &[&str] = &[
             perm::RECORDINGS_VIEW,
+            perm::NETS_VIEW,
             perm::TONES_VIEW,
             perm::DTMF_VIEW,
             perm::TRANSCRIPTS_VIEW,
@@ -256,6 +263,11 @@ pub struct AppState {
     pub transcriber: Option<Arc<transcribe::Transcriber>>,
     /// The AllStarLink node next to the scanner; `None` when there is none.
     pub node: Option<Arc<node::NodeMonitor>>,
+    /// The recordings as the Nets page reads them.
+    pub nets: Arc<NetCache>,
+    /// Where the scanner is: nets keep local time, and the machine's clock
+    /// may be set to another zone.
+    pub time_zone: jiff::tz::TimeZone,
     /// What people can have the node do; `None` for nothing.
     pub node_commands: Option<Arc<commands::Commands>>,
     /// Held while the node is given a command.
@@ -326,6 +338,8 @@ impl AppState {
             stored: stored_feed(),
             transcriber: None,
             node: None,
+            nets: Default::default(),
+            time_zone: jiff::tz::TimeZone::system(),
             node_commands: None,
             node_turn: Default::default(),
             pending_codes: Default::default(),
@@ -636,6 +650,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
         .route("/api/v1/qsos", get(list_qsos))
+        .route("/api/v1/nets", get(list_nets).post(add_net))
+        .route("/api/v1/nets/sessions", get(net_sessions))
+        .route("/api/v1/nets/{id}", put(edit_net).delete(delete_net))
         .route("/api/v1/qsos/{id}/summary", post(summarize_qso))
         .route(
             "/api/v1/transcripts",

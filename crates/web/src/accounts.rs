@@ -95,6 +95,15 @@ INSERT INTO group_perms (group_id, perm) VALUES
 INSERT INTO user_groups (user_id, group_id) SELECT id, 1 FROM users;
 ";
 
+/// The nets are worked out from the recordings, so whoever may see those
+/// starts out seeing the nets.
+pub(crate) const NETS_VIEW: &str = "
+INSERT OR IGNORE INTO group_perms (group_id, perm)
+    SELECT group_id, 'nets.view' FROM group_perms WHERE perm = 'recordings.view';
+INSERT OR IGNORE INTO user_perms (user_id, perm)
+    SELECT user_id, 'nets.view' FROM user_perms WHERE perm = 'recordings.view';
+";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
