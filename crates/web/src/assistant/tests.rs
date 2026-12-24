@@ -647,7 +647,13 @@ fn remembers_people_and_older_conversations() {
     w.memory.age(3 * 86_400_000);
     let mut b = w.agent();
     assert_eq!(b.conversation(), None);
-    wait(|| w.memory.person("W7DG").unwrap().is_some());
+    // Not only the person: `a` sums up too, and if `age` comes between, its
+    // summary is dropped and `b` writes it.
+    wait(|| {
+        w.memory.find(Some("W7DG"), None, None, 1).unwrap()[0]
+            .summary
+            .is_some()
+    });
     assert!(w.ai.lock().unwrap().summed[0].contains("When is the net?"));
     assert!(w.memory.person("K7ZZZ").unwrap().is_none(), "wasn't in it");
     w.talk(&mut b, "Hello, anyone home?", "Hi, your call sign?");
