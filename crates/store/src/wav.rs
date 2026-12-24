@@ -31,6 +31,14 @@ fn header(rate: u32, data_bytes: u32) -> [u8; 44] {
     h
 }
 
+/// A whole WAV file in memory.
+pub fn bytes(rate: u32, samples: &[i16]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(44 + samples.len() * 2);
+    b.extend(header(rate, samples.len() as u32 * 2));
+    b.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    b
+}
+
 impl WavWriter {
     pub fn create(path: &Path, rate: u32) -> io::Result<Self> {
         if let Some(dir) = path.parent() {
@@ -85,14 +93,15 @@ impl WavWriter {
     }
 }
 
-/// Read a 16-bit PCM WAV (mono, or the first channel of several), as
+/// Read a 16-bit PCM or 32-bit float WAV (mono, or the first channel of several), as
 /// written by [`WavWriter`] or most other tools. Returns the sample rate
 /// and the samples in -1..1.
 pub fn read(path: &Path) -> io::Result<(u32, Vec<f32>)> {
     parse(&fs::read(path)?)
 }
 
-fn parse(data: &[u8]) -> io::Result<(u32, Vec<f32>)> {
+/// [`read`], of a file's bytes.
+pub fn parse(data: &[u8]) -> io::Result<(u32, Vec<f32>)> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
     if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
         return Err(bad("not a WAV file"));
@@ -116,9 +125,14 @@ fn parse(data: &[u8]) -> io::Result<(u32, Vec<f32>)> {
             }
             b"data" => {
                 let (tag, channels, rate, bits) = fmt.ok_or_else(|| bad("no fmt chunk"))?;
-                // 1 = PCM; 0xFFFE = extensible, which we take as PCM too.
-                if !(tag == 1 || tag == 0xFFFE) || bits != 16 || channels == 0 {
-                    return Err(bad("only 16-bit PCM WAV is supported"));
+                // 1 = PCM, 3 = float, 0xFFFE = extensible: the size tells.
+                let float = match (tag, bits) {
+                    (1 | 0xFFFE, 16) => false,
+                    (3 | 0xFFFE, 32) => true,
+                    _ => return Err(bad("only 16-bit PCM and 32-bit float WAV are supported")),
+                };
+                if channels == 0 {
+                    return Err(bad("no channels"));
                 }
                 // A header left at 0 (a `.part`) means "to the end".
                 let end = if len == 0 {
@@ -126,11 +140,16 @@ fn parse(data: &[u8]) -> io::Result<(u32, Vec<f32>)> {
                 } else {
                     (body + len).min(data.len())
                 };
-                let step = 2 * channels as usize;
-                let samples = data[body..end]
-                    .chunks_exact(step)
-                    .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
-                    .collect();
+                let frames = data[body..end].chunks_exact(bits as usize / 8 * channels as usize);
+                let samples = if float {
+                    frames
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect()
+                } else {
+                    frames
+                        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                        .collect()
+                };
                 return Ok((rate, samples));
             }
             _ => {}

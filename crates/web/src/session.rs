@@ -45,15 +45,16 @@ async fn describe(s: &AppState, c: Caller) -> Result<SessionInfo, ApiError> {
         _ => None,
     };
     let auth = s.auth.clone();
-    let (user, sign_ups) = blocking(move || {
+    let (user, sign_ups, at_sites) = blocking(move || {
         let Some(auth) = auth else {
-            return Ok((None, accounts::SignUps::Closed));
+            return Ok((None, accounts::SignUps::Closed, Vec::new()));
         };
         let user = match user_id {
             Some(id) => auth.user(id).map_err(auth_err)?,
             None => None,
         };
-        Ok((user, auth.registration().map_err(auth_err)?.mode))
+        let sign_ups = auth.registration().map_err(auth_err)?.mode;
+        Ok((user, sign_ups, auth.site_commands().map_err(auth_err)?))
     })
     .await?;
     let (callsign, groups) = user.map_or((None, Vec::new()), |u| (Some(u.callsign), u.groups));
@@ -66,7 +67,7 @@ async fn describe(s: &AppState, c: Caller) -> Result<SessionInfo, ApiError> {
         username: None,
         callsign,
         groups,
-        permissions: c.perms.expand(&s.catalog()),
+        permissions: c.perms.expand(&s.catalog(at_sites)),
         csrf_token: None,
         expires_ns: None,
         via: None,

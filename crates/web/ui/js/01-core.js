@@ -92,6 +92,16 @@ const state = {
   view: null,
 };
 
+// The site these pages are about: '' for this scanner, else the name of one
+// used through it, whose pages are at /site/<name>/.
+const SITE = (() => { const m = location.pathname.match(/^\/site\/([a-z0-9-]+)\//); return m ? m[1] : ''; })();
+const API = SITE ? `/api/v1/sites/${SITE}` : '/api/v1';
+// Accounts are the same everywhere, and kept here.
+const apiBase = (path, hub) => (hub || /^\/(auth|admin)\//.test(path) ? '/api/v1' : API);
+/** A storage key for things that are one site's own. */
+const siteKey = (key) => (SITE ? `${key}@${SITE}` : key);
+
+/** Ask the API. `hub`: this scanner's, whichever site the page is about. */
 async function api(path, opts = {}) {
   const headers = { Accept: 'application/json' };
   const init = { method: opts.method || 'GET', headers, credentials: 'same-origin' };
@@ -106,7 +116,7 @@ async function api(path, opts = {}) {
   if (init.method !== 'GET' && state.session && state.session.csrf_token) {
     headers['X-CSRF-Token'] = state.session.csrf_token;
   }
-  const r = await fetch(`/api/v1${path}`, init);
+  const r = await fetch(`${apiBase(path, opts.hub)}${path}`, init);
   if (r.status === 204) return null;
   let data = null;
   try { data = await r.json(); } catch (_) { /* empty body */ }
@@ -125,7 +135,7 @@ const canPlay = () => can('recordings.play') && !budgetSpent();
 const canListen = () => can('live.listen') && !budgetSpent();
 
 // The tabs, and the permissions of which any one shows each.
-const ADMIN_PERMS = ['admin.users', 'admin.storage', 'admin.traffic', 'admin.audit', 'admin.tokens'];
+const ADMIN_PERMS = ['admin.users', 'admin.storage', 'admin.traffic', 'admin.audit', 'admin.tokens', 'admin.sites'];
 const TABS = {
   live: ['live.view'],
   recordings: ['recordings.view'],

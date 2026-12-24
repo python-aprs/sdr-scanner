@@ -14,7 +14,7 @@ const live = {
     if (!this.allowed()) { setLink('down', 'Private'); return; }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     setLink('busy', 'Connecting');
-    const ws = new WebSocket(`${proto}//${location.host}/api/v1/live`);
+    const ws = new WebSocket(`${proto}//${location.host}${API}/live`);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = () => { this.retry = 1000; setLink('up', 'Live'); this.sendConfig(); };

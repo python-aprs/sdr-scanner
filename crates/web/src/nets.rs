@@ -315,7 +315,7 @@ pub(crate) async fn net_sessions(
                     .takes
                     .iter()
                     .filter(|_| calls)
-                    .map(|t| take_json(t, &mut rows, &snr, ids.as_ref(), sees))
+                    .map(|t| take_json(t, &mut rows, &snr, &s.base, ids.as_ref(), sees))
                     // Deleted since the recordings were read.
                     .filter(|t| t.rec.is_some())
                     .collect(),
@@ -325,6 +325,124 @@ pub(crate) async fn net_sessions(
             })
             .collect();
         Ok(serde_json::json!({ "items": items, "next_before": next }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+/// Query string of the conversations list.
+#[derive(Deserialize)]
+pub(crate) struct ConversationParams {
+    /// Unix seconds.
+    since: f64,
+    until: f64,
+    /// Only on this frequency (Hz).
+    freq: Option<f64>,
+    /// Not on this one.
+    without: Option<f64>,
+    /// How many come with their recordings: default 10.
+    limit: Option<usize>,
+}
+
+/// Talk long enough to be a net.
+#[derive(Serialize)]
+struct ConversationJson {
+    /// Where most of it was heard first.
+    freqs: Vec<i64>,
+    talkgroup: Option<i64>,
+    talkgroup_name: Option<String>,
+    start_ms: i64,
+    end_ms: i64,
+    /// When a net would have opened, and whether that is on the hour or half
+    /// hour.
+    opens_ms: i64,
+    on_time: bool,
+    /// Of 1, 7 and 14 days before, when the channel was in conversation then
+    /// too.
+    earlier_ms: Vec<i64>,
+    overs: usize,
+    talk_secs: f64,
+    /// Its recordings on the first frequency, oldest first.
+    recs: Vec<Recording>,
+    /// Recordings of its first ten minutes on the others.
+    opening_copies: Vec<i64>,
+}
+
+/// The longest stretch looked through at once.
+const CONVERSATIONS_NS: i64 = 7 * DAY_NS;
+/// Recordings given of one conversation.
+const CONVERSATION_RECS: usize = 500;
+
+/// Conversations long enough to be a net, the likeliest first: those that
+/// began when nets do, and the longest of them.
+pub(crate) async fn conversations(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlQuery(p): UrlQuery<ConversationParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let c = s.caller(&headers).await?;
+    c.require(perm::NETS_VIEW)?;
+    c.require(perm::RECORDINGS_VIEW)?;
+    let sees = Sees::of(&c);
+    let (from, to) = ((p.since * 1e9) as i64, (p.until * 1e9) as i64);
+    if to.saturating_sub(from) > CONVERSATIONS_NS {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "at most a week at once".into(),
+        ));
+    }
+    let v = blocking(move || {
+        let ix = s.index()?;
+        let ids = s.dmr_ids();
+        let overs = s.nets.overs(&ix)?;
+        let near = |f: Option<f64>, o: &Over| f.map(|f| (o.call.freq_hz - f).abs() < 1300.0);
+        let mut found = nets::conversations(&overs, from, to, |o| {
+            near(p.freq, o).unwrap_or(true) && !near(p.without, o).unwrap_or(false)
+        });
+        // Most talk first already.
+        found.sort_by_key(|c| !c.opening().1);
+        let limit = p.limit.unwrap_or(10).min(40);
+        let mut items = Vec::new();
+        for (i, c) in found.iter().enumerate() {
+            let (opens, on_time) = c.opening();
+            let some = &c.ids[..c.ids.len().min(CONVERSATION_RECS)];
+            let mut rows = if i < limit {
+                ix.rows(some).map_err(db_err)?
+            } else {
+                Vec::new()
+            };
+            rows.sort_by_key(|r| r.start_ns);
+            let a = overs.partition_point(|o| o.call.start_ns < opens);
+            let b = overs.partition_point(|o| o.call.start_ns < opens + 600 * 1_000_000_000);
+            let group = c.talkgroup.and_then(|t| u32::try_from(t).ok());
+            items.push(ConversationJson {
+                freqs: c.freqs.clone(),
+                talkgroup: c.talkgroup,
+                talkgroup_name: group.and_then(|t| Some(ids.as_ref()?.talkgroup(t).ok()??.name)),
+                start_ms: c.start_ns / 1_000_000,
+                end_ms: c.end_ns / 1_000_000,
+                opens_ms: opens / 1_000_000,
+                on_time,
+                earlier_ms: if i < limit {
+                    let days = c.earlier(&overs, &s.time_zone);
+                    days.iter().map(|ns| ns / 1_000_000).collect()
+                } else {
+                    Vec::new()
+                },
+                overs: c.ids.len(),
+                talk_secs: c.talk_secs,
+                recs: rows
+                    .into_iter()
+                    .map(|r| recording(&s.base, r, ids.as_ref(), sees))
+                    .collect(),
+                opening_copies: overs[a..b]
+                    .iter()
+                    .map(|o| o.call.id)
+                    .filter(|id| c.copies.contains(id))
+                    .collect(),
+            });
+        }
+        Ok(serde_json::json!({ "items": items }))
     })
     .await?;
     Ok(Json(v))

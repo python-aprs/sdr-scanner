@@ -54,11 +54,14 @@ pub(crate) fn take_json(
     t: &qso::Take,
     rows: &mut std::collections::HashMap<i64, Row>,
     heard: &std::collections::HashMap<i64, (f64, Option<f64>)>,
+    base: &str,
     ids: Option<&DmrIds>,
     sees: Sees,
 ) -> TakeJson {
     TakeJson {
-        rec: rows.remove(&t.ids[0]).map(|r| recording(r, ids, sees)),
+        rec: rows
+            .remove(&t.ids[0])
+            .map(|r| recording(base, r, ids, sees)),
         alts: t.ids[1..]
             .iter()
             .map(|id| {
@@ -111,7 +114,7 @@ pub(crate) async fn list_qsos(
         ..qso::Params::default()
     };
     let orphans = w.orphans.unwrap_or(false);
-    let (items, older, open) = blocking(move || {
+    let (items, older, cursor) = blocking(move || {
         let ix = s.index()?;
         let ids = s.dmr_ids();
         add_callsign_ids(&mut q, ids.as_ref());
@@ -147,7 +150,7 @@ pub(crate) async fn list_qsos(
                 takes: g
                     .takes
                     .iter()
-                    .map(|t| take_json(t, &mut rows, &snr, ids.as_ref(), sees))
+                    .map(|t| take_json(t, &mut rows, &snr, &s.base, ids.as_ref(), sees))
                     .collect(),
                 summary: None,
             })
@@ -169,7 +172,7 @@ pub(crate) async fn list_qsos(
                 .oldest_complete_ns()
                 .map_err(db_err)?
                 .is_some_and(|o| o < start);
-        Ok((items, older, open))
+        Ok((items, older, s.cursor_ms(open)))
     })
     .await?;
     Ok(Json(serde_json::json!({
@@ -177,7 +180,7 @@ pub(crate) async fn list_qsos(
         "since": start as f64 / 1e9,
         "until": end as f64 / 1e9,
         "next_before": older.then_some(start as f64 / 1e9),
-        "cursor": cursor_ms(open),
+        "cursor": cursor,
     })))
 }
 

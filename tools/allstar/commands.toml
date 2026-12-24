@@ -1,0 +1,149 @@
+# What people can have the nodes do, on the scanner's Node page or over the air
+# with a one-time code (*88, the code, the command; see otp/README.md). A
+# node's file takes this list with `commands`, leaves some out with `without`,
+# and can add or replace commands of its own.
+#
+# Each command has a permission, node.run.<id>, to give out on the Admin page.
+#
+#   dtmf      what to key after the code: two digits, or one and N for a number
+#             of any length, or X for one digit
+#   open      the node also takes it without a code, as *<dtmf>
+#   arg       what that number is; {N} stands for it
+#   confirm   ask first on the web
+#   say       how the voice assistant puts it, where the label won't do
+#   heard     it is heard on the air for itself, so the assistant says nothing
+#
+# and one of
+#
+#   rpt       an app_rpt function, as in rpt.conf; the number goes to it
+#   run       a program, by its whole path, and its arguments; {node} is the
+#             node's number
+#   dialplan  hand over to the dialplan (over the air only)
+#   assistant what the voice assistant does: on, off or echo
+#
+# `scanner node render` writes the Asterisk side from this.
+
+[[command]]
+id = "link"
+label = "Link to a node"
+detail = "Both ways: this node transmits what the other hears, and the other way round"
+dtmf = "3N"
+arg = "Node number"
+rpt = "ilink,3"
+say = "Link to node {N}"
+
+[[command]]
+id = "monitor"
+label = "Listen to a node"
+detail = "Link one way: this node only transmits what the other hears"
+dtmf = "2N"
+arg = "Node number"
+rpt = "ilink,2"
+say = "Link to node {N}, listen only"
+
+[[command]]
+id = "unlink"
+label = "Unlink a node"
+dtmf = "1N"
+open = true
+arg = "Node number"
+rpt = "ilink,1"
+say = "Unlink node {N}"
+
+[[command]]
+id = "identify"
+label = "Say the ID"
+dtmf = "711"
+open = true
+rpt = "status,11"
+heard = true
+
+[[command]]
+id = "time"
+label = "Say the time"
+dtmf = "712"
+open = true
+rpt = "status,12"
+heard = true
+
+[[command]]
+id = "report-network"
+label = "Network report"
+detail = "Says the site's addresses and whether the internet is up"
+dtmf = "81"
+open = true
+run = ["/usr/local/bin/node-report", "{node}", "network"]
+say = "Play the network report"
+heard = true
+
+[[command]]
+id = "report-scanner"
+label = "Scanner report"
+detail = "Says what the scanner heard in the last hours"
+dtmf = "82"
+open = true
+run = ["/usr/local/bin/node-report", "{node}", "scanner"]
+say = "Play the scanner report"
+heard = true
+
+[[command]]
+id = "report-phone"
+label = "Phone report"
+detail = "Says how the site's phone is doing"
+dtmf = "83"
+open = true
+run = ["/usr/local/bin/node-report", "{node}", "phone"]
+say = "Play the phone report"
+heard = true
+
+[[command]]
+id = "packet-on"
+label = "Packet mode on"
+detail = "Restarts Asterisk, which drops the node's links"
+dtmf = "84"
+run = ["/usr/local/bin/packet-mode", "on"]
+confirm = true
+say = "Turn packet mode on, which ends this session"
+
+[[command]]
+id = "packet-off"
+label = "Packet mode off"
+detail = "Restarts Asterisk, which drops the node's links"
+dtmf = "85"
+open = true
+run = ["/usr/local/bin/packet-mode", "off"]
+confirm = true
+
+# The voice assistant's: nodes without [assistant] in their file don't have
+# these.
+[[command]]
+id = "voice-on"
+label = "Voice assistant on"
+detail = "Answers spoken questions on the node until nobody has talked to it for a while"
+dtmf = "86"
+open = true
+assistant = "on"
+
+[[command]]
+id = "voice-off"
+label = "Voice assistant off"
+dtmf = "87"
+open = true
+assistant = "off"
+
+[[command]]
+id = "voice-echo"
+label = "Echo mode"
+detail = "The voice assistant repeats each over, to hear how you sound"
+dtmf = "90"
+assistant = "echo"
+say = "Start echo mode"
+
+# Needs [phone-patch] in the dialplan (phone-patch/). Without it, take this out.
+[[command]]
+id = "phone-patch"
+label = "Phone patch"
+detail = "Call a speed dial through the site's phone. Over the air only"
+dtmf = "7X"
+arg = "Speed dial"
+dialplan = "patch {N}"

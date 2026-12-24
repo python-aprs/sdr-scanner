@@ -17,7 +17,9 @@
 //! | `POST /api/v1/transcripts` | `transcripts.request` (+ CSRF): `{"ids": [..], "follow": bool}` asks for speech to text (see [`transcribe`]); `follow` carries on along each one's QSO |
 //! | `POST /api/v1/qsos/{id}/summary` | `summaries.request` (+ CSRF): `{"ids": [..]}`, one recording per over: a chat model's overview of their transcripts, kept with the QSO (`summary` in the list) |
 //! | `GET /api/v1/recordings/{id}/srt` | `transcripts.view`: the transcript as a SubRip file |
+//! | `GET /api/v1/nets/conversations` | `nets.view` and `recordings.view`: talk long enough to be a net, whether or not one is written down (`since`, `until` Unix seconds; `freq` Hz for one channel, `without` to leave one out; `limit` of them with their recordings) |
 //! | `GET /api/v1/recordings/{id}` | same as the list |
+//! | `/api/v1/sites...`, `/api/v1/admin/sites...` | the other scanners used through this one (see [`hub`]) |
 //! | `PATCH /api/v1/recordings/{id}` | `recordings.star` (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | `recordings.delete` (+ CSRF): delete the recording's files and its row |
 //! | `GET /api/v1/recordings/{id}/audio` | `recordings.play`: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
@@ -27,9 +29,9 @@
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
 //! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view` or `ft8.view` for the list without lockouts |
-//! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, and names for the nodes in them (see [`node`]); 404 without `serve --node` (`limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
-//! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (see [`commands`]) |
-//! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number |
+//! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, names for the nodes in them, and `nodes`, all there are (see [`node`]); 404 without `serve --node` (`node`: its number, else the first; `limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
+//! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (`node`), see [`node::commands`] |
+//! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number (`node`) |
 //! | `GET /api/v1/storage` | `admin.storage`: disk usage, budget, free space and what retention deleted |
 //! | `GET /api/v1/egress` | `admin.traffic`: bytes sent per class this month and earlier ones (see [`egress`]) |
 //! | `PATCH /api/v1/channels/{freq_hz}` | `channels.edit` (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
@@ -79,19 +81,20 @@
 
 mod access;
 pub mod accounts;
+pub mod assistant;
 pub mod audio;
 pub mod auth;
-pub mod commands;
 pub mod egress;
 pub mod live;
+pub mod mistral;
 pub mod node;
-pub mod node_control;
 pub mod otp;
 pub mod perm;
 pub mod transcribe;
 pub mod ui;
 
 mod channels;
+pub mod hub;
 mod nets;
 mod packets;
 mod qsos;
@@ -108,7 +111,7 @@ use axum::extract::{
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use perm::Perms;
 use scanner_store::dmr_ids::{DmrIds, Talkgroup, User as DmrUser};
@@ -116,14 +119,14 @@ use scanner_store::settings::{Override, Settings};
 use scanner_store::{Index, PacketQuery, Query, Row, Span, merge_spans};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use access::*;
 use channels::*;
 pub use nets::NetCache;
 use nets::*;
-use node_control::*;
+use node::control::*;
 use packets::*;
 use qsos::*;
 use recordings::*;
@@ -199,6 +202,8 @@ pub struct ActiveChannel {
 /// Snapshot of the running scanner, published by the DSP thread.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LiveStatus {
+    /// Only an AllStarLink node here, so nothing is scanned.
+    pub no_radio: bool,
     pub source: String,
     pub sample_rate: f64,
     pub center_freq_hz: f64,
@@ -261,19 +266,31 @@ pub struct AppState {
     pub stored: StoredFeed,
     /// Speech to text; `None` when no API key is set up.
     pub transcriber: Option<Arc<transcribe::Transcriber>>,
-    /// The AllStarLink node next to the scanner; `None` when there is none.
-    pub node: Option<Arc<node::NodeMonitor>>,
+    /// The AllStarLink nodes this scanner looks after.
+    pub nodes: Vec<Arc<node::Node>>,
     /// The recordings as the Nets page reads them.
     pub nets: Arc<NetCache>,
     /// Where the scanner is: nets keep local time, and the machine's clock
     /// may be set to another zone.
     pub time_zone: jiff::tz::TimeZone,
-    /// What people can have the node do; `None` for nothing.
-    pub node_commands: Option<Arc<commands::Commands>>,
-    /// Held while the node is given a command.
-    pub node_turn: Arc<tokio::sync::Mutex<()>>,
     /// One-time codes being set up.
-    pub pending_codes: node_control::PendingCodes,
+    pub pending_codes: node::control::PendingCodes,
+    /// Requests come from a part of the scanner itself, with this group's
+    /// permissions, and not from the network.
+    pub acting: Option<&'static str>,
+    /// Where this state's API is, for the addresses in its answers:
+    /// `/api/v1`, or `/api/v1/sites/<name>` for the copy of a site's index.
+    pub base: Arc<str>,
+    /// Folder of the DMR id lists.
+    pub dmr_ids: PathBuf,
+    /// For a copy of a site's index: up to when (Unix ms) it is complete.
+    pub synced: Option<Arc<std::sync::atomic::AtomicI64>>,
+    /// The sites this scanner is the hub of; `None` if it can't be one.
+    pub hub: Option<hub::HubHandle>,
+    /// The hub this scanner is a site of, as an address to show.
+    pub hub_address: Option<Arc<str>>,
+    /// Requests come from the hub, which says who is asking.
+    pub(crate) linked: bool,
 }
 
 /// What the recorder has just stored. Sending with no one subscribed is fine.
@@ -319,6 +336,12 @@ impl AppState {
         }
         AppState {
             status,
+            base: "/api/v1".into(),
+            dmr_ids: recordings.clone(),
+            synced: None,
+            hub: None,
+            hub_address: None,
+            linked: false,
             recordings,
             public,
             auth,
@@ -337,12 +360,11 @@ impl AppState {
             packets: packet_feed(),
             stored: stored_feed(),
             transcriber: None,
-            node: None,
+            nodes: Vec::new(),
             nets: Default::default(),
             time_zone: jiff::tz::TimeZone::system(),
-            node_commands: None,
-            node_turn: Default::default(),
             pending_codes: Default::default(),
+            acting: None,
         }
     }
 }
@@ -358,6 +380,10 @@ enum Via {
         session: Session,
     },
     Token(Token),
+    /// A part of the scanner itself (see [`AppState::acting`]).
+    Program(&'static str),
+    /// Someone using this site through the hub.
+    Hub(String),
 }
 
 #[derive(Debug, Clone)]
@@ -372,13 +398,19 @@ impl Caller {
         match &self.via {
             Via::Session { session, .. } => session.username.clone(),
             Via::Token(t) => format!("token:{}", t.name),
+            Via::Program(name) => (*name).into(),
+            Via::Hub(who) => who.clone(),
             _ => "-".into(),
         }
     }
 
     /// Someone with an account, or their script.
     fn signed_in(&self) -> bool {
-        matches!(self.via, Via::Session { .. } | Via::Token(_))
+        match &self.via {
+            Via::Session { .. } | Via::Token(_) => true,
+            Via::Hub(who) => who != "-",
+            _ => false,
+        }
     }
 
     fn has(&self, key: &str) -> bool {
@@ -497,6 +529,9 @@ impl AppState {
     /// Who is calling, and what they may do. A bearer token wins over a
     /// cookie.
     async fn caller(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
+        if self.linked {
+            return Ok(hub::site::caller(headers));
+        }
         let token = bearer(headers);
         let Some(auth) = self.auth.clone() else {
             return Ok(Caller {
@@ -509,6 +544,16 @@ impl AppState {
                 },
             });
         };
+        if let Some(group) = self.acting {
+            return blocking(move || {
+                Ok(Caller {
+                    perms: auth.group_perms(group).map_err(auth_err)?,
+                    class: egress::Class::Exempt,
+                    via: Via::Program(group),
+                })
+            })
+            .await;
+        }
         let cookie = session_cookie(headers);
         blocking(move || {
             let now = now_ns();
@@ -608,8 +653,27 @@ impl AppState {
     /// The DMR id names, if any lists have been imported (`scanner dmr-ids
     /// import`); without them calls just show their numbers.
     fn dmr_ids(&self) -> Option<DmrIds> {
-        DmrIds::open_reader(&self.recordings.join(scanner_store::dmr_ids::FILE)).ok()
+        DmrIds::open_reader(&self.dmr_ids.join(scanner_store::dmr_ids::FILE)).ok()
     }
+}
+
+/// A setting that doesn't belong on the command line, such as a key: from
+/// the environment, else from `<dir>/.env` (`KEY=value` lines, `export` and
+/// quotes allowed).
+pub fn var_from_env(dir: &Path, name: &str) -> Option<String> {
+    if let Ok(k) = std::env::var(name)
+        && !k.trim().is_empty()
+    {
+        return Some(k.trim().to_string());
+    }
+    let text = std::fs::read_to_string(dir.join(".env")).ok()?;
+    text.lines().find_map(|l| {
+        let l = l.trim();
+        let l = l.strip_prefix("export ").unwrap_or(l);
+        let v = l.strip_prefix(name)?.trim_start().strip_prefix('=')?.trim();
+        let v = v.trim_matches(|c| c == '"' || c == '\'');
+        (!v.is_empty()).then(|| v.to_string())
+    })
 }
 
 fn auth_err(e: auth::AuthError) -> ApiError {
@@ -636,7 +700,8 @@ pub fn router(state: AppState) -> Router {
     for path in ui::paths() {
         r = r.route(path, get(ui::asset));
     }
-    r.route("/api/v1/status", get(status))
+    r.route("/site/{name}/", get(ui::site_page))
+        .route("/api/v1/status", get(status))
         .route("/api/v1/channels", get(channels))
         .route("/api/v1/storage", get(storage))
         .route("/api/v1/egress", get(egress_report))
@@ -652,6 +717,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/qsos", get(list_qsos))
         .route("/api/v1/nets", get(list_nets).post(add_net))
         .route("/api/v1/nets/sessions", get(net_sessions))
+        .route("/api/v1/nets/conversations", get(conversations))
         .route("/api/v1/nets/{id}", put(edit_net).delete(delete_net))
         .route("/api/v1/qsos/{id}/summary", post(summarize_qso))
         .route(
@@ -664,7 +730,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/winlink", get(list_winlink))
         .route("/api/v1/winlink/messages/{mid}", get(winlink_message))
         .route("/api/v1/ft8", get(list_ft8))
-        .route("/api/v1/node", get(node::node_status))
+        .route("/api/v1/node", get(node::monitor::node_status))
         .route("/api/v1/node/commands", get(list_commands))
         .route("/api/v1/node/commands/{id}", post(give_command))
         .route(
@@ -711,6 +777,16 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(1024 * 1024)),
         )
         .route("/api/v1/admin/audit", get(audit_log))
+        .route("/api/v1/admin/sites", post(hub::add_site))
+        .route("/api/v1/admin/sites/{site}", delete(hub::remove_site))
+        .route("/api/v1/sites", get(hub::list_sites))
+        .route("/api/v1/sites/recordings", get(hub::all_recordings))
+        .route("/api/v1/sites/{site}/{*path}", any(hub::at_site))
+        .route("/api/v1/link", get(hub::connect))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            hub::site::accounts_are_the_hubs,
+        ))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(axum::middleware::from_fn(ui::security_headers))
         .layer(axum::middleware::from_fn_with_state(
@@ -733,7 +809,8 @@ async fn count_egress(
     // Only a real login can be exempt, so a made-up cookie can't move
     // traffic off the budget. (Visitors never are; asking the database
     // about each of their requests would be a waste.)
-    let creds = bearer(req.headers()).is_some() || session_cookie(req.headers()).is_some();
+    let creds =
+        s.linked || bearer(req.headers()).is_some() || session_cookie(req.headers()).is_some();
     let class = if creds {
         s.caller(req.headers())
             .await
@@ -776,22 +853,33 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "worker failed".into()))?
 }
 
-/// Run the API on its own thread with a small tokio runtime, so the DSP
+/// Run the API on its own thread, connected to a hub if this is a site with a small tokio runtime, so the DSP
 /// threads stay plain std threads.
 pub fn spawn(
     addr: std::net::SocketAddr,
-    state: AppState,
+    mut state: AppState,
+    site_of: Option<hub::site::HubAddress>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    state.hub_address = site_of.as_ref().map(|h| h.shown.as_str().into());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("web")
         .enable_all()
         .build()?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(addr))?;
+    for a in state.nodes.iter().filter_map(|n| n.assistant.as_ref()) {
+        a.connect(&state, rt.handle().clone());
+    }
+    if !state.nodes.is_empty() {
+        node::local::listen(&state.recordings, state.nodes.clone())?;
+    }
     std::thread::Builder::new()
         .name("web-main".into())
         .spawn(move || {
             rt.block_on(async move {
+                if let Some(h) = site_of {
+                    tokio::spawn(hub::site::stay_connected(state.clone(), h));
+                }
                 if let Some(e) = state.egress.clone() {
                     tokio::spawn(async move {
                         let mut t = tokio::time::interval(std::time::Duration::from_secs(10));

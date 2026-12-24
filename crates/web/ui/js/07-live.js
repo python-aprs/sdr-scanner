@@ -24,7 +24,7 @@ const waterfallWrap = h('div', { class: 'wf-wrap' }, waterfallCanvas, waterfallL
 // times, and the span it covers. Saved every few seconds while frames
 // arrive and when the page is left; used only when the span and width
 // still match. The time since then shows as a pause in the labels.
-const WF_KEY = 'scanner.waterfall';
+const WF_KEY = siteKey('scanner.waterfall');
 const WF_KEEP_MS = 12 * 3600e3;
 const waterfallSaved = (() => {
   let v = null;
@@ -78,17 +78,17 @@ function viewLive(root) {
     h('div', { class: 'panel-head' }, h('h2', {}, 'Latest recordings'), h('span', { class: 'spacer' }), h('a', { href: '#/recordings' }, 'All recordings')),
     recentBody);
 
-  root.append(
-    stats,
-    h('div', { class: 'grid live-grid' },
-      h('section', { class: 'panel' },
+  const specPanel = h('section', { class: 'panel', hidden: !!(state.status && state.status.no_radio) },
         h('div', { class: 'panel-head' },
           h('h2', {}, 'Spectrum'), helpLink('live'), h('span', { class: 'muted', id: 'span-label' }), h('span', { class: 'spacer' }),
           h('div', { class: 'controls' }, h('label', {}, 'Range', rangeSel), h('label', {}, 'Rate', rateSel))),
-        scope),
+        scope);
+  const grid = h('div', { class: 'grid live-grid' },
+      specPanel,
       h('div', { class: 'grid' },
         h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'On the air now'), h('span', { class: 'spacer' }), listenCtl), activeList),
-        recentPanel)));
+        recentPanel));
+  root.append(stats, grid);
 
   // --- drawing ---
   const wfCtx = fall.getContext('2d', { willReadFrequently: false });
@@ -489,6 +489,10 @@ function viewLive(root) {
     statEls.dropped.classList.toggle('warn', (st.samples_dropped || 0) > 0);
     statEls.recorded.textContent = fmtCount(st.recorded || 0);
     renderAir();
+    // Only a node here: there is no spectrum to wait for.
+    specPanel.hidden = !!st.no_radio;
+    grid.classList.toggle('live-grid', !st.no_radio);
+    statEls.center.parentElement.hidden = !!st.no_radio;
     if (st.recorded !== lastRecorded) { lastRecorded = st.recorded; loadRecent(); }
     if (frame) drawSpectrum();
   }

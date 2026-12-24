@@ -1531,8 +1531,11 @@ async fn transcripts_are_asked_for_done_and_follow_their_qso() {
     state.settings = Some(settings.clone());
     let (url, calls) = fake_mistral();
     let api = transcribe::Api {
-        base: url,
-        key: "k3y".into(),
+        mistral: mistral::Mistral {
+            base: url,
+            key: "k3y".into(),
+            timeout: std::time::Duration::from_secs(10),
+        },
         model: "voxtral-test".into(),
         summary_model: "chat-test".into(),
     };
@@ -1983,6 +1986,11 @@ const CLOSED: Public = Public {
     audio: false,
 };
 
+fn a_node(commands: &str) -> Arc<node::Node> {
+    let file = node::file::NodeFile::of(commands).unwrap();
+    Arc::new(node::Node::new(file, None))
+}
+
 /// Every route that isn't open to all, with the permissions of which any
 /// one lets a caller in, and none of the others do. A new route must be
 /// added here.
@@ -1992,7 +2000,7 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
     // Without the number it takes, it is refused and nothing runs.
     let commands =
         r#"command = [{id = "say", label = "Say", arg = "Number", run = ["/bin/false", "{N}"]}]"#;
-    state.node_commands = Some(Arc::new(commands::Commands::parse(commands).unwrap()));
+    state.nodes = vec![a_node(commands)];
     let names = &[
         perm::CHANNELS_VIEW,
         perm::LIVE_VIEW,
@@ -2085,7 +2093,7 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
             "minutes": 30, "freqs": [1]}),
         _ => serde_json::json!({}),
     };
-    let catalog = state.catalog();
+    let catalog = state.catalog(Vec::new());
     let every: Vec<&str> = catalog.iter().map(|p| p.key.as_str()).collect();
     for (method, route, any) in routes {
         let uri = format!("/api/v1{route}");
@@ -2119,6 +2127,24 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
                 assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {route} no CSRF");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn conversations_need_both_the_nets_and_the_recordings() {
+    let (_dir, state, ..) = setup(CLOSED);
+    let uri = "/api/v1/nets/conversations?since=0&until=3600";
+    let both = [perm::NETS_VIEW, perm::RECORDINGS_VIEW];
+    for (i, (perms, want)) in [
+        (&both[..1], StatusCode::FORBIDDEN),
+        (&both[1..], StatusCode::FORBIDDEN),
+        (&both[..], StatusCode::OK),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, cookie, _) = account(&state, &format!("u{i}"), perms);
+        assert_eq!(get_with_cookie(&state, uri, &cookie).await, want);
     }
 }
 
@@ -2522,8 +2548,8 @@ async fn access_file_over_the_web() {
     let edited = format!("{text}\n[groups.ops]\npermissions = [\"channels.edit\"]\n");
     let auth = state.auth.clone().unwrap();
     for (uri, groups) in [
-        ("/api/v1/admin/acl?dry_run=true", 3),
-        ("/api/v1/admin/acl", 4),
+        ("/api/v1/admin/acl?dry_run=true", 4),
+        ("/api/v1/admin/acl", 5),
     ] {
         let r = post(uri, edited.clone()).await;
         assert_eq!(
@@ -2560,7 +2586,7 @@ async fn node_commands_need_their_own_permission() {
         "#,
         out.display()
     );
-    state.node_commands = Some(Arc::new(commands::Commands::parse(&toml).unwrap()));
+    state.nodes = vec![a_node(&toml)];
     let auth = state.auth.clone().unwrap();
     let edit = accounts::GroupEdit {
         permissions: Some(vec!["node.run.say".into()]),
@@ -2633,16 +2659,74 @@ async fn node_commands_need_their_own_permission() {
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);
     let r = send(&state, give(sam, "patch", n("1"))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(state.catalog().iter().any(|p| p.key == "node.run.patch"));
+    assert!(
+        state
+            .catalog(Vec::new())
+            .iter()
+            .any(|p| p.key == "node.run.patch")
+    );
+}
+
+#[tokio::test]
+async fn a_command_goes_to_the_node_it_is_for() {
+    let (dir, mut state, _, token) = setup(Public::default());
+    let out = dir.path().join("said");
+    let node = |n: &str, own: &str| {
+        let text = format!(
+            r#"
+            number = "{n}"
+            [[command]]
+            id = "say"
+            label = "Say"
+            run = ["/bin/sh", "-c", "echo {{node}} >> {0}"]
+            {own}
+            "#,
+            out.display()
+        );
+        Arc::new(node::Node::new(
+            node::file::NodeFile::parse_alone(&text).unwrap(),
+            None,
+        ))
+    };
+    let own = "[[command]]\nid = \"own\"\nlabel = \"Own\"\nrun = [\"/bin/sh\", \"-c\", \":\"]";
+    state.nodes = vec![node("2000", ""), node("2001", own)];
+    let ask = |method: &str, path: &str| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/node/commands{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    for (path, want) in [
+        ("/say", StatusCode::OK),
+        ("/say?node=2001", StatusCode::OK),
+        ("/own?node=2001", StatusCode::OK),
+        ("/own", StatusCode::NOT_FOUND),
+        ("/say?node=2002", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(send(&state, ask("POST", path)).await.status, want, "{path}");
+    }
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "2000\n2001\n");
+    let list = send(&state, ask("GET", "?node=2001")).await.json();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    // One box to tick for a command both have.
+    let keys: Vec<String> = state
+        .catalog(Vec::new())
+        .into_iter()
+        .map(|p| p.key)
+        .collect();
+    assert_eq!(keys.iter().filter(|k| *k == "node.run.say").count(), 1);
 }
 
 #[tokio::test]
 async fn codes_are_set_up_with_the_password_and_a_right_code() {
     let (_dir, mut state, _, token) = setup(Public::default());
-    state.node_commands = Some(Arc::new(
-        commands::Commands::parse(include_str!("../../../tools/allstar/node-commands.toml"))
-            .unwrap(),
-    ));
+    state.nodes = vec![Arc::new(node::Node::new(
+        node::file::NodeFile::shipped(),
+        None,
+    ))];
     let r = login(&state, "masen", PASSWORD).await;
     let csrf = r.json()["csrf_token"].as_str().unwrap().to_string();
     let cookie = r.cookie().unwrap();

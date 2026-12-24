@@ -1,0 +1,154 @@
+# What `scanner node install` puts on a node's machine, beside what
+# `scanner node render` writes. `[base]` always, and the parts a node's file
+# names in `with`. The rest of ASL3's configuration stays as it is.
+#
+#   files      [from, to, mode], and its owner if that isn't root. `to` a
+#              folder keeps the name.
+#   once       the same, but only where there is none yet: these hold what
+#              differs from place to place, and are to be edited there
+#   asterisk   what to set in Asterisk's own files, by file and section. A
+#              section given as "name(template)" is made if it is missing.
+#              false comments a key out, or takes a section out. A list is
+#              that many lines, such as modules to load.
+#   replace    [file, this, by that]
+#   lines      [file, a line it has to have]
+#   packages   Debian packages
+#   units      systemd units to enable
+#   refuse_if  not while this file exists
+#
+# @node@, @nodes@ (all of them), @callsign@ and @time_zone@ come from the
+# node's file, in these values and in the files. @secret:NAME@ is from the
+# file of secrets on that machine (--secrets); without it there, what is set
+# stays.
+
+[base]
+packages = ["libttspico-utils", "sox"]
+units = ["scanner-node.socket"]
+files = [
+    ["node-ctl", "/usr/local/bin/", "755"],
+    ["node-guard", "/usr/local/bin/", "755"],
+    ["node-report", "/usr/local/bin/", "755"],
+    ["opline-user", "/usr/local/sbin/", "755"],
+    ["scanner-feed.py", "/usr/local/bin/", "755"],
+    ["scanner-key", "/usr/local/bin/", "755"],
+    ["scanner-node.socket", "/etc/systemd/system/", "644"],
+    ["scanner-node@.service", "/etc/systemd/system/", "644"],
+    ["node-guard.service", "/etc/systemd/system/", "644"],
+    ["asterisk/node-guard.conf", "/etc/systemd/system/asterisk.service.d/", "644"],
+    ["asterisk/extensions.conf", "/etc/asterisk/custom/", "644"],
+    ["asterisk/scanner-events.conf", "/etc/asterisk/custom/rpt/", "644"],
+    ["asterisk/sudoers", "/etc/sudoers.d/scanner-node", "440"],
+]
+# The spoken time in 24 hours and the node's time zone, not the machine's.
+replace = [
+    ["/etc/asterisk/extensions.conf", "ExecIfTime(0:00-11:59,*,*,*?", "ExecIfTime(0:00-11:59,*,*,*,@time_zone@?"],
+    ["/etc/asterisk/extensions.conf", "ExecIfTime(12:00-17:59,*,*,*?", "ExecIfTime(12:00-17:59,*,*,*,@time_zone@?"],
+    ["/etc/asterisk/extensions.conf", "ExecIfTime(18:00-23:59,*,*,*?", "ExecIfTime(18:00-23:59,*,*,*,@time_zone@?"],
+    ["/etc/asterisk/extensions.conf", "SayUnixTime(RPT_TELEM_TIME(),,IMp)", "Gosub(say24,s,1(${EPOCH}))"],
+]
+
+[base.asterisk."modules.conf".modules]
+load = [
+    "app_echo.so",
+    "app_record.so",
+    "app_senddtmf.so",
+    "app_stack.so",
+    "chan_usrp.so",
+    "func_shell.so",
+    "func_timeout.so",
+    "res_clioriginate.so",
+]
+
+# Nodes connect by an allowlist (custom/extensions.conf), and web and app
+# guests not at all.
+[base.asterisk."iax.conf"]
+general = { bindport = 4569, bindaddr = "0.0.0.0" }
+# A jitter buffer delays packets on the loopback link to a private node, and
+# the unkey cuts their end.
+radio = { context = "radio-allowlist", jitterbuffer = "no", forcejitterbuffer = "no" }
+allstar-sys = { context = "deny-inbound" }
+allstar-public = { context = "deny-inbound" }
+
+# The Node page watches; nobody commands Asterisk this way.
+[base.asterisk."manager.conf"]
+general = { enabled = "yes", port = 5038, bindaddr = "127.0.0.1" }
+admin = false
+
+[base.asterisk."manager.conf".scanner]
+secret = "@secret:SCANNER_AMI_SECRET@"
+read = "call"
+write = ""
+deny = "0.0.0.0/0.0.0.0"
+permit = "127.0.0.1/255.255.255.255"
+
+# To the journal, not to files: they wear an SD card out.
+[base.asterisk."logger.conf"]
+general = { queue_log = "no" }
+logfiles = { "messages.log" = false, "syslog.local0" = "notice,warning,error,dtmf,verbose" }
+
+[base.asterisk."rpt_http_registrations.conf".registrations]
+register = ["@node@:@secret:NODE_@node@_PASSWORD@@register.allstarlink.org"]
+
+[base.asterisk."rpt.conf"]
+# The stock example's node.
+1999 = false
+nodes = { 1999 = false, "@node@" = "radio@127.0.0.1/@node@,NONE" }
+node-main = { unlinkedct = false }
+morse = { idamplitude = 4096 }
+
+# Winlink packet mode (winlink/README.md, for its program).
+[winlink]
+packages = ["direwolf"]
+files = [
+    ["winlink/deploy/winlink.conf", "/etc/asterisk/custom/rpt/", "644"],
+    ["winlink/deploy/winlink-modem.service", "/etc/systemd/system/", "644"],
+    ["winlink/deploy/winlink-gw.service", "/etc/systemd/system/", "644"],
+    ["winlink/deploy/winlink-gw.target", "/etc/systemd/system/", "644"],
+    ["winlink/deploy/packet-mode", "/usr/local/bin/", "755"],
+    ["winlink/deploy/sudoers", "/etc/sudoers.d/winlink-gw", "440"],
+]
+once = [
+    ["winlink/deploy/direwolf.conf", "/etc/winlink-gw/", "644"],
+    ["winlink/deploy/env.example", "/etc/winlink-gw/env", "640", "root:winlink"],
+]
+# Packet mode has rewritten the radio's settings until it ends.
+refuse_if = "/var/lib/packet-mode/usbradio-normal"
+
+# A cell phone as the phone line (phone-patch/README.md, for its driver).
+[phone-patch]
+once = [
+    ["phone-patch/chan_mobile.conf", "/etc/asterisk/", "640", "root:asterisk"],
+    ["phone-patch/phone-patch.conf", "/etc/asterisk/custom/extensions/", "640", "root:asterisk"],
+]
+
+[phone-patch.asterisk."modules.conf".modules]
+load = ["chan_mobile.so"]
+
+# The site's internet is a tethered phone: its state on the air and in the
+# log, and booting it when it hangs (README.md).
+[phone-uplink]
+units = ["phone-status.socket", "phone-watch.timer"]
+files = [
+    ["phone-status", "/usr/local/bin/", "755"],
+    ["phone-status.socket", "/etc/systemd/system/", "644"],
+    ["phone-status@.service", "/etc/systemd/system/", "644"],
+    ["phone-watch", "/usr/local/bin/", "755"],
+    ["phone-watch.service", "/etc/systemd/system/", "644"],
+    ["phone-watch.timer", "/etc/systemd/system/", "644"],
+]
+
+# Other nodes reach this one through a tunnel (network/README.md).
+[tunnel]
+packages = ["wireguard-tools"]
+units = ["wg-nat-kick.timer"]
+files = [
+    ["network/wg-nat-kick", "/usr/local/sbin/", "755"],
+    ["network/wg-nat-kick.service", "/etc/systemd/system/", "644"],
+    ["network/wg-nat-kick.timer", "/etc/systemd/system/", "644"],
+]
+once = [["network/wg0.conf", "/etc/wireguard/", "600"]]
+
+# A second uplink takes over when the first has a link but no internet.
+[uplink-fallback]
+files = [["network/90-internet-fallback.conf", "/etc/NetworkManager/conf.d/", "644"]]
+lines = [["/etc/hosts", "104.16.132.229 cp.cloudflare.com # internet-fallback"]]

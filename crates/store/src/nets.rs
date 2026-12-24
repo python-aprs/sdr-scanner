@@ -5,7 +5,9 @@
 //! [`find`] looks for schedules nobody has written down: a channel that is
 //! busy at the same time on the same weekday, week after week.
 //!
-//! Both are pure functions of the recordings. The nets someone has named
+//! [`conversations`] are the single ones long enough to be a net.
+//!
+//! All are pure functions of the recordings. The nets someone has named
 //! are kept in the settings database (see [`crate::settings`]).
 
 use crate::qso::{self, Call, Take};
@@ -268,14 +270,7 @@ pub fn find(overs: &[Over], tz: &TimeZone, now: i64) -> Vec<Schedule> {
                 .or_default() += 1;
         }
     }
-    halves.retain(|_, calls| {
-        let mut secs: Vec<f64> = calls.iter().map(|c| c.secs).collect();
-        secs.sort_by(f64::total_cmp);
-        // Packets and IDs make many short ones.
-        secs.len() >= MIN_OVERS
-            && secs.iter().sum::<f64>() >= MIN_TALK
-            && secs[secs.len() / 2] > 2.0
-    });
+    halves.retain(|_, calls| long_enough(calls));
 
     let slot_of = |mark: i64| -> Slot {
         let t = local(tz, mark);
@@ -406,6 +401,145 @@ pub fn find(overs: &[Over], tz: &TimeZone, now: i64) -> Vec<Schedule> {
         .collect();
     out.sort_by_key(|s| (s.days.trailing_zeros(), s.start_min, s.freqs.clone()));
     out
+}
+
+/// Whether this is as much talk as a net has.
+fn long_enough(calls: &[&Call]) -> bool {
+    let mut secs: Vec<f64> = calls.iter().map(|c| c.secs).collect();
+    secs.sort_by(f64::total_cmp);
+    // Packets and IDs make many short ones.
+    secs.len() >= MIN_OVERS && secs.iter().sum::<f64>() >= MIN_TALK && secs[secs.len() / 2] > 2.0
+}
+
+/// A long conversation on one channel, and its copies on others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversation {
+    /// Hz: where most of it was heard, then the others.
+    pub freqs: Vec<i64>,
+    pub talkgroup: Option<i64>,
+    pub start_ns: i64,
+    pub end_ns: i64,
+    pub talk_secs: f64,
+    /// Its recordings on the first frequency, and on the others.
+    pub ids: Vec<i64>,
+    pub copies: Vec<i64>,
+}
+
+impl Conversation {
+    /// When a net in this conversation would have opened, and whether that
+    /// is on the hour or half hour.
+    pub fn opening(&self) -> (i64, bool) {
+        let start = self.start_ns;
+        let mark = (start - EARLY_NS + MARK_NS - 1).div_euclid(MARK_NS) * MARK_NS;
+        if mark <= start + 15 * MIN && mark < self.end_ns {
+            (start.max(mark - MIN), true)
+        } else {
+            (start, false)
+        }
+    }
+
+    /// Of 1, 7 and 14 days earlier, when this channel was in conversation at
+    /// the time it opened.
+    pub fn earlier(&self, overs: &[Over], tz: &TimeZone) -> Vec<i64> {
+        let opened = Timestamp::from_nanosecond(self.opening().0.into()).unwrap_or_default();
+        let opened = opened.to_zoned(tz.clone());
+        [7, 14, 1]
+            .into_iter()
+            .filter_map(|days| {
+                let then = opened.checked_sub(jiff::Span::new().days(days)).ok()?;
+                let ns = then.timestamp().as_nanosecond() as i64;
+                let here = |o: &Over| {
+                    channel(o.call.freq_hz) == channel(self.freqs[0] as f64)
+                        && o.talkgroup == self.talkgroup
+                };
+                let found = conversations(overs, ns + 5 * MIN, ns + 20 * MIN, here);
+                (!found.is_empty()).then_some(ns)
+            })
+            .collect()
+    }
+}
+
+/// The conversations on `on` that touch `[from, to)` and are long enough to
+/// be a net, most talk first. `overs` is sorted by start.
+pub fn conversations(
+    overs: &[Over],
+    from: i64,
+    to: i64,
+    on: impl Fn(&Over) -> bool,
+) -> Vec<Conversation> {
+    let mut runs: HashMap<Place, Vec<Vec<&Call>>> = HashMap::new();
+    let last = |run: &[&Call]| run.iter().map(|c| end_ns(c)).max().unwrap_or(0);
+    for o in between(overs, from - 120 * MIN, to) {
+        if o.call.id_only || !on(o) {
+            continue;
+        }
+        let place = runs
+            .entry((channel(o.call.freq_hz), o.talkgroup))
+            .or_default();
+        match place.last_mut() {
+            Some(run) if o.call.start_ns - last(run) <= PAUSE_NS => run.push(&o.call),
+            _ => place.push(vec![&o.call]),
+        }
+    }
+    let secs = |run: &[&Call]| run.iter().map(|c| c.secs).sum::<f64>();
+    let mut found: Vec<(Option<i64>, Vec<&Call>)> = runs
+        .into_iter()
+        .flat_map(|((_, talkgroup), runs)| runs.into_iter().map(move |r| (talkgroup, r)))
+        .filter(|(_, run)| long_enough(run) && last(run) > from)
+        .collect();
+    found.sort_by(|a, b| secs(&b.1).total_cmp(&secs(&a.1)));
+    // Linked repeaters, and a repeater's input: keep the fullest copy.
+    let mut out: Vec<(Conversation, Vec<&Call>)> = Vec::new();
+    for (talkgroup, run) in found {
+        let hz = run[0].freq_hz.round() as i64;
+        let original = out
+            .iter_mut()
+            .find(|(c, calls)| c.talkgroup == talkgroup && copies(calls, &run, talkgroup));
+        match original {
+            Some((c, _)) => {
+                c.copies.extend(run.iter().map(|x| x.id));
+                if !c.freqs.contains(&hz) {
+                    c.freqs.push(hz);
+                }
+            }
+            None => out.push((
+                Conversation {
+                    freqs: vec![hz],
+                    talkgroup,
+                    start_ns: run[0].start_ns,
+                    end_ns: last(&run),
+                    talk_secs: secs(&run),
+                    ids: run.iter().map(|x| x.id).collect(),
+                    copies: Vec::new(),
+                },
+                run,
+            )),
+        }
+    }
+    out.into_iter().map(|(c, _)| c).collect()
+}
+
+/// Whether these runs of overs, with the same talkgroup if any, are one
+/// conversation.
+fn copies(a: &[&Call], b: &[&Call], talkgroup: Option<i64>) -> bool {
+    let apart = (a[0].freq_hz - b[0].freq_hz).abs();
+    if apart < 2500.0 {
+        return false;
+    }
+    // A talkgroup is the same everywhere. A repeater's input is heard only
+    // from stations nearby, so its overs needn't match.
+    let input = [600e3, 5e6].iter().any(|o| (apart - o).abs() < 2500.0);
+    if talkgroup.is_none() && !input {
+        return same(a, b);
+    }
+    let span = |r: &[&Call]| {
+        (
+            r[0].start_ns,
+            r.iter().map(|c| end_ns(c)).max().unwrap_or(0),
+        )
+    };
+    let ((a0, a1), (b0, b1)) = (span(a), span(b));
+    2 * (a1.min(b1) - a0.max(b0)) > (a1 - a0).min(b1 - b0)
 }
 
 /// How long a net runs, by its middle session, to the next 5 minutes.
@@ -630,5 +764,70 @@ mod tests {
             ..s.clone()
         };
         assert!(s.like(&dmr(1)) && !dmr(2).like(&dmr(1)));
+    }
+
+    /// 30 s overs, 40 s apart.
+    fn talk(b: &mut Band, mhz: f64, tg: Option<i64>, from: i64, n: i64) {
+        for i in 0..n {
+            b.over(mhz, tg, from + 40 * i * S, 30.0, 20.0);
+        }
+    }
+
+    fn found(b: &mut Band, from: i64, to: i64) -> Vec<Conversation> {
+        b.0.sort_by_key(|o| o.call.start_ns);
+        conversations(&b.0, from, to, |_| true)
+    }
+
+    #[test]
+    fn conversations_at_the_same_time_stay_apart_and_copies_dont() {
+        let mut b = Band(Vec::new());
+        let t = at(9, 14, 20, 1);
+        talk(&mut b, 147.26, None, t, 20);
+        // Another, a linked repeater, and too short a one.
+        for i in 0..20 {
+            b.over(146.73, None, t + 43 * i * S, 30.0, 20.0);
+        }
+        talk(&mut b, 147.04, None, t + S / 3, 19);
+        talk(&mut b, 146.52, None, t, 5);
+        // Two talkgroups on one repeater, one of them elsewhere too.
+        talk(&mut b, 146.5, Some(1), t, 30);
+        talk(&mut b, 146.5, Some(2), t, 30);
+        talk(&mut b, 146.85, Some(2), t + 2 * S, 20);
+        let mut got: Vec<_> = found(&mut b, at(9, 14, 17, 0), at(9, 14, 23, 59))
+            .into_iter()
+            .map(|c| (c.freqs, c.talkgroup, c.ids.len(), c.copies.len()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                (vec![146_500_000], Some(1), 30, 0),
+                (vec![146_500_000, 146_850_000], Some(2), 30, 20),
+                (vec![146_730_000], None, 20, 0),
+                (vec![147_260_000, 147_040_000], None, 20, 19),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_conversation_goes_on_after_a_pause_and_has_its_input() {
+        let mut b = Band(Vec::new());
+        let t = at(9, 14, 20, 1);
+        talk(&mut b, 147.26, None, t, 8);
+        talk(&mut b, 147.26, None, t + 620 * S, 20);
+        talk(&mut b, 147.86, None, t, 4);
+        talk(&mut b, 147.86, None, t + 621 * S, 12);
+        let c = found(&mut b, t, t + 60 * MIN);
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].freqs.len(), c[0].ids.len()), (2, 28));
+        assert_eq!(c[0].opening(), (t, true));
+        assert!(c[0].earlier(&b.0, &tz()).is_empty());
+        talk(&mut b, 147.26, None, at(9, 7, 20, 1), 25);
+        talk(&mut b, 147.26, None, at(9, 21, 20, 9), 25);
+        let c = found(&mut b, t, t + 60 * MIN);
+        assert_eq!(c[0].earlier(&b.0, &tz()), [at(9, 7, 20, 1)]);
+        // Nine minutes past is no time for a net.
+        let c = found(&mut b, at(9, 21, 20, 0), at(9, 21, 22, 0));
+        assert!(!c[0].opening().1);
     }
 }

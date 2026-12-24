@@ -11,85 +11,123 @@ node tells the scanner when it transmits, and sends its own channel's audio:
 - While a node is connected, the scanner doesn't record that channel off the
   air. If the node stops, it does again within 3 seconds, and any pause ends.
 
-## Set up
+## Set up a node
 
-Add `--feed 127.0.0.1:8002` to `scanner serve`. The address has no login, so
-keep it on loopback.
+Each node is described by one file, such as [nodes/41759.toml](nodes/41759.toml):
+its number, its radio, how to watch it, what people can have it do, and its
+settings in Asterisk's files. The commands most nodes share are in
+[commands.toml](commands.toml), and what every machine with a node gets is in
+[install.toml](install.toml). So a node can be set up again, or another one like
+it, from this repository:
 
-On the node (ASL3), install the two scripts:
+1. Install ASL3 (AllStarLink 3) and the scanner. The files here expect the
+   user `scanner` and the repository in `~/sdr-scanner`; change the units if
+   yours differ.
+2. Copy `nodes/41759.toml` to a file named after your node and change it. `with`
+   says which optional parts it has: `winlink`, `phone-patch`, `phone-uplink`,
+   `tunnel` and `uplink-fallback`.
+3. Put the passwords in `/etc/scanner/secrets` (root, mode 600). They never go
+   in the repository:
+
+   ```sh
+   SCANNER_AMI_SECRET=<a long random string>
+   NODE_41759_PASSWORD=<the node's password at allstarlink.org>
+   ```
+
+4. See what would change, then do it:
+
+   ```sh
+   sudo target/release/scanner node install tools/allstar/nodes/41759.toml
+   sudo target/release/scanner node install tools/allstar/nodes/41759.toml --apply
+   ```
+
+   It changes single settings in the files ASL3 ships and leaves the rest of
+   them alone. What it replaces is kept in `/var/backups/scanner-node`. Files
+   with your own addresses or phone numbers in them are only written the first
+   time. It restarts nothing, and says what is left to do.
+5. Say what the node says when it refuses a code: `sudo otp/make-prompts`.
+6. Give `scanner serve` the options `--node /etc/scanner/nodes` and `--feed
+   127.0.0.1:8002`, and put the same `SCANNER_AMI_SECRET` in `.env` in its
+   `--out` folder. On a machine with no radio for the scanner, also give it
+   `--source none --config config/node-only.toml`, after putting the node's
+   frequency in that file.
+
+After changing a node's file or updating the repository, run step 4 again.
+Without `--apply` it also shows whether anything on the machine has been
+changed by hand. Name all of a machine's nodes in one go.
+
+What `scanner node render` writes (the functions that can be keyed, the
+dialplan for one-time codes and the assistant's node) is part of it. The files
+in `/etc/scanner` are read by `scanner serve`, and by `scanner node request`,
+which answers the nodes' Asterisk through `scanner-node.socket` even while
+`scanner serve` is stopped.
+
+Not covered: pairing the phone and building its driver
+([phone-patch](phone-patch/README.md)), the Winlink program
+([winlink](winlink/README.md)) and the tunnel's keys
+([network](network/README.md)).
+
+### The transmit guard
+
+`node-guard` stops Asterisk when a node keys more than 8 times in a minute (60
+in packet mode) or transmits for more than 50 seconds of it. Asterisk doesn't
+start without it.
+
+### Who may connect
+
+Other nodes can connect in only if they are on a list, kept in Asterisk's
+database, with the address they come from (or `any`):
 
 ```sh
-sudo install -m 755 scanner-feed.py scanner-key /usr/local/bin/
+sudo asterisk -rx "database put allowlist/41759 <node> <ip|any>"
+sudo asterisk -rx "database show allowlist"
 ```
 
-Then in `/etc/asterisk/rpt.conf`, in the node's stanza (frequency in Hz):
+Phone apps (OpLine, iaxRpt) log in with a user made by `sudo opline-user
+<name>`. AllStarLink's web and phone guests are turned away. The node registers
+over HTTP. Behind a carrier's NAT it can link out, but others can't connect in
+without a [tunnel](network/README.md).
 
-```ini
-outstreamcmd = /usr/local/bin/scanner-feed.py,144960000
+### The audio feed
+
+`scanner-feed.py` and `scanner-key` are the node's end of `--feed`. The address
+has no login, so keep it on loopback. The audio choice relies on `duplex = 0`
+or `1` (a simplex radio): with a repeater's duplex, app_rpt streams only the
+transmit side.
+
+### From the separate files
+
+Before node files, a scanner had one node, set up with `--allstar-node`,
+`--ami`, `--ami-user`, `--node-names` and `--node-commands`, and two sockets.
+Take those options out of the scanner's unit and add `--node`. The history in
+`node.sqlite` moves to `node-<number>.sqlite` by itself. Once the installer has
+run and `node-ctl lock` has taken over from `radio-otp lock`, remove what they
+replace:
+
+```sh
+sudo systemctl disable --now scanner-node-code.socket scanner-stats.socket
+sudo rm /etc/systemd/system/scanner-{node-code,stats}{.socket,@.service} \
+  /etc/scanner-node-commands.toml /usr/local/bin/{radio-otp,parrot-arm} \
+  /etc/asterisk/custom/radio-otp-lock.conf \
+  /etc/asterisk/custom/{rpt,extensions}/radio-otp.conf \
+  /etc/asterisk/custom/rpt/test-node.conf \
+  /etc/systemd/system/asterisk.service.d/txguard.conf \
+  /etc/systemd/system/asl-txguard.service
 ```
 
-and its key state in `[events]`:
-
-```ini
-[events](+)
-/usr/local/bin/scanner-key t1 = s|t|RPT_TXKEYED
-/usr/local/bin/scanner-key t0 = s|f|RPT_TXKEYED
-/usr/local/bin/scanner-key r1 = s|t|RPT_RXKEYED
-/usr/local/bin/scanner-key r0 = s|f|RPT_RXKEYED
-```
-
-Restart Asterisk. The scanner logs `node feed connected`.
-
-The audio choice relies on `duplex = 0` or `1` (a simplex radio): with a
-repeater's duplex, app_rpt streams only the transmit side.
-
-## Node number and registration
-
-The node is public AllStarLink node 41759. The scripts here default to it.
-Set `NODE` in their environment for another node. It registers over HTTP:
-`register => 41759:<password>@register.allstarlink.org` in
-`/etc/asterisk/rpt_http_registrations.conf`, with `bindaddr = 0.0.0.0` in
-`iax.conf`.
-
-The site's internet is a phone on a carrier NAT (CGNAT), so no port can be
-forwarded to it. Registration and links that the node places out (`*3<node>`)
-work, but other nodes can't connect in. To allow that, the node needs a tunnel
-to a host that has a public address.
+and the line with `radio-otp-lock.conf` in `rpt.conf`. Moving the voice
+assistant is in [assistant.md](assistant.md).
 
 ## Node page
 
-With `--allstar-node`, the web UI gets a **Node** page: whether the node is
-transmitting or receiving and which link the audio comes from, the nodes it
-is linked to, and how often it has been on the air (history in
-`node.sqlite` in `--out`, kept 90 days). The scanner reads it over the
+With `[ami]` in a node's file, the web UI's **Node** page shows whether the
+node is transmitting or receiving and which link the audio comes from, the
+nodes it is linked to, and how often it has been on the air (history in
+`node-<number>.sqlite` in `--out`, kept 90 days). The scanner reads it over the
 Asterisk Manager Interface, as a user that can only read events.
 
-In `/etc/asterisk/manager.conf`, turn AMI on (loopback only) and add the
-user:
-
-```ini
-[general]
-enabled = yes
-port = 5038
-bindaddr = 127.0.0.1
-
-[scanner]
-secret = <a long random string>
-read = call
-write =
-```
-
-then `sudo asterisk -rx "manager reload"`. Put the same secret in the
-scanner's `--out` folder, `~/out/.env`:
-
-```sh
-SCANNER_AMI_SECRET=<the same string>
-```
-
-and add `--allstar-node 41759` (the node number) to `scanner serve` (`--ami` and
-`--ami-user` default to `127.0.0.1:5038` and `scanner`). For callsigns and
-locations of linked nodes, give it the AllStarLink node list with
-`--node-names`; it is read again when it changes, so a daily timer can
+For callsigns and locations of linked nodes, `names` in `[ami]` is the
+AllStarLink node list; it is read again when it changes, so a daily timer can
 refresh it:
 
 ```sh
@@ -101,32 +139,15 @@ catches up when it comes back.
 
 ## Spoken reports
 
-`node-report network` speaks the host's addresses, whether the internet and
-the public page are up, and its uptime. `node-report scanner` speaks the
-busiest frequencies of the last 3 hours by talk time with their QSOs, the
+`node-report <node> network` speaks the host's addresses, whether the internet
+and the public page are up, and its uptime. `node-report <node> scanner` speaks
+the busiest frequencies of the last 3 hours by talk time with their QSOs, the
 calls and packets heard, and how long the scanner has been running. Add
-`--text` to print one instead.
+`--text` to print one instead. They are commands in `commands.toml`, and the
+counts come through `scanner-node.socket`, so Asterisk needs no access to the
+recordings.
 
-The counts come from `scanner stats`, run as the scanner's user by a socket
-unit, so Asterisk needs no access to the recordings. Set the paths, the node's
-frequency and the config in `scanner-stats@.service`, then:
-
-```sh
-sudo apt install --no-install-recommends libttspico-utils sox
-sudo install -m 755 node-report /usr/local/bin/
-sudo install -m 644 scanner-stats.socket scanner-stats@.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now scanner-stats.socket
-```
-
-and in the node's `[functions]`:
-
-```ini
-81 = cmd,/usr/local/bin/node-report network
-82 = cmd,/usr/local/bin/node-report scanner
-83 = cmd,/usr/local/bin/node-report phone
-```
-
-`node-report phone` is for a site whose internet is an Android phone tethered
+`node-report <node> phone` is for a site whose internet is an Android phone tethered
 by USB to an OpenWrt router. It speaks the phone's battery, charging state,
 temperature (Celsius), LTE signal and uptime. `phone-status` gets them with adb
 on the router, over ssh, so it needs:
@@ -138,12 +159,6 @@ on the router, over ssh, so it needs:
   byte-swapped, and the approval is then lost at every reconnect. The file must
   start with `QAAAA`; if it starts with `AAAAQ`, swap the bytes of each 32-bit
   word of the decoded key, and approve again.
-
-```sh
-sudo install -m 755 phone-status /usr/local/bin/
-sudo install -m 644 phone-status.socket phone-status@.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now phone-status.socket
-```
 
 ### Keeping the phone up
 
@@ -163,9 +178,6 @@ That needs `hubpower` on the router:
 ```sh
 zig cc -target mips-linux-musl -mcpu=mips32r2+soft_float -Os -static -s -o hubpower hubpower.c
 ssh router 'cat > /usr/bin/hubpower && chmod 755 /usr/bin/hubpower' < hubpower
-sudo install -m 755 phone-watch /usr/local/bin/
-sudo install -m 644 phone-watch.service phone-watch.timer /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now phone-watch.timer
 ```
 
 The GL-AR750's own hub switches its ports together and doesn't cut their power,
@@ -187,14 +199,13 @@ them off. See [winlink/README.md](winlink/README.md).
 
 ## Commands and one-time codes
 
-`node-commands.toml` lists what people can have the node do. With `scanner
-serve --node-commands`, those given a command get a button for it on the Node
-page. Over the air, commands that link nodes, turn packet mode on or make phone
-calls can require a one-time code, which people set up on their Account page.
-See [otp/README.md](otp/README.md).
+`commands.toml` lists what people can have the nodes do. Those given a command
+get a button for it on the Node page. Over the air, commands that link nodes,
+turn packet mode on or make phone calls can require a one-time code, which
+people set up on their Account page. See [otp/README.md](otp/README.md).
 
 ## Voice assistant
 
 `*86` puts an assistant on the node that answers spoken questions about the
 scanner and the node, and `*87` takes it off. See
-[voice-agent/README.md](voice-agent/README.md).
+[assistant.md](assistant.md).

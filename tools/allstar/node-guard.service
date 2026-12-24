@@ -1,0 +1,7 @@
+[Unit]
+Description=AllStarLink transmit guard
+
+[Service]
+ExecStart=/usr/local/bin/node-guard @nodes@
+Restart=always
+RestartSec=5

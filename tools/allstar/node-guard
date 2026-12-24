@@ -1,0 +1,35 @@
+#!/bin/bash
+# Stops Asterisk if a node runs away: within a minute, more than 50 s of
+# transmitting, or more than 8 keyups (60 while the Winlink gateway,
+# winlink-gw.target, is running).
+#
+#     node-guard <node>...
+every=${NODE_GUARD_EVERY:-60}
+declare -A keyups secs
+while :; do
+    for node; do
+        s=$(asterisk -rx "rpt stats $node" 2>/dev/null)
+        k=$(sed -n 's/^Keyups since.*: *//p' <<<"$s")
+        t=$(sed -n 's/^TX time since.*: //p' <<<"$s")
+        if [ -z "$k" ] || [ -z "$t" ]; then  # Asterisk isn't up
+            keyups[$node]=0 secs[$node]=0
+            continue
+        fi
+        IFS=: read -r h m sec _ <<<"$t"
+        n=$((10#$h * 3600 + 10#$m * 60 + 10#$sec))
+        [ "$k" -lt "${keyups[$node]:-0}" ] && keyups[$node]=0 secs[$node]=0  # it restarted
+        if [ -z "${keyups[$node]+x}" ]; then  # the first look: all since Asterisk started
+            keyups[$node]=$k secs[$node]=$n
+            continue
+        fi
+        most=8
+        systemctl is-active --quiet winlink-gw.target && most=60
+        dk=$((k - ${keyups[$node]:-0})) dn=$((n - ${secs[$node]:-0}))
+        if [ $dk -gt $most ] || [ $dn -gt 50 ]; then
+            echo "node $node ran away: $dk keyups, $dn s in a minute; stopping Asterisk"
+            systemctl stop asterisk
+        fi
+        keyups[$node]=$k secs[$node]=$n
+    done
+    sleep "$every"
+done

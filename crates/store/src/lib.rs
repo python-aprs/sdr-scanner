@@ -11,6 +11,7 @@ pub mod qso;
 pub mod recorder;
 pub mod retention;
 pub mod settings;
+pub mod sync;
 pub mod tags;
 pub mod transcripts;
 pub mod wav;

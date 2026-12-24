@@ -185,8 +185,8 @@ function viewRecordings(root, params) {
       h('td', { class: `num mono c-snr${blank(r.peak_snr_db !== null)}`, dataset: { label: 'Peak SNR' } }, r.peak_snr_db === null ? '' : fmtDb(r.peak_snr_db)),
       h('td', { class: 'actions c-act' },
         canPlay() ? downloadLink(r.wav_url, 'WAV', 'Download the audio (.wav)') : null,
-        canPlay() && r.amb_bytes ? downloadLink(`/api/v1/recordings/${r.id}/audio?format=amb`, 'AMB', 'Download the raw AMBE voice frames (.amb, as dsd writes them)') : null,
-        r.transcript === 'done' ? downloadLink(`/api/v1/recordings/${r.id}/srt`, 'SRT', 'Download the transcript as subtitles (.srt)') : null,
+        canPlay() && r.amb_bytes ? downloadLink(`${API}/recordings/${r.id}/audio?format=amb`, 'AMB', 'Download the raw AMBE voice frames (.amb, as dsd writes them)') : null,
+        r.transcript === 'done' ? downloadLink(`${API}/recordings/${r.id}/srt`, 'SRT', 'Download the transcript as subtitles (.srt)') : null,
         canTranscribe() && (!r.transcript || r.transcript === 'failed') ? h('button', { type: 'button', class: 'mini', title: 'Speech to text for this recording', onclick: (e) => { e.stopPropagation(); transcribe(r); } }, 'Transcribe') : null,
         can('recordings.delete') ? confirmButton('Delete', 'Delete?', () => removeRecording(r, tr), 'mini danger') : null),
       h('td', { class: 'c-more' }, more));

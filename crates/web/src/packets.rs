@@ -58,8 +58,9 @@ pub(crate) async fn packets_timeline(
     s.caller(&headers).await?.require(perm::PACKETS_VIEW)?;
     let q = packet_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
+    let cursor = s.cursor_ms(None);
     let spans = blocking(move || s.index()?.packet_timeline(&q).map_err(db_err)).await?;
-    Ok(Json(timeline_json(spans, limit, t.merge, cursor_ms(None))))
+    Ok(Json(timeline_json(spans, limit, t.merge, cursor)))
 }
 
 #[derive(Debug, Default, Deserialize)]

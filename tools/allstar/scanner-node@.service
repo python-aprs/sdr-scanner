@@ -1,0 +1,13 @@
+[Unit]
+Description=A request from an AllStarLink node
+CollectMode=inactive-or-failed
+
+[Service]
+User=scanner
+WorkingDirectory=/home/scanner/sdr-scanner
+ExecStart=/home/scanner/sdr-scanner/target/release/scanner node request --node /etc/scanner/nodes --out /home/scanner/out --config config/rainier.toml
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# A command goes on after the answer (speaking, restarting Asterisk).
+KillMode=process

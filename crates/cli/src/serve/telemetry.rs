@@ -76,6 +76,7 @@ impl Telemetry {
         let wall = self.started.elapsed().as_secs_f64().max(1e-9);
         let info = &session.info;
         scanner_web::LiveStatus {
+            no_radio: false,
             source: info.description.clone(),
             sample_rate: info.sample_rate,
             center_freq_hz: info.center_freq,

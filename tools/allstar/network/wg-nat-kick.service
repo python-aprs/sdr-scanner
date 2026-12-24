@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh the wg0 NAT mapping when its handshake is stale
+After=wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wg-nat-kick

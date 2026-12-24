@@ -38,7 +38,7 @@
 
 use anyhow::{Context, Result};
 use scanner_core::afsk::AfskDecoder;
-use scanner_core::config::{Mode, Slot, SlotOrigin};
+use scanner_core::config::{Mode, Slot, SlotOrigin, same_freq};
 use scanner_core::demod::KEEP_FM_SECS;
 use scanner_core::scanner::{LiveAudio, Output, Packet, Scanner, TxEnd, TxStart};
 use scanner_core::units::Hz;
@@ -114,6 +114,11 @@ pub struct Feed {
     over: Option<Over>,
     live: Vec<LiveAudio>,
     packets: Packets,
+    /// The profile's channels, for the node's channel where the scanner's
+    /// radio doesn't reach it (or there is none).
+    plan: Vec<Slot>,
+    /// Overs recorded.
+    pub recorded: u64,
 }
 
 /// Packet decoding of the node's audio.
@@ -128,7 +133,7 @@ struct Packets {
 
 impl Feed {
     /// Listen on `addr`, or give a feed that never has anything.
-    pub fn start(addr: Option<SocketAddr>) -> Result<Feed> {
+    pub fn start(addr: Option<SocketAddr>, plan: &[Slot]) -> Result<Feed> {
         let (tx, rx) = std::sync::mpsc::channel();
         if let Some(addr) = addr {
             let listener =
@@ -138,10 +143,10 @@ impl Feed {
                 .spawn(move || accept(listener, tx))?;
             eprintln!("node feed on {addr}");
         }
-        Ok(Feed::new(rx))
+        Ok(Feed::new(rx, plan.to_vec()))
     }
 
-    fn new(rx: Receiver<Msg>) -> Feed {
+    fn new(rx: Receiver<Msg>, plan: Vec<Slot>) -> Feed {
         Feed {
             rx,
             freq: None,
@@ -155,6 +160,8 @@ impl Feed {
                 preambles: 0,
                 burst: None,
             },
+            plan,
+            recorded: 0,
         }
     }
 
@@ -223,7 +230,7 @@ impl Feed {
         if kind == 0 {
             return;
         }
-        let slot = slot(scanner, freq);
+        let slot = slot(scanner, &self.plan, freq);
         let over = self.over.get_or_insert_with(|| {
             let id = scanner.next_id();
             scanner.set_next_id(id + 1);
@@ -302,6 +309,7 @@ impl Feed {
             self.live.push(LiveAudio::End { id: o.id });
         }
         if o.open {
+            self.recorded += 1;
             let secs = o.samples as f64 / RATE as f64;
             out.push(Output::Close(TxEnd {
                 id: o.id,
@@ -395,11 +403,13 @@ impl Over {
     }
 }
 
-/// The watched slot at `freq`, or a plain FM one if there is none.
-fn slot(scanner: &Scanner, freq: f64) -> Slot {
+/// The watched slot at `freq`, or the one in `plan`, or a plain FM one if
+/// there is none.
+fn slot(scanner: &Scanner, plan: &[Slot], freq: f64) -> Slot {
     let d = scanner.detector();
-    let mut s = match d.slot_at(freq) {
-        Some(i) => d.slots()[i].slot.clone(),
+    let watched = d.slot_at(freq).map(|i| &d.slots()[i].slot);
+    let mut s = match watched.or_else(|| plan.iter().find(|s| same_freq(s.freq, freq))) {
+        Some(s) => s.clone(),
         None => Slot {
             freq,
             bandwidth: 16e3,
@@ -504,7 +514,7 @@ mod tests {
     fn feed() -> (Sender<Msg>, Feed) {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Msg::Connected { freq: FREQ }).unwrap();
-        (tx, Feed::new(rx))
+        (tx, Feed::new(rx, Vec::new()))
     }
 
     fn send(tx: &Sender<Msg>, flags: u8, n: usize) {
@@ -523,6 +533,27 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A site with only a node: nothing is scanned, and the node's channel
+    /// has the name the profile gives it.
+    #[test]
+    fn without_a_radio() {
+        let start = SystemTime::now();
+        let mut s = Scanner::new(ScannerConfig::default(), 48e3, 146e6, start, &[]);
+        let (tx, mut f) = feed();
+        f.plan = vec![slot_at(FREQ)];
+        let mut out = Vec::new();
+        send(&tx, RECEIVING, 8000);
+        send(&tx, 0, 0);
+        f.run(&mut s, 0.5, false, &mut out);
+        s.push(&[Default::default(); 1024], &mut out);
+        assert_eq!(secs_of(&out), [1.0]);
+        assert_eq!(f.recorded, 1);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, Output::Open(t) if t.slot.name.as_deref() == Some("Node")))
+        );
     }
 
     #[test]

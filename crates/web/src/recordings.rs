@@ -99,7 +99,7 @@ impl Sees {
     }
 }
 
-pub(crate) fn recording(mut r: Row, ids: Option<&DmrIds>, sees: Sees) -> Recording {
+pub(crate) fn recording(base: &str, mut r: Row, ids: Option<&DmrIds>, sees: Sees) -> Recording {
     if !sees.tones {
         r.tone = None;
     }
@@ -111,8 +111,8 @@ pub(crate) fn recording(mut r: Row, ids: Option<&DmrIds>, sees: Sees) -> Recordi
     }
     let names = ids.map(|ids| dmr_names(&r, ids)).unwrap_or_default();
     Recording {
-        audio_url: format!("/api/v1/recordings/{}/audio", r.id),
-        wav_url: format!("/api/v1/recordings/{}/audio?format=wav", r.id),
+        audio_url: format!("{base}/recordings/{}/audio", r.id),
+        wav_url: format!("{base}/recordings/{}/audio?format=wav", r.id),
         names,
         row: r,
     }
@@ -189,7 +189,7 @@ pub(crate) async fn list_recordings(
     let sees = Sees::of(&c);
     sees.check_filters(&p)?;
     let mut q = list_query(p, 100);
-    let (items, next, open) = blocking(move || {
+    let (items, next, cursor) = blocking(move || {
         let ix = s.index()?;
         let ids = s.dmr_ids();
         add_callsign_ids(&mut q, ids.as_ref());
@@ -198,14 +198,14 @@ pub(crate) async fn list_recordings(
         let next = rows.last().map(|r| r.id);
         let items: Vec<Recording> = rows
             .into_iter()
-            .map(|r| recording(r, ids.as_ref(), sees))
+            .map(|r| recording(&s.base, r, ids.as_ref(), sees))
             .collect();
-        Ok((items, next, open))
+        Ok((items, next, s.cursor_ms(open)))
     })
     .await?;
     // `cursor`: as the timeline's, for fetching only what's new.
     Ok(Json(
-        serde_json::json!({ "items": items, "next_before_id": next, "cursor": cursor_ms(open) }),
+        serde_json::json!({ "items": items, "next_before_id": next, "cursor": cursor }),
     ))
 }
 
@@ -225,12 +225,15 @@ pub(crate) struct TimelineParams {
 /// earliest one still open, or before now.
 pub(crate) const SETTLE_MS: i64 = 120_000;
 
-pub(crate) fn cursor_ms(open_since_ns: Option<i64>) -> i64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    open_since_ns.map_or(now, |ns| now.min(ns / 1_000_000)) - SETTLE_MS
+impl AppState {
+    pub(crate) fn cursor_ms(&self, open_since_ns: Option<i64>) -> i64 {
+        // A copy of a site's index is behind while the site is away.
+        let now = self.synced.as_ref().map_or_else(
+            || now_ns() / 1_000_000,
+            |t| t.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        open_since_ns.map_or(now, |ns| now.min(ns / 1_000_000)) - SETTLE_MS
+    }
 }
 
 /// Timeline rows as the browser takes them: `[id, freq_hz, start_ms, secs,
@@ -279,16 +282,16 @@ pub(crate) async fn recordings_timeline(
     Sees::of(&c).check_filters(&p)?;
     let mut q = list_query(p, 2000);
     let limit = q.limit.clamp(1, Index::TIMELINE_MAX);
-    let (spans, open) = blocking(move || {
+    let (spans, cursor) = blocking(move || {
         let ix = s.index()?;
         add_callsign_ids(&mut q, s.dmr_ids().as_ref());
         // The open rows first: one that completes in between is then
         // either in the rows or still after the cursor.
         let open = ix.open_since_ns().map_err(db_err)?;
-        Ok((ix.timeline(&q).map_err(db_err)?, open))
+        Ok((ix.timeline(&q).map_err(db_err)?, s.cursor_ms(open)))
     })
     .await?;
-    Ok(Json(timeline_json(spans, limit, t.merge, cursor_ms(open))))
+    Ok(Json(timeline_json(spans, limit, t.merge, cursor)))
 }
 
 pub(crate) async fn get_recording(
@@ -301,7 +304,7 @@ pub(crate) async fn get_recording(
     let sees = Sees::of(&c);
     let rec = blocking(move || {
         let row = s.index()?.get(id).map_err(db_err)?;
-        Ok(row.map(|r| recording(r, s.dmr_ids().as_ref(), sees)))
+        Ok(row.map(|r| recording(&s.base, r, s.dmr_ids().as_ref(), sees)))
     })
     .await?;
     match rec {
@@ -351,7 +354,7 @@ pub(crate) async fn edit_recording(
         );
     }
     Ok(Json(
-        serde_json::to_value(recording(row, s.dmr_ids().as_ref(), Sees::of(&c)))
+        serde_json::to_value(recording(&s.base, row, s.dmr_ids().as_ref(), Sees::of(&c)))
             .unwrap_or_default(),
     ))
 }
@@ -397,6 +400,48 @@ pub(crate) async fn delete_recording(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whether a path from the index stays inside the recordings folder. The
+/// recorder writes them, or a site did.
+pub(crate) fn inside(path: &str) -> bool {
+    use std::path::Component;
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Which file of a recording to send, relative to the recordings folder,
+/// and what it is.
+pub(crate) fn audio_file(
+    row: &Row,
+    format: Option<&str>,
+) -> Result<(String, &'static str), ApiError> {
+    let none = |m: &'static str| ApiError(StatusCode::NOT_FOUND, m.into());
+    let wav = (row.wav_path.clone(), "audio/wav");
+    let opus = row.opus_path.clone().map(|p| (p, "audio/ogg; codecs=opus"));
+    let file = match format {
+        None => opus.unwrap_or(wav),
+        Some("wav") => wav,
+        Some("opus") => opus.ok_or(none("no Opus copy"))?,
+        Some("amb") if row.amb_bytes.is_none() => return Err(none("no voice frames")),
+        Some("amb") => (
+            scanner_store::recorder::amb_path(&row.wav_path),
+            "application/octet-stream",
+        ),
+        Some(_) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "format is wav, opus or amb".into(),
+            ));
+        }
+    };
+    if inside(&file.0) {
+        Ok(file)
+    } else {
+        Err(none("no such recording"))
+    }
+}
+
 /// The recording's audio, with single-range support so browsers can seek.
 pub(crate) async fn get_audio(
     State(s): State<AppState>,
@@ -409,48 +454,13 @@ pub(crate) async fn get_audio(
     if s.egress_level(caller.class) == egress::Level::Spent {
         return Err(budget_spent());
     }
-    let want_amb = p.format.as_deref() == Some("amb");
-    let want_opus = match p.format.as_deref() {
-        None | Some("amb") => None,
-        Some("wav") => Some(false),
-        Some("opus") => Some(true),
-        Some(_) => {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "format is wav, opus or amb".into(),
-            ));
-        }
-    };
     let root = s.recordings.clone();
     let row = blocking(move || s.index()?.get(id).map_err(db_err)).await?;
     let Some(row) = row.filter(|r| r.status == "complete") else {
         return Err(ApiError(StatusCode::NOT_FOUND, "no such recording".into()));
     };
-    let amb = scanner_store::recorder::amb_path(&row.wav_path);
-    let (path, mime) = match (want_opus, row.opus_path.as_deref()) {
-        _ if want_amb => {
-            if row.amb_bytes.is_none() {
-                return Err(ApiError(StatusCode::NOT_FOUND, "no voice frames".into()));
-            }
-            (amb.as_str(), "application/octet-stream")
-        }
-        (Some(false), _) | (None, None) => (row.wav_path.as_str(), "audio/wav"),
-        (Some(true) | None, Some(p)) => (p, "audio/ogg; codecs=opus"),
-        (Some(true), None) => {
-            return Err(ApiError(StatusCode::NOT_FOUND, "no Opus copy".into()));
-        }
-    };
-    // Paths in the index are relative and written by the recorder; refuse
-    // anything that could step outside the recordings folder.
-    let rel = std::path::Path::new(path);
-    if rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(ApiError(StatusCode::NOT_FOUND, "no such recording".into()));
-    }
-    let data = tokio::fs::read(root.join(rel))
+    let (path, mime) = audio_file(&row, p.format.as_deref())?;
+    let data = tokio::fs::read(root.join(path))
         .await
         .map_err(|_| ApiError(StatusCode::NOT_FOUND, "audio file missing".into()))?;
     let total = data.len();

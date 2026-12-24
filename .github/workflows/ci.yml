@@ -39,6 +39,7 @@ jobs:
       - run: cargo build --release -p scanner-cli
       - run: target/release/scanner config check config/example-2m.toml
       - run: target/release/scanner config check config/rainier.toml
+      - run: target/release/scanner config check config/node-only.toml
       - uses: actions/upload-artifact@v4
         with:
           name: scanner-${{ matrix.name }}
@@ -100,27 +101,14 @@ jobs:
       # test_e2e needs direwolf and takes minutes; it's skipped here.
       - run: uv run --extra test pytest -v
 
-  radio-otp:
-    name: One-time codes (Python)
+  allstar:
+    name: AllStarLink node scripts (Python)
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: tools/allstar/otp
+        working-directory: tools/allstar
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uvx ruff format --line-length 100 --check radio-otp tests
-      - run: uvx pytest -v tests
-
-  voice-agent:
-    name: Voice assistant (Python)
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: tools/allstar/voice-agent
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: sudo apt-get update && sudo apt-get install -y sox
-      - run: uvx ruff format --line-length 100 --check voice-agent tests
+      - run: uvx ruff format --line-length 100 --check node-ctl opline-user tests
       - run: uvx pytest -v tests

@@ -1,6 +1,0 @@
-# /etc/sudoers.d/voice-agent
-# *86 and *87, run by Asterisk, start and stop the voice assistant.
-asterisk ALL=(root) NOPASSWD: /usr/bin/systemctl start voice-agent.service, /usr/bin/systemctl --no-block stop voice-agent.service
-# The assistant can only hand a one-time code and a command to radio-otp,
-# which does nothing without a valid code.
-voice-agent ALL=(asterisk) NOPASSWD: /usr/local/bin/radio-otp ^check [0-9]+$

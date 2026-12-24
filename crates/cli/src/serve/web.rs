@@ -20,10 +20,19 @@ pub struct Web {
     audio: Arc<scanner_web::audio::AudioHub>,
     live_tx: Option<Sender<Vec<LiveAudio>>>,
     pub egress: Option<Arc<scanner_web::egress::Egress>>,
+    nodes: Vec<Arc<scanner_web::node::Node>>,
     /// Decoded packets for the Live page.
     pub packets: scanner_web::PacketFeed,
     /// Commands from the web server.
     pub control: Receiver<scanner_web::Control>,
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        for n in &self.nodes {
+            n.stop();
+        }
+    }
 }
 
 impl Web {
@@ -51,6 +60,7 @@ impl Web {
             audio: scanner_web::audio::AudioHub::new(),
             live_tx: None,
             egress: None,
+            nodes: Vec::new(),
             packets: scanner_web::packet_feed(),
             control,
         };
@@ -79,12 +89,6 @@ impl Web {
             .map(|h| h.parse())
             .transpose()
             .context("--client-ip-header")?;
-        state.node_commands = o
-            .node_commands
-            .as_deref()
-            .map(|p| scanner_web::commands::Commands::load(p).map(Arc::new))
-            .transpose()
-            .map_err(|e| anyhow::anyhow!("--node-commands: {e}"))?;
         state.spectrum = web.spectrum.clone();
         state.channels = channels.list.clone();
         state.settings = Some(channels.settings.clone());
@@ -97,12 +101,12 @@ impl Web {
         state.audio = Some(web.audio.clone());
         state.storage = storage;
         state.packets = web.packets.clone();
-        if let Some(key) = scanner_web::transcribe::key_from_env(o.out) {
-            let api = scanner_web::transcribe::Api::mistral(
-                key,
-                o.transcribe_model.clone(),
-                o.summary_model.clone(),
-            );
+        if let Some(mistral) = scanner_web::mistral::Mistral::from_env(o.out) {
+            let api = scanner_web::transcribe::Api {
+                mistral,
+                model: o.transcribe_model.clone(),
+                summary_model: o.summary_model.clone(),
+            };
             state.transcriber = Some(
                 scanner_web::transcribe::Transcriber::start(
                     o.out.to_owned(),
@@ -120,12 +124,15 @@ impl Web {
         }
         state.stored = stored;
         state.time_zone = o.time_zone.clone();
-        if let Some(n) = &o.node {
-            state.node = Some(
-                scanner_web::node::NodeMonitor::start(n.clone())
-                    .context("starting the AllStarLink node monitor")?,
-            );
-            eprintln!("AllStarLink node {} over AMI at {}", n.node, n.ami);
+        for file in &o.nodes {
+            let node = scanner_web::node::Node::start(file.clone(), o.out)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            eprintln!("AllStarLink node {}", file.number);
+            state.nodes.push(Arc::new(node));
+        }
+        web.nodes = state.nodes.clone();
+        if o.hub.is_none() {
+            state.hub = Some(scanner_web::hub::Hub::new(o.out, o.site_label.clone()));
         }
         let eg = Arc::new(scanner_web::egress::Egress::new(
             o.anon_egress_bytes,
@@ -133,7 +140,7 @@ impl Web {
         ));
         state.egress = Some(eg.clone());
         web.egress = Some(eg);
-        scanner_web::spawn(addr, state)
+        scanner_web::spawn(addr, state, o.hub.clone())
             .with_context(|| format!("starting the web API on {addr}"))?;
         eprintln!("web interface on http://{addr}/");
         Ok(web)

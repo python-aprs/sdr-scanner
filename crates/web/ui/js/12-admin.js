@@ -8,15 +8,26 @@ function viewAdmin(root, params) {
     ['users', 'Users', ['admin.users'], adminUsers],
     ['groups', 'Groups', ['admin.users'], adminGroups],
     ['signups', 'Sign-ups and file', ['admin.users'], adminSignUps],
+    ['sites', 'Sites', ['admin.sites'], adminSites],
     ['tokens', 'API tokens', ['admin.tokens'], (el) => el.append(tokensPanel(true))],
     ['log', 'Activity', ['admin.audit'], adminLog],
   ].filter(([, , perms]) => perms.some(can));
   const page = pages.find(([k]) => k === params.get('view')) || pages[0];
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Admin'), helpLink('admin'),
-    h('div', { class: 'chips' }, pages.map((p) =>
-      h('a', { class: 'chip', href: `#/admin?view=${p[0]}`, 'aria-pressed': String(p === page) }, p[1])))));
+  const chips = (list) => h('div', { class: 'chips' }, list.map((p) =>
+    h('a', { class: 'chip', href: `#/admin?view=${p[0]}`, 'aria-pressed': String(p === page) }, p[1])));
+  // Only the overview is about the site picked at the top. The rest is kept
+  // at the hub, for all of them.
+  const oneSite = (p) => p[0] === 'overview';
+  const nav = h('div', { class: 'admin-nav' });
+  if (state.sites.length < 2) {
+    nav.append(chips(pages));
+  } else {
+    const group = (name, list) => (list.length
+      ? h('div', { class: 'admin-group', role: 'group', 'aria-label': name }, h('span', { class: 'admin-scope' }, name), chips(list)) : null);
+    fill(nav, group(siteLabel(SITE), pages.filter(oneSite)), group('All sites', pages.filter((p) => !oneSite(p))));
+  }
   const el = h('div', { class: 'admin' });
-  root.append(el);
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Admin'), helpLink('admin')), nav, el);
   page[3](el);
   return null;
 }
@@ -91,7 +102,10 @@ function dataPanel() {
 
 // ----- users, groups and what they may do -----
 const VISITORS = 'anonymous';
-const groupLabel = (name) => (name === VISITORS ? 'Visitors' : name);
+const ASSISTANT = 'assistant';
+/** Nobody is put in these: one is everyone, the other the node's voice. */
+const PEOPLE = (g) => g.name !== VISITORS && g.name !== ASSISTANT;
+const groupLabel = (name) => ({ [VISITORS]: 'Visitors', [ASSISTANT]: 'Voice assistant' }[name] || name);
 
 /** Checkboxes for permissions, by section. `on` are ticked; `fixed` maps
  * ones that come from elsewhere to where from: ticked and not changeable.
@@ -132,9 +146,9 @@ function withAccess(el, draw) {
   again();
 }
 
-/** Tick boxes for groups. Visitors' permissions are everyone's already. */
+/** Tick boxes for the groups people can be in. */
 function groupPicker(groups, on) {
-  const boxes = groups.filter((g) => g.name !== VISITORS).map((g) => [g.name, h('input', {
+  const boxes = groups.filter(PEOPLE).map((g) => [g.name, h('input', {
     type: 'checkbox', checked: on.includes(g.name),
     // As the server has it: only groups with no more than you have.
     disabled: !(g.permissions[0] === '*' ? state.session.role === 'admin' : g.permissions.every((p) => can(p) || state.session.role === 'admin')),
@@ -277,7 +291,7 @@ function adminGroups(el) {
       const all = g.permissions[0] === '*';
       const summary = h('summary', {}, h('strong', {}, groupLabel(g.name)),
         h('span', { class: 'muted' }, all ? 'Everything' : `${g.permissions.length} permission${g.permissions.length === 1 ? '' : 's'}`,
-          g.name === VISITORS ? ' · anyone who isn’t signed in' : ` · ${fmtCount(g.members)} member${g.members === 1 ? '' : 's'}`));
+          g.name === VISITORS ? ' · anyone who isn’t signed in' : g.name === ASSISTANT ? ' · it tells this to anyone on the air' : ` · ${fmtCount(g.members)} member${g.members === 1 ? '' : 's'}`));
       const body = h('div', { class: 'panel-body' });
       const box = h('details', { class: 'panel group', open: g.name === open, ontoggle: () => { if (box.open) open = g.name; } }, summary, body);
       el.append(box);
@@ -293,7 +307,7 @@ function adminGroups(el) {
         await loadSession();
         again();
       }));
-      if (g.name !== VISITORS) {
+      if (PEOPLE(g)) {
         body.append(h('div', { class: 'row group-del' }, confirmButton('Delete group', g.members ? `Take it from ${g.members}?` : 'Delete?', async () => {
           await api(`/admin/groups/${g.name}`, { method: 'DELETE' });
           again();
@@ -366,16 +380,34 @@ function adminLog(el) {
     login: 'Logged in', logout: 'Logged out', login_failed: 'Failed login', login_refused: 'Login refused', signed_up: 'Signed up',
     user_created: 'Added user', user_changed: 'Changed user', user_deleted: 'Deleted user', password_set: 'Set password for', password_changed: 'Changed their password',
     group_created: 'Added group', group_changed: 'Changed group', group_deleted: 'Deleted group', sign_ups_changed: 'Changed sign-ups', access_imported: 'Loaded an access file',
+    site_added: 'Added site', site_removed: 'Removed site', accounts_synced: 'Took over the accounts',
   };
+  const many = state.sites.length > 1;
+  const cols = ['Time', ...(many ? ['Site'] : []), 'Who', 'What', '', 'From'];
   const tbody = h('tbody');
-  el.append(h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Latest activity')),
+  const missing = h('span', { class: 'muted', hidden: true });
+  el.append(h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Latest activity'), missing),
     h('div', { class: 'table-wrap' }, h('table', { class: 'stack' },
-      h('thead', {}, h('tr', {}, ['Time', 'Who', 'What', '', 'From'].map((t) => h('th', {}, t)))), tbody))));
-  api('/admin/audit?limit=300').then((list) => fill(tbody, list.map((e) => h('tr', {},
-    h('td', { class: 'mono' }, dateTimeFmt.format(nsDate(e.ts_ns))),
-    h('td', {}, e.actor),
-    h('td', {}, names[e.action] || e.action.replace(/_/g, ' ')),
-    h('td', { class: 'grow' }, e.detail),
-    h('td', { class: 'mono' }, e.client)))))
-    .catch((ex) => fill(tbody, h('tr', {}, h('td', { colspan: 5, class: 'error' }, ex.message))));
+      h('thead', {}, h('tr', {}, cols.map((t) => h('th', {}, t)))), tbody))));
+  // Each site keeps its own log: this one's has logins and accounts, the
+  // others' what was done there.
+  const LIMIT = 300;
+  const sites = many ? state.sites.map((x) => x.name || '') : [''];
+  Promise.allSettled(sites.map((n) => api(`${n ? `/sites/${n}` : ''}/admin/audit?limit=${LIMIT}`, { hub: true }))).then((logs) => {
+    const read = logs.flatMap((l, i) => (l.status === 'fulfilled' ? [l.value.map((e) => ({ ...e, site: sites[i] }))] : []));
+    if (!read.length) { fill(tbody, h('tr', {}, h('td', { colspan: cols.length, class: 'error' }, logs[0].reason.message))); return; }
+    // A log cut off at the limit says nothing about the time before it.
+    const from = Math.max(0, ...read.filter((l) => l.length === LIMIT).map((l) => l[LIMIT - 1].ts_ns));
+    const list = read.flat().filter((e) => e.ts_ns >= from).sort((a, b) => b.ts_ns - a.ts_ns);
+    fill(tbody, list.map((e) => h('tr', {},
+      h('td', { class: 'mono' }, dateTimeFmt.format(nsDate(e.ts_ns))),
+      many ? h('td', {}, siteLabel(e.site)) : null,
+      h('td', {}, e.actor),
+      h('td', {}, names[e.action] || e.action.replace(/_/g, ' ')),
+      h('td', { class: 'grow' }, e.detail),
+      h('td', { class: 'mono' }, e.client))));
+    const away = sites.filter((_, i) => logs[i].status === 'rejected').map(siteLabel);
+    missing.hidden = !away.length;
+    missing.textContent = `Without ${away.join(' and ')}, which can’t be reached now`;
+  });
 }

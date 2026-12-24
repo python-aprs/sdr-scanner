@@ -56,13 +56,13 @@ pub type Result<T> = std::result::Result<T, AuthError>;
 pub use scanner_core::clock::now_ns;
 
 /// 32 random bytes, base64url without padding (43 characters).
-fn random_secret() -> String {
+pub(crate) fn random_secret() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("the OS random number generator failed");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
-fn sha256_hex(s: &str) -> String {
+pub(crate) fn sha256_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -203,6 +203,14 @@ pub static SCHEMA: Schema = Schema {
         Migration {
             description: "the Nets tab, for all who have the Recordings tab",
             up: Up::Sql(crate::accounts::NETS_VIEW),
+        },
+        Migration {
+            description: "the voice assistant's group",
+            up: Up::Sql(crate::accounts::ASSISTANT_GROUP),
+        },
+        Migration {
+            description: "a hub's sites",
+            up: Up::Sql(crate::hub::registry::V7),
         },
     ],
 };
@@ -849,7 +857,7 @@ mod tests {
         let has = |sql: &str| -> i64 { a.db().query_row(sql, [], |r| r.get(0)).unwrap() };
         // The members group had it; visitors and user 2 didn't.
         assert_eq!(
-            has("SELECT sum(group_id) FROM group_perms WHERE perm = 'nets.view'"),
+            has("SELECT sum(group_id) FROM group_perms WHERE perm = 'nets.view' AND group_id < 4"),
             3
         );
         assert_eq!(

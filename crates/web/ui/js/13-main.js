@@ -9,6 +9,7 @@ renderHelpDot();
   await loadSession();
   await loadChannels();
   await loadNodeTab();
+  await loadSites();
   live.connect();
   // Pick up this tab's listening from before a reload.
   if (listen.wants() && canListen() && listen.supported) listen.apply();

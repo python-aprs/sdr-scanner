@@ -26,7 +26,7 @@
 
 use crate::egress::Level;
 use crate::perm::{self, Perms};
-use crate::{ApiError, AppState, Caller};
+use crate::{ApiError, AppState, Caller, Via};
 use axum::extract::State;
 use axum::extract::ws::{
     Message, WebSocket, WebSocketUpgrade, rejection::WebSocketUpgradeRejection,
@@ -212,6 +212,11 @@ async fn run(
     let mut packets = perms.has(perm::PACKETS_VIEW).then(|| s.packets.subscribe());
     let mut stored = Some(s.stored.subscribe());
     let mut news = News::default();
+    // Pages at the hub read its copy, which gets the row a moment later.
+    let hold = match caller.via {
+        Via::Hub(_) => Duration::from_secs(3),
+        _ => Duration::ZERO,
+    };
     let hello = serde_json::json!({
         "type": "hello",
         "bins": SPECTRUM_BINS,
@@ -298,7 +303,7 @@ async fn run(
                         serde_json::json!({ "type": "budget", "level": level })
                     };
                     sock.send(Message::Text(v.to_string().into())).await?;
-                    if let Some(v) = news.take()
+                    if let Some(v) = news.take(hold)
                         && sock.meter.level() != Level::Spent
                     {
                         sock.send(Message::Text(v.to_string().into())).await?;
@@ -332,39 +337,30 @@ async fn run(
     }
 }
 
-/// The newest row of each kind stored since the last `stored` message.
+/// Rows stored since the last `stored` message, and when each came.
 #[derive(Default)]
-struct News {
-    recordings: Option<i64>,
-    packets: Option<i64>,
-    ft8: Option<i64>,
-}
+struct News(Vec<(tokio::time::Instant, Stored)>);
 
 impl News {
     fn add(&mut self, r: Stored) {
-        let (slot, id) = match r {
-            Stored::Recording(id) => (&mut self.recordings, id),
-            Stored::Packet(id) => (&mut self.packets, id),
-            Stored::Ft8(id) => (&mut self.ft8, id),
-        };
-        *slot = Some(slot.map_or(id, |o| o.max(id)));
+        self.0.push((tokio::time::Instant::now(), r));
     }
 
-    /// The `stored` message, when there is anything new.
-    fn take(&mut self) -> Option<serde_json::Value> {
-        let n = std::mem::take(self);
-        if n.recordings.is_none() && n.packets.is_none() && n.ft8.is_none() {
+    /// The `stored` message, naming the newest of each kind among what came
+    /// at least `hold` ago; `None` without any.
+    fn take(&mut self, hold: Duration) -> Option<serde_json::Value> {
+        let n = self.0.partition_point(|(at, _)| at.elapsed() >= hold);
+        if n == 0 {
             return None;
         }
         let mut v = serde_json::json!({ "type": "stored" });
-        for (k, id) in [
-            ("recordings", n.recordings),
-            ("packets", n.packets),
-            ("ft8", n.ft8),
-        ] {
-            if let Some(id) = id {
-                v[k] = id.into();
-            }
+        for (_, r) in self.0.drain(..n) {
+            let (kind, id) = match r {
+                Stored::Recording(id) => ("recordings", id),
+                Stored::Packet(id) => ("packets", id),
+                Stored::Ft8(id) => ("ft8", id),
+            };
+            v[kind] = v[kind].as_i64().map_or(id, |o| o.max(id)).into();
         }
         Some(v)
     }
@@ -396,18 +392,19 @@ mod tests {
 
     #[test]
     fn stored_news_names_the_newest_of_each_kind() {
-        let mut n = News::default();
-        assert!(n.take().is_none());
+        let (mut n, now) = (News::default(), Duration::ZERO);
+        assert!(n.take(now).is_none());
         n.add(Stored::Packet(5));
         n.add(Stored::Recording(9));
         n.add(Stored::Packet(7));
         n.add(Stored::Packet(6));
-        let v = n.take().unwrap();
+        assert!(n.take(Duration::from_secs(60)).is_none(), "held back");
+        let v = n.take(now).unwrap();
         assert_eq!(
             v,
             serde_json::json!({"type": "stored", "recordings": 9, "packets": 7})
         );
-        assert!(n.take().is_none(), "taken");
+        assert!(n.take(now).is_none(), "taken");
     }
 
     #[test]

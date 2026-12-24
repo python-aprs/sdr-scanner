@@ -1,0 +1,15 @@
+# Lets the nodes' Asterisk have one-time codes and commands checked and run,
+# and ask what the scanner heard, without access to the accounts or the
+# recordings: each connection gets one `scanner node request`. See README.md.
+[Unit]
+Description=The scanner's answers for its AllStarLink nodes
+
+[Socket]
+ListenStream=/run/scanner-node.sock
+SocketGroup=asterisk
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

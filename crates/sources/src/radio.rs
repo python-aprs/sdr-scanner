@@ -188,6 +188,62 @@ fn replay(
     }
 }
 
+/// No radio: silence, just enough of it to keep the scanner's clock going.
+/// A site with only an AllStarLink node records and shows that.
+pub struct NoRadio {
+    /// Any frequency (Hz); nothing is heard on it.
+    pub center_freq: f64,
+}
+
+impl NoRadio {
+    const RATE: f64 = 48e3;
+    /// 21 ms, how often the scanner looks at a node's audio.
+    const BLOCK: usize = 1024;
+}
+
+impl Radio for NoRadio {
+    fn open(&self, stop: &Arc<AtomicBool>, _note: &dyn Fn(&str)) -> Result<Session, SourceError> {
+        let info = SourceInfo {
+            sample_rate: Self::RATE,
+            center_freq: self.center_freq,
+            start_time: Some(SystemTime::now()),
+            total_samples: None,
+            description: "no radio".into(),
+        };
+        let (mut producer, source) = ring(BLOCKS, Self::BLOCK, info.clone());
+        let halt = Arc::new(AtomicBool::new(false));
+        let (stop, h) = (stop.clone(), halt.clone());
+        let thread = std::thread::Builder::new()
+            .name("radio".into())
+            .spawn(move || {
+                let silence = [Complex32::default(); Self::BLOCK];
+                let t0 = Instant::now();
+                let mut sent = 0u64;
+                while !stop.load(Ordering::Relaxed) && !h.load(Ordering::Relaxed) {
+                    let due = Duration::from_secs_f64(sent as f64 / Self::RATE);
+                    if let Some(wait) = due.checked_sub(t0.elapsed()) {
+                        std::thread::sleep(wait);
+                    }
+                    producer.push(&silence);
+                    sent += Self::BLOCK as u64;
+                }
+                producer.close();
+                Ok(())
+            })?;
+        Ok(Session {
+            info,
+            source,
+            health: None,
+            thread,
+            halt,
+        })
+    }
+
+    fn reopens(&self) -> bool {
+        false
+    }
+}
+
 /// An SDRplay radio (RSP1A and friends).
 pub struct SdrplayRadio {
     pub cfg: crate::sdrplay::SdrplayConfig,

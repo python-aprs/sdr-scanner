@@ -80,11 +80,53 @@ Useful `serve` flags:
 | `--spur-secs` | 300 | a carrier steady this long is dropped and locked out; 0 to turn off |
 | `--background-secs` | 300 | comb guard: channels learn steady interference over this long and must rise above it to open; 0 to turn off |
 | `--kiss` | off | e.g. `127.0.0.1:8001`: decoded APRS/packet frames as KISS over TCP |
+| `--hub` | off | use this scanner from another one too: see [Several sites](#several-sites) |
+| `--source none` | | no radio, for a machine with only an AllStarLink node: it records the node's own channel from `--feed`, and the web interface, the Node page and the voice assistant work as elsewhere. See [config/node-only.toml](config/node-only.toml) |
 | `--feed` | off | e.g. `127.0.0.1:8002`: a transmitter next to the antenna (an AllStarLink node) pauses the scanner while it is keyed and sends its own channel's audio; see [tools/allstar](tools/allstar/README.md) |
-| `--node-commands` | off | what people can have the node do, by permission: buttons on the Node page, and one-time codes over the air; see [tools/allstar/otp](tools/allstar/otp/README.md) |
+| `--node` | off | an AllStarLink node's file, or a folder of them: the Node page shows what each node is doing and gives it commands, by permission; see [tools/allstar](tools/allstar/README.md) |
 | `--lna`, `--gr` | 3, 40 | RSP1A gain; use 9 and 59 near a strong transmitter |
 
 `scanner <command> --help` lists the rest.
+
+## Several sites
+
+Each scanner runs by itself: it records, serves its own web interface, and
+looks after the AllStarLink nodes on its machine. One of them can also be the
+hub, the one address where all of them are used, with one set of accounts.
+Two radios on one machine are two sites on that machine.
+
+1. On the hub's Admin page, under Sites, add the site. Copy the key it shows.
+   Name the hub itself with `--site-label "Rainier 2 m"`.
+2. At the site, put the key in `.env` in its `--out` folder as
+   `SCANNER_HUB_KEY=...`, and start it with `--hub https://<the hub's
+   address>`.
+
+The site connects to the hub, so it needs no public address of its own, and a
+proxy that passes WebSockets (Cloudflare does) is fine.
+
+**A site's own accounts are replaced by the hub's**, including what visitors
+may see. The first time, the ones from before are kept in
+`auth.sqlite.before-hub-<time>.bak`; to go back, stop the scanner, put that
+file in place of `auth.sqlite`, and leave out `--hub`. The site gets password
+hashes and one-time code secrets, so only add machines you run.
+
+What crosses the site's uplink, for one on a data plan:
+
+- The list of what was heard, compressed, as it happens; at first, all there
+  is. After a break it goes on from where it stopped.
+- The sound of a recording, once, when someone plays it at the hub. The hub
+  keeps up to 1 GB per site.
+- Live audio, the spectrum and the status, while someone at the hub has them
+  open.
+- About 3 MB a day to keep the connection (an estimate: 600 bytes a minute
+  measured inside it, plus what TCP and TLS add).
+
+Without the connection a site keeps doing everything it does, and logins and
+one-time codes keep working there. A one-time code used at one site stops
+working at the others within about ten minutes, once they are connected.
+
+Removing a site, or giving it a new key, disconnects it at once. The commands
+of its nodes are listed with the hub's own permissions, on the Admin page.
 
 ## Users and permissions
 
