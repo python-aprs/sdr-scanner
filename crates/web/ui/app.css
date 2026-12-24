@@ -150,14 +150,15 @@ main { padding: 20px; max-width: 1480px; margin: 0 auto; outline: none; }
 /* ---- recordings timeline ---- */
 .tl-panel { margin-bottom: 16px; }
 .tl { position: relative; user-select: none; }
-.tl-canvas { display: block; width: 100%; height: 200px; cursor: crosshair; touch-action: pan-y; }
+/* --bands: how many charts are in it, one under the other. */
+.tl-canvas { display: block; width: 100%; height: calc(200px + (var(--bands, 1) - 1) * 160px); cursor: crosshair; touch-action: pan-y; }
 .tl-canvas.pointing { cursor: pointer; }
 /* Its own row of fixed height under the title, one line with an ellipsis,
    so hovering a call with a long name never moves the chart. */
 .tl-detail { order: 9; flex: 1 0 100%; min-width: 0; font-size: 13px; height: 1.45em; line-height: 1.45em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-detail > * + * { margin-left: 10px; }
-@media (max-width: 560px) { .tl-canvas { height: 160px; } }
+@media (max-width: 560px) { .tl-canvas { height: calc(160px + (var(--bands, 1) - 1) * 125px); } }
 /* Decoded packets, briefly, over the top of the waterfall. */
 .toasts {
   position: absolute; left: 10px; right: 10px; top: calc(var(--spec-h) + 10px); z-index: 1;

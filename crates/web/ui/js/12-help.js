@@ -149,7 +149,7 @@ const HELP = [
   {
     id: 'timeline', title: 'Timeline',
     blocks: [
-      'Above the Recordings and Packets tables, the timeline draws every call (or packet) that matches the filters: time runs across, frequency runs up, and each bar is as long as the call. Without a Since filter it shows the past three days.',
+      'Above the Recordings and Packets tables, the timeline draws every call (or packet) that matches the filters: time runs across, frequency runs up, and each bar is as long as the call. Without a Since filter it shows the past three days. Bands far apart, such as 2 m and 70 cm, each get their own chart, one under the other.',
       { ul: [
         '**Hover** a call to see its frequency, channel, time and length at the top of the panel.',
         '**Click** a call to play it (on Packets, to show that packet in the table). If it isn’t loaded in the table yet, the table loads the calls around it.',

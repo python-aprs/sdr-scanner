@@ -296,7 +296,9 @@ load can only use what earlier files declare.
   and index row go at once); "Starred only" lists the starred ones.
 - **Timelines**: above the Recordings and Packets tables, every call (a
   line) or packet (a dot) matching the filters, time across and frequency
-  up, for the past 3 days unless Since says otherwise. They ask for up to
+  up, for the past 3 days unless Since says otherwise. Bands far apart
+  (a gap of a tenth of the frequency) each get their own chart over the
+  same times. They ask for up to
   20,000 rows apart from the table's page, and the server runs calls on one
   frequency together when they are under ~1.5 px apart at that zoom
   (`merge`), so a busy net night stays a few bars. Packets stay single
