@@ -410,8 +410,8 @@ wheels = [
 
 [[package]]
 name = "rms3"
-version = "0.1.0a2.dev1+g29570da59"
-source = { git = "https://github.com/python-aprs/rms3?rev=29570da590489ea7444d1459b49c9ea8ca3ec2d5#29570da590489ea7444d1459b49c9ea8ca3ec2d5" }
+version = "0.1.0a2.dev2+g1697fd5e1"
+source = { git = "https://github.com/python-aprs/rms3?rev=1697fd5e14ee71b342dbfc9d3fe5c0d2e0381bb6#1697fd5e14ee71b342dbfc9d3fe5c0d2e0381bb6" }
 dependencies = [
     { name = "ax253" },
     { name = "kiss3" },
@@ -436,6 +436,6 @@ test = [
 requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
-    { name = "rms3", git = "https://github.com/python-aprs/rms3?rev=29570da590489ea7444d1459b49c9ea8ca3ec2d5" },
+    { name = "rms3", git = "https://github.com/python-aprs/rms3?rev=1697fd5e14ee71b342dbfc9d3fe5c0d2e0381bb6" },
 ]
 provides-extras = ["test"]
