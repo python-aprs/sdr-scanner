@@ -132,6 +132,15 @@ of its nodes are listed with the hub's own permissions, on the Admin page.
 
 Every tab, and each thing a tab can do, has its own permission. Users get them from groups or directly, and whatever the Visitors group has, everyone has. The Admin page manages users, groups and sign-ups. Sign-ups are closed until you open them there, either with approval or without.
 
+To keep bots from signing up, make a [Turnstile](https://developers.cloudflare.com/turnstile/) widget in the Cloudflare dashboard for the scanner's hostname, and put its keys in the environment or in `out/.env`:
+
+```sh
+TURNSTILE_SITE_KEY=...
+TURNSTILE_SECRET_KEY=...
+```
+
+Sign-ups then need Cloudflare's check to pass, and are refused while Cloudflare can't be reached. Logging in doesn't use it. Without the keys nothing changes. If people use the scanner under several hostnames, add each to the widget.
+
 Groups, permissions and who is in what can be kept in a file, in version control or for another scanner. It holds no passwords:
 
 ```sh

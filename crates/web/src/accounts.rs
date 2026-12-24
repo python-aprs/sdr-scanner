@@ -767,6 +767,12 @@ impl AuthStore {
         })
     }
 
+    /// Whether [`sign_up`](Self::sign_up) would take anyone now: sign-ups
+    /// are on and their limits aren't reached.
+    pub fn takes_sign_ups(&self, now: i64) -> Result<()> {
+        self.may_sign_up(&self.db(), now).map(drop)
+    }
+
     fn may_sign_up(&self, db: &Connection, now: i64) -> Result<Registration> {
         let r = registration(db)?;
         if r.mode == SignUps::Closed {

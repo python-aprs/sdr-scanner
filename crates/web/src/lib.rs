@@ -53,7 +53,7 @@
 //! | `POST /api/v1/auth/login` | anyone (rate limited); sets the session cookie |
 //! | `POST /api/v1/auth/logout` | session + CSRF header |
 //! | `GET /api/v1/auth/session` | anyone: who am I and what may I do, plus the CSRF token |
-//! | `POST /api/v1/auth/register` | anyone, while sign-ups are on (rate limited): `{"username", "password", "callsign", "note"}` |
+//! | `POST /api/v1/auth/register` | anyone, while sign-ups are on (rate limited): `{"username", "password", "callsign", "note"}`, and `"turnstile"` (the token) where that is set up |
 //! | `POST /api/v1/auth/password` | session + CSRF header + current password |
 //! | `PUT /api/v1/auth/news-seen` | session + CSRF header: `{"date":"YYYY-MM-DD"}`, What's new read up to then |
 //! | `GET /api/v1/auth/tokens` | `account.tokens`: your own; `admin.tokens`: everyone's |
@@ -91,6 +91,7 @@ pub mod node;
 pub mod otp;
 pub mod perm;
 pub mod transcribe;
+pub mod turnstile;
 pub mod ui;
 
 mod channels;
@@ -235,6 +236,8 @@ pub struct AppState {
     pub limiter: Arc<Mutex<LoginLimiter>>,
     /// Sign-ups per client address.
     pub sign_ups: Arc<Mutex<access::SignUpLimiter>>,
+    /// Checks that whoever signs up is a person; `None` when not set up.
+    pub turnstile: Option<Arc<turnstile::Turnstile>>,
     /// Password hashing is made to be slow: only this many at once, so
     /// strangers can't starve the DSP threads.
     pub hashing: Arc<tokio::sync::Semaphore>,
@@ -347,6 +350,7 @@ impl AppState {
             auth,
             limiter: Default::default(),
             sign_ups: Default::default(),
+            turnstile: None,
             hashing: Arc::new(tokio::sync::Semaphore::new(1)),
             client_ip_header: None,
             secure_cookies: true,
@@ -788,7 +792,10 @@ pub fn router(state: AppState) -> Router {
             hub::site::accounts_are_the_hubs,
         ))
         .layer(DefaultBodyLimit::max(16 * 1024))
-        .layer(axum::middleware::from_fn(ui::security_headers))
+        .layer(axum::middleware::from_fn_with_state(
+            ui::csp(state.turnstile.is_some()),
+            ui::security_headers,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             count_egress,

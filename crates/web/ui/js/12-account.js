@@ -23,9 +23,10 @@ function viewAccount(root) {
     location.hash = `#/${homeView()}`;
   });
   const panels = [h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, login))];
-  if (s && s.sign_ups !== 'closed') panels.push(signUpPanel(s.sign_ups === 'approval'));
+  const person = s && s.sign_ups !== 'closed' && s.turnstile ? turnstileBox(s.turnstile) : null;
+  if (s && s.sign_ups !== 'closed') panels.push(signUpPanel(s.sign_ups === 'approval', person));
   root.append(h('div', { class: 'grid two-col account' }, panels));
-  return null;
+  return person && person.remove;
 }
 
 /** A form with one button; `action` throws what to say when it fails, and
@@ -43,7 +44,54 @@ function accountForm(label, fields, action, { primary = true } = {}) {
   } }, fields, msg, h('div', { class: 'row' }, btn));
 }
 
-function signUpPanel(approval) {
+let turnstileScript = null;
+/** Cloudflare's script, fetched the first time it is needed. */
+function loadTurnstile() {
+  turnstileScript = turnstileScript || new Promise((resolve, reject) => {
+    const el = h('script', { src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit',
+      onload: () => resolve(window.turnstile),
+      onerror: () => { turnstileScript = null; el.remove(); reject(new Error('blocked')); } });
+    document.head.append(el);
+  });
+  return turnstileScript;
+}
+
+/** Turnstile’s check that you’re a person. Nothing is asked of Cloudflare
+ * until `show`, so logging in doesn’t involve it. */
+function turnstileBox(sitekey) {
+  const box = h('div'), msg = h('div', { role: 'status' });
+  let api = null, id = null, token = '', state = 'idle';
+  const say = (text) => { msg.className = text ? 'error' : ''; msg.textContent = text; };
+  const el = h('div', { hidden: true }, box, msg);
+  return {
+    el,
+    async show() {
+      if (state !== 'idle') return;
+      state = 'shown'; el.hidden = false; say('');
+      try { api = await loadTurnstile(); } catch (_) {
+        if (state === 'shown') state = 'idle';
+        say('Couldn’t load Cloudflare’s check that you’re a person. An ad blocker may be stopping it.');
+        return;
+      }
+      if (state !== 'shown') return;   // the page has moved on
+      id = api.render(box, { sitekey, size: 'flexible',
+        callback: (t) => { token = t; say(''); },
+        'expired-callback': () => { token = ''; },
+        'error-callback': (code) => { token = ''; say(`Cloudflare’s check that you’re a person failed (${code}).`); return true; } });
+    },
+    /** The token to send, which works once. */
+    take() {
+      if (!token) throw new Error('Finish the check that you’re a person first.');
+      const t = token;
+      token = '';
+      return t;
+    },
+    again() { if (id !== null) api.reset(id); },
+    remove() { state = 'gone'; if (id !== null) api.remove(id); id = null; },
+  };
+}
+
+function signUpPanel(approval, person) {
   const user = h('input', { type: 'text', autocomplete: 'username', autocapitalize: 'none', required: true, maxlength: 64, pattern: '[A-Za-z0-9._\\-]+', title: 'Letters, digits, dots, dashes and underscores' });
   const call = h('input', { type: 'text', autocapitalize: 'characters', maxlength: 16, placeholder: 'Optional' });
   const pw = h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 });
@@ -54,10 +102,18 @@ function signUpPanel(approval) {
     h('label', {}, 'Username', user), h('label', {}, 'Callsign', call),
     h('label', {}, 'Password (10+ characters)', pw), h('label', {}, 'Password again', pw2),
     approval ? h('label', {}, 'Note', note) : null,
+    person && person.el,
   ].filter(Boolean), async () => {
     if (pw.value !== pw2.value) throw new Error('The passwords don’t match.');
-    const r = await api('/auth/register', { method: 'POST', body: { username: user.value.trim(), password: pw.value, callsign: call.value.trim(), note: note.value.trim() } });
+    const req = { username: user.value.trim(), password: pw.value, callsign: call.value.trim(), note: note.value.trim() };
+    if (person) req.turnstile = person.take();
+    let r;
+    try { r = await api('/auth/register', { method: 'POST', body: req }); } catch (ex) {
+      if (person) person.again();
+      throw ex;
+    }
     if (r.pending) {
+      if (person) person.remove();
       fill(body, h('p', {}, h('strong', {}, 'Thanks! '), `Your account ${r.username} works once someone approves it. Log in here later to see.`));
       return null;
     }
@@ -66,6 +122,7 @@ function signUpPanel(approval) {
     location.hash = `#/${homeView()}`;
     return null;
   }));
+  if (person) body.addEventListener('focusin', person.show);
   return h('section', { class: 'panel' },
     h('div', { class: 'panel-head' }, h('h2', {}, 'New here?')), body);
 }

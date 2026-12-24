@@ -4,7 +4,7 @@
 //! The UI is plain HTML, CSS and JavaScript under `crates/web/ui/`. It only
 //! talks to `/api/v1`, so anything it does can also be done with a token.
 
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -186,14 +186,27 @@ pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; 
     img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; \
     base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+/// [`CSP`], and with `turnstile` also Cloudflare's script and the frame it
+/// opens (see [`crate::turnstile`]).
+pub fn csp(turnstile: bool) -> HeaderValue {
+    if !turnstile {
+        return HeaderValue::from_static(CSP);
+    }
+    let theirs = "https://challenges.cloudflare.com";
+    let own = "script-src 'self'";
+    let csp = CSP.replace(own, &format!("{own} {theirs}; frame-src {theirs}"));
+    HeaderValue::from_str(&csp).expect("ascii")
+}
+
 /// Adds the security headers to every response.
-pub async fn security_headers(req: Request, next: Next) -> Response {
+pub async fn security_headers(
+    State(csp): State<HeaderValue>,
+    req: Request,
+    next: Next,
+) -> Response {
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP),
-    );
+    h.insert(header::CONTENT_SECURITY_POLICY, csp);
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

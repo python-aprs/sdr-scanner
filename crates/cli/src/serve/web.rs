@@ -89,6 +89,12 @@ impl Web {
             .map(|h| h.parse())
             .transpose()
             .context("--client-ip-header")?;
+        state.turnstile = scanner_web::turnstile::Turnstile::from_env(o.out)
+            .map_err(|e| anyhow::anyhow!(e))?
+            .map(Arc::new);
+        if state.turnstile.is_some() {
+            eprintln!("sign-ups: checked with Cloudflare Turnstile");
+        }
         state.spectrum = web.spectrum.clone();
         state.channels = channels.list.clone();
         state.settings = Some(channels.settings.clone());

@@ -352,6 +352,7 @@ const HELP = [
       ] },
       { h: 'Sign-ups' },
       'Sign-ups are closed until you open them. **Ask** puts each one on the Users page for you to approve; **Open** lets people straight in. Either way new accounts start in the groups you choose, and there are limits: 3 a day from one network, and a daily total you set.',
+      'Cloudflare Turnstile can also check that whoever signs up is a person. It is on when the scanner is started with `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` set.',
       { h: 'Access file' },
       'Groups, permissions, who is in what and the sign-up settings can be downloaded as a file and loaded on another scanner, or kept in version control. Loading one shows what would change first. People in the file who have no account on that scanner are skipped.',
       { h: 'The rest' },
@@ -405,6 +406,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what visitors usually can't use.
 const NEWS = [
+  { date: '2026-12-24', title: 'A check for bots at sign-up', help: 'admin', prs: [100],
+    text: 'The operator can turn on Cloudflare Turnstile, which checks that whoever makes an account is a person.', admin: true },
   { date: '2026-12-24', title: 'A timeline for each band', help: 'timeline', prs: [98],
     text: 'Timelines draw each band on its own scale, and the All sites page has one for the recordings of every site. A site’s timeline no longer shows calls of the site you were looking at before.' },
   { date: '2026-12-24', title: 'Admin: one site or all', help: 'admin', prs: [98],
