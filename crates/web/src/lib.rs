@@ -6,6 +6,7 @@
 //!
 //! | Route | Needs |
 //! |---|---|
+//! | `GET /api/v1/news` | anyone: this scanner's version, and what's new by release (see [`news`]) |
 //! | `GET /api/v1/status` | `live.view` |
 //! | `GET /api/v1/recordings` | `recordings.view`; tones, digits and transcripts are left out without `tones.view`, `dtmf.view` and `transcripts.view` |
 //! | `GET /api/v1/recordings/timeline` | same as the list, same filters: compact `[id, freq_hz, start_ms, secs, count]` rows for the timeline (`limit` default 2000, `merge` seconds to run calls together), and a `cursor` (Unix ms): rows from there on are all a browser that cached these must fetch again (`since`) |
@@ -97,6 +98,7 @@ pub mod ui;
 mod channels;
 pub mod hub;
 mod nets;
+pub mod news;
 mod packets;
 mod qsos;
 mod recordings;
@@ -211,6 +213,8 @@ pub struct LiveStatus {
     pub profile: String,
     pub slots: usize,
     pub uptime_s: f64,
+    /// The version of the program.
+    pub version: String,
     /// Share of one core the DSP thread spends scanning.
     pub dsp_load: f64,
     pub samples_dropped: u64,
@@ -292,6 +296,8 @@ pub struct AppState {
     pub hub: Option<hub::HubHandle>,
     /// The hub this scanner is a site of, as an address to show.
     pub hub_address: Option<Arc<str>>,
+    /// The version of this program and the releases before it.
+    pub build: Arc<news::Build>,
     /// Requests come from the hub, which says who is asking.
     pub(crate) linked: bool,
 }
@@ -344,6 +350,7 @@ impl AppState {
             synced: None,
             hub: None,
             hub_address: None,
+            build: Default::default(),
             linked: false,
             recordings,
             public,
@@ -705,6 +712,7 @@ pub fn router(state: AppState) -> Router {
         r = r.route(path, get(ui::asset));
     }
     r.route("/site/{name}/", get(ui::site_page))
+        .route("/api/v1/news", get(news::whats_new))
         .route("/api/v1/status", get(status))
         .route("/api/v1/channels", get(channels))
         .route("/api/v1/storage", get(storage))

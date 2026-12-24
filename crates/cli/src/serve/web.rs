@@ -82,6 +82,7 @@ impl Web {
             o.public,
             Some(Arc::new(auth)),
         );
+        state.build = Arc::new(crate::version::build());
         state.secure_cookies = !o.insecure_cookies;
         state.client_ip_header = o
             .client_ip_header

@@ -88,7 +88,7 @@ function viewSites(root, params) {
         const air = st.active.length
           ? h('ul', { class: 'site-air' }, st.active.map((a) => h('li', {}, h('span', { class: 'mono' }, MHZ(a.freq_hz)), h('span', { class: 'muted' }, fmtSecs(a.secs)))))
           : h('p', { class: 'muted' }, 'Nothing on the air right now.');
-        fill(body, air, h('p', { class: 'muted site-foot' }, `${st.source} · up ${fmtUptime(st.uptime_s)}`));
+        fill(body, air, h('p', { class: 'muted site-foot' }, `${st.source} · up ${fmtUptime(st.uptime_s)}${st.version ? ` · version ${st.version}` : ''}`));
       } catch (ex) { fill(body, h('p', { class: 'muted' }, ex.message)); }
     }));
   }

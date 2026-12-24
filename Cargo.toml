@@ -3,6 +3,8 @@ resolver = "3"
 members = ["crates/core", "crates/sources", "crates/store", "crates/cli", "crates/web"]
 
 [workspace.package]
+# Not the version of the program: that comes from the git tag (see
+# "Releases" in docs/DEVELOPMENT.md).
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"

@@ -535,6 +535,37 @@ async fn password_change_ends_other_sessions() {
 }
 
 #[tokio::test]
+async fn whats_new_is_public_and_by_release() {
+    let (_dir, mut state, _, _) = setup(Public::default());
+    let all: Vec<u32> = news::entries().iter().flat_map(|e| e.prs.clone()).collect();
+    let newest = &news::entries()[0];
+    let old = all
+        .iter()
+        .filter(|p| !newest.prs.contains(p))
+        .copied()
+        .collect();
+    state.build = Arc::new(news::Build {
+        version: "1.0.0+1.gabcdef0".into(),
+        tags: vec![news::Tag {
+            version: "1.0.0".into(),
+            released_s: 1_798_113_600,
+            prs: Some(old),
+        }],
+    });
+    let (status, body) = get(&state, "/api/v1/news", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["version"], "1.0.0+1.gabcdef0");
+    assert!(v["releases"][0]["version"].is_null());
+    assert_eq!(v["releases"][0]["news"][0]["title"], *newest.title);
+    assert_eq!(v["releases"][1]["version"], "1.0.0");
+    assert_eq!(v["releases"][1]["released_s"], 1_798_113_600);
+    let (_, body) = get(&state, "/api/v1/auth/session", None, None).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["news_latest"], *newest.date);
+}
+
+#[tokio::test]
 async fn whats_new_seen_follows_the_account() {
     let (_dir, state, _, _) = setup(Public::default());
     let a = login(&state, "masen", PASSWORD).await;
