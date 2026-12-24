@@ -484,7 +484,7 @@ fn sees_only_what_its_group_may() {
 
 #[test]
 fn what_was_said_transcribes_within_its_budget() {
-    let w = World::new().transcribing();
+    let w = World::new();
     std::fs::write(
         w.dir.path().join("x.wav"),
         scanner_store::wav::bytes(8000, &[1000; 8000]),
@@ -495,6 +495,7 @@ fn what_was_said_transcribes_within_its_budget() {
     let new = w.rec(146.88, now - 130 * S, 20.0, Some("W7DG"));
     let had = w.rec(146.88, now - 100 * S, 10.0, Some("W7DG"));
     w.transcript(had, "already here");
+    let w = w.transcribing(); // now, or it could take that one too
     let mut a = w.agent();
     let said = look(&mut a, "what_was_said", json!({ "frequency_mhz": 146.88 })).unwrap();
     let words: Vec<_> = list(&said["said"])
