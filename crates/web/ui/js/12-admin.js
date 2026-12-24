@@ -341,6 +341,7 @@ function adminSignUps(el) {
         h('label', {}, 'Most sign-ups in a day, from everyone', perDay),
         h('label', {}, 'Most waiting for approval', waiting),
         h('p', { class: 'muted' }, 'One network can make 3 accounts a day. A request nobody answers is dropped after 30 days.'),
+        h('p', { class: 'muted' }, state.session.turnstile ? 'Cloudflare Turnstile checks that whoever signs up is a person.' : 'Cloudflare Turnstile isn’t set up, so nothing checks that whoever signs up is a person.'),
       ], async () => {
         await api('/admin/registration', { method: 'PUT', body: { mode: mode.value, groups: picks.value(), per_day: Number(perDay.value), max_pending: Number(waiting.value) } });
         await loadSession();

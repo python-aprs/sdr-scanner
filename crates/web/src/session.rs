@@ -26,6 +26,8 @@ pub(crate) struct SessionInfo {
     accounts_configured: bool,
     /// Whether new accounts can be made here, for those without one.
     sign_ups: accounts::SignUps,
+    /// Signing up needs a Turnstile token, from a widget with this site key.
+    turnstile: Option<String>,
     /// Where this caller stands against the monthly data budget.
     budget: egress::Level,
     /// When the budget starts again, if there is one.
@@ -73,6 +75,7 @@ async fn describe(s: &AppState, c: Caller) -> Result<SessionInfo, ApiError> {
         via: None,
         accounts_configured: s.auth.is_some(),
         sign_ups,
+        turnstile: s.turnstile.as_ref().map(|t| t.site_key.clone()),
         budget: s.egress_level(c.class),
         budget_resets_ns: s
             .egress
@@ -221,6 +224,41 @@ pub(crate) struct SignUp {
     callsign: String,
     #[serde(default)]
     note: String,
+    /// The token from the Turnstile widget, where that is set up.
+    #[serde(default)]
+    turnstile: String,
+}
+
+/// Check a sign-up's Turnstile token, where that is set up. Cloudflare isn't
+/// asked when the sign-up would be refused anyway.
+async fn require_person(
+    s: &AppState,
+    auth: Arc<AuthStore>,
+    token: String,
+    now: i64,
+) -> Result<(), ApiError> {
+    use turnstile::Refused;
+    let Some(t) = s.turnstile.clone() else {
+        return Ok(());
+    };
+    blocking(move || {
+        auth.takes_sign_ups(now).map_err(auth_err)?;
+        t.check(&token).map_err(|e| match e {
+            Refused::Token => ApiError(
+                StatusCode::BAD_REQUEST,
+                "the check that you're a person is missing or has expired; do it again".into(),
+            ),
+            Refused::Unknown(why) => {
+                eprintln!("sign-up refused, Turnstile check failed: {why}");
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the check that you're a person isn't working right now; try again later"
+                        .into(),
+                )
+            }
+        })
+    })
+    .await
 }
 
 /// Someone makes their own account, if this scanner lets them. It is logged
@@ -247,7 +285,9 @@ pub(crate) async fn sign_up(
             "too many sign-ups from your network; try again tomorrow".into(),
         ));
     }
-    let made = {
+    let made = async {
+        // Not while holding the hashing slot: logins wait for that.
+        require_person(&s, auth.clone(), req.turnstile, now).await?;
         let _slot = s.hashing.acquire().await;
         let auth = auth.clone();
         blocking(move || {
@@ -255,7 +295,8 @@ pub(crate) async fn sign_up(
                 .map_err(auth_err)
         })
         .await
-    };
+    }
+    .await;
     let user = match made {
         Ok(u) => u,
         Err(e) => {

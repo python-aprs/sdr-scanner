@@ -1297,6 +1297,7 @@ async fn channels_and_session_report_what_the_ui_needs() {
         serde_json::json!(["channels.view", "live.view", "node.view"])
     );
     assert_eq!(v["sign_ups"], "closed");
+    assert!(v["turnstile"].is_null());
 }
 
 #[tokio::test]
@@ -2430,6 +2431,125 @@ async fn sign_up_waits_for_approval_then_logs_in() {
         up("a4", PASSWORD, "2001:db8:0:1::2").await.status,
         StatusCode::OK
     );
+}
+
+/// A stand-in for Turnstile's siteverify: `good` passes, `down` is an
+/// internal error, anything else is a bad token. Counts the questions.
+fn fake_turnstile() -> (turnstile::Turnstile, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let t = turnstile::Turnstile {
+        site_key: "s1te".into(),
+        secret: "s3cret".into(),
+        verify_url: format!("http://{}/siteverify", l.local_addr().unwrap()),
+    };
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = n.clone();
+    std::thread::spawn(move || {
+        for conn in l.incoming() {
+            let mut conn = conn.unwrap();
+            let mut r = BufReader::new(conn.try_clone().unwrap());
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["secret"], "s3cret");
+            let reply = match v["response"].as_str().unwrap() {
+                "good" => r#"{"success":true,"error-codes":[]}"#,
+                "down" => r#"{"success":false,"error-codes":["internal-error"]}"#,
+                _ => r#"{"success":false,"error-codes":["invalid-input-response"]}"#,
+            };
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+    });
+    (t, n)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_up_needs_a_turnstile_token_where_set_up() {
+    let (_dir, mut state, _, _) = setup(Public::default());
+    let auth = state.auth.clone().unwrap();
+    let (t, asked) = fake_turnstile();
+    let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+    state.turnstile = Some(Arc::new(t.clone()));
+    let up = async |state: &AppState, name: &str, token: Option<&str>| {
+        let mut body = serde_json::json!({"username": name, "password": PASSWORD});
+        if let Some(t) = token {
+            body["turnstile"] = t.into();
+        }
+        send(
+            state,
+            json_req("POST", "/api/v1/auth/register", body, None, None),
+        )
+        .await
+    };
+    let r = up(&state, "sam", Some("good")).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(asked(), 0, "sign-ups are closed, so Cloudflare isn't asked");
+    auth.set_registration(&accounts::Registration {
+        mode: accounts::SignUps::Open,
+        ..Default::default()
+    })
+    .unwrap();
+
+    // More refusals than one network may have accounts: they don't count.
+    let long = "x".repeat(2049);
+    for token in [None, Some(""), Some(long.as_str())] {
+        let r = up(&state, "sam", token).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(asked(), 0);
+    let r = up(&state, "sam", Some("bad")).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.json()["error"].as_str().unwrap().contains("person"));
+    let r = up(&state, "sam", Some("down")).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(asked(), 2);
+    let mut away = state.clone();
+    away.turnstile = Some(Arc::new(turnstile::Turnstile {
+        verify_url: "http://127.0.0.1:1/".into(),
+        ..t
+    }));
+    let r = up(&away, "sam", Some("good")).await;
+    assert_eq!(
+        r.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "nobody gets in while Cloudflare is out of reach"
+    );
+    assert!(auth.user_named("sam").is_err());
+
+    assert_eq!(up(&state, "sam", Some("good")).await.status, StatusCode::OK);
+    // The page gets the public key, never the secret, and may load the widget.
+    let r = send(
+        &state,
+        Request::get("/api/v1/auth/session")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.json()["turnstile"], "s1te");
+    assert!(!String::from_utf8_lossy(&r.body).contains("s3cret"));
+    let csp = r.headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    let theirs = "https://challenges.cloudflare.com";
+    assert!(csp.contains(&format!("script-src 'self' {theirs}; frame-src {theirs};")));
+    // Logging in doesn't need it.
+    assert_eq!(login(&state, "sam", PASSWORD).await.status, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -232,6 +232,9 @@ route to the tests in `tests.rs`.
 - Sign-ups are `closed`, `approval` or `open`. They are limited to 3 a day
   from one network (a /64 for IPv6), a daily total, and a number waiting;
   requests nobody answers go after 30 days.
+- With `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` set, a sign-up also
+  needs a Turnstile token (`turnstile.rs`). Only then does the Content
+  Security Policy allow `challenges.cloudflare.com`.
 - Behind a reverse proxy on the same machine every visitor comes from
   127.0.0.1, so one of them failing logins would lock out everyone.
   `--client-ip-header CF-Connecting-IP` takes the address from the proxy's
@@ -384,6 +387,7 @@ is compiled from source (`brew install cmake` or `apt install cmake`).
 
 Every response carries a strict Content Security Policy: same-origin
 scripts, styles and connections only, no inline script, and no framing.
+(Turnstile, when set up, adds Cloudflare's script and frame.)
 Static files are revalidated with ETags, so repeat visits cost a 304.
 
 `scanner run` writes `out/YYYY/MM/DD/146.5200_20261122T065403.123Z.wav` per
