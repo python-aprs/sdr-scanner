@@ -19,22 +19,15 @@ function viewAdmin(root, params) {
   // at the hub, for all of them.
   const oneSite = (p) => p[0] === 'overview';
   const nav = h('div', { class: 'admin-nav' });
-  const about = h('p', { class: 'muted admin-about', hidden: true });
   if (state.sites.length < 2) {
     nav.append(chips(pages));
   } else {
     const group = (name, list) => (list.length
       ? h('div', { class: 'admin-group', role: 'group', 'aria-label': name }, h('span', { class: 'admin-scope' }, name), chips(list)) : null);
     fill(nav, group(siteLabel(SITE), pages.filter(oneSite)), group('All sites', pages.filter((p) => !oneSite(p))));
-    about.hidden = false;
-    about.textContent = oneSite(page)
-      ? `Only about ${siteLabel(SITE)}. Pick another site at the top to see its own.`
-      : page[0] === 'log'
-        ? `Logins and changes to accounts for all sites, and what was done at ${siteLabel('')}. What was done at another site, such as starring a recording there, is in that site’s own log and not shown here.`
-        : `The same for all sites, whichever is picked at the top. Kept at ${siteLabel('')}.`;
   }
   const el = h('div', { class: 'admin' });
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Admin'), helpLink('admin')), nav, about, el);
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Admin'), helpLink('admin')), nav, el);
   page[3](el);
   return null;
 }

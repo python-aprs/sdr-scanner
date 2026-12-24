@@ -263,7 +263,6 @@ button.mini.copy.on { color: var(--accent); border-color: var(--active-edge); ba
 .admin-nav { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-bottom: 16px; }
 .admin-group { display: grid; gap: 6px; align-content: start; }
 .admin-scope { color: var(--muted); font-size: 12px; font-weight: 600; }
-.admin-about { margin: 0 0 16px; }
 .ft8-past { margin: 0; padding: 12px 16px; }
 .chip { border-radius: 999px; padding: 4px 11px; font-size: 12.5px; }
 .chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
