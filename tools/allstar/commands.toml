@@ -105,10 +105,30 @@ run = ["/usr/local/bin/packet-mode", "on"]
 confirm = true
 say = "Turn packet mode on, which ends this session"
 
+# The gateway again, for stations with these modems instead of a packet TNC.
+# Each needs its modem built (winlink/README.md); without it, take them out.
+[[command]]
+id = "vara-on"
+label = "VARA FM mode on"
+detail = "The Winlink gateway for VARA FM narrow. Restarts Asterisk, which drops the node's links"
+dtmf = "91"
+run = ["/usr/local/bin/packet-mode", "on", "vara"]
+confirm = true
+say = "Turn VARA mode on, which ends this session"
+
+[[command]]
+id = "modem73-on"
+label = "Modem73 mode on"
+detail = "The Winlink gateway for Modem73. Restarts Asterisk, which drops the node's links"
+dtmf = "92"
+run = ["/usr/local/bin/packet-mode", "on", "modem73"]
+confirm = true
+say = "Turn Modem73 mode on, which ends this session"
+
 [[command]]
 id = "packet-off"
 label = "Packet mode off"
-detail = "Restarts Asterisk, which drops the node's links"
+detail = "VARA and Modem73 too. Restarts Asterisk, which drops the node's links"
 dtmf = "85"
 open = true
 run = ["/usr/local/bin/packet-mode", "off"]

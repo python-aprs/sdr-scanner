@@ -1,13 +1,12 @@
 [project]
 name = "winlink-gw"
 version = "0.1.0"
-description = "Winlink RMS gateway for an AllStarLink node: Dire Wolf over chan_usrp, AX.25 connected mode on ax253"
+description = "Winlink modems on an AllStarLink node, over chan_usrp, for the rms3 gateway"
 requires-python = ">=3.11"
-# ax253.link (AX.25 connected mode) is new in ax253 0.3.0.
 dependencies = [
-    "ax253>=0.3.0",
-    "kiss3>=8.1",
     "numpy>=1.24",
+    # The gateway itself. run_vara isn't in a release yet (python-aprs/rms3 PR 3).
+    "rms3 @ git+https://github.com/python-aprs/rms3@77da42035bc0f8e4590a4ac0f2b2050b1ede18d8",
 ]
 
 
@@ -15,13 +14,14 @@ dependencies = [
 test = ["pytest>=8"]
 
 [project.scripts]
-winlink-gw = "winlink_gw.gateway:main"
 winlink-modem = "winlink_gw.modem:main"
-winlink-po = "winlink_gw.postoffice:cli"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/winlink_gw"]

@@ -409,14 +409,22 @@ wheels = [
 ]
 
 [[package]]
+name = "rms3"
+version = "0.1.0a2.dev3+g77da42035"
+source = { git = "https://github.com/python-aprs/rms3?rev=77da42035bc0f8e4590a4ac0f2b2050b1ede18d8#77da42035bc0f8e4590a4ac0f2b2050b1ede18d8" }
+dependencies = [
+    { name = "ax253" },
+    { name = "kiss3" },
+]
+
+[[package]]
 name = "winlink-gw"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "ax253" },
-    { name = "kiss3" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "rms3" },
 ]
 
 [package.optional-dependencies]
@@ -426,9 +434,8 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ax253", specifier = ">=0.3.0" },
-    { name = "kiss3", specifier = ">=8.1" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
+    { name = "rms3", git = "https://github.com/python-aprs/rms3?rev=77da42035bc0f8e4590a4ac0f2b2050b1ede18d8" },
 ]
 provides-extras = ["test"]

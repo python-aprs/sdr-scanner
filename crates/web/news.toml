@@ -13,6 +13,13 @@
 
 [[news]]
 date = "2026-12-24"
+title = "Winlink over VARA FM and Modem73"
+text = "The AllStar node’s Winlink gateway can also answer stations that use VARA FM (narrow) or Modem73. Turn a mode on from the Node page, or over the air with a one-time code and 91 for VARA or 92 for Modem73. *85 turns any of them off. The scanner doesn’t decode these modes, so their mail isn’t listed on the Packets page."
+prs = [103]
+help = "winlink"
+
+[[news]]
+date = "2026-12-24"
 title = "Version numbers"
 text = "The scanner has version numbers now. This page sorts what’s new by the release it came with and says which version is running."
 prs = [101]
