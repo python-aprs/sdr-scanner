@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Turn the node's Winlink packet gateway on or off.
 
-    packet-mode on       start Dire Wolf and the gateway, link node 1998 in
+    packet-mode on [packet|vara|modem73]
+                         start a modem and the gateway, link node 1998 in
     packet-mode off      unlink node 1998, stop both
     packet-mode status
+    packet-mode select <mode>   (root) choose the modem, stopping another
     packet-mode switch on|off   (root) retune the radio, restart Asterisk, link
 
 Meant for DTMF functions in rpt.conf (`cmd`), so it runs as asterisk and
 starts the services with sudo (see sudoers). Node 1998 is the private node
 whose USRP channel winlink-modem sits on; linking it to the radio node puts
-Dire Wolf on the air. The gateway stops itself after a while with no
+the modem on the air. The gateway stops itself after a while with no
 connections, which runs `packet-mode off --from-service`.
 
-In packet mode the radio channel (chan_usbradio) also changes:
+One modem runs at a time, on the same units: `packet` is Dire Wolf, and the
+others are what /etc/winlink-gw/<mode>.env says. `select` copies that to
+CHOSEN, which the units read.
+
+In all of them the radio channel (chan_usbradio) also changes:
 
 - receive: carrier squelch (`rxctcssoverride = yes`), so stations that send
   no tone are heard. Out of packet mode the node wants its CTCSS tone.
@@ -21,6 +27,8 @@ In packet mode the radio channel (chan_usbradio) also changes:
 - txoffdelay (how long chan_usbradio stays deaf after its own transmission,
   in 20 ms frames): PACKET_TXOFFDELAY, so replies right after our frames
   aren't lost.
+- rxlpf, txlpf (VARA only): the driver's widest filters. VARA FM narrow goes
+  up to 3140 Hz, where the usual ones take off 5.5 dB.
 
 chan_usbradio has no command that changes the transmit tone of a running
 channel, so these are written into the node's stanza in usbradio.conf and
@@ -48,12 +56,17 @@ PACKET_TONE = os.environ.get("PACKET_TONE", "167.9")
 PACKET_TXOFFDELAY = os.environ.get("PACKET_TXOFFDELAY", "15")  # frames: 0.3 s
 SAVED = "/var/lib/packet-mode/usbradio-normal"
 SWITCH_UNIT = "packet-mode-switch"
+CHOSEN = "/run/packet-mode/env"  # MODE=, and the units' MODEM_ARGS and GW_ARGS
+MODES_DIR = "/etc/winlink-gw"
+MODES = {"packet": "Packet", "vara": "Vara", "modem73": "Modem 73"}  # as spoken
 PACKET_SETTINGS = {
     "rxctcssoverride": "yes",
     "txctcssdefault": PACKET_TONE,
     "txctcssfreqs": PACKET_TONE,  # one per rxctcssfreqs entry
     "txoffdelay": PACKET_TXOFFDELAY,
 }
+MODE_SETTINGS = {"vara": {"rxlpf": "1", "txlpf": "1"}}  # beside those
+RADIO_KEYS = [*PACKET_SETTINGS, "rxlpf", "txlpf"]  # all that any mode changes
 
 
 def run(*cmd, check=False, timeout=30):
@@ -120,29 +133,28 @@ def write_conf(text):
     os.replace(tmp, USBRADIO_CONF)
 
 
-def configure(packet):
-    """Write the packet-mode (or the saved normal) radio settings. Returns
-    whether anything changed."""
+def configure(mode):
+    """Write the radio settings of a mode, or with None the saved normal ones.
+    Returns whether anything changed."""
     with open(USBRADIO_CONF) as f:
         text = f.read()
-    if packet:
-        if not os.path.exists(SAVED):
-            normal = stanza_settings(text, RADIO, PACKET_SETTINGS)
-            os.makedirs(os.path.dirname(SAVED), exist_ok=True)
-            with open(SAVED, "w") as f:
-                f.writelines(f"{k}={'' if v is None else v}\n" for k, v in normal.items())
-        settings = PACKET_SETTINGS
-    else:
-        try:
-            with open(SAVED) as f:
-                pairs = [line.rstrip("\n").split("=", 1) for line in f if "=" in line]
-        except FileNotFoundError:
-            return False
-        settings = {k: (v or None) for k, v in pairs}
+    if mode and not os.path.exists(SAVED):
+        normal = stanza_settings(text, RADIO, RADIO_KEYS)
+        os.makedirs(os.path.dirname(SAVED), exist_ok=True)
+        with open(SAVED, "w") as f:
+            f.writelines(f"{k}={'' if v is None else v}\n" for k, v in normal.items())
+    try:
+        with open(SAVED) as f:
+            pairs = [line.rstrip("\n").split("=", 1) for line in f if "=" in line]
+    except FileNotFoundError:
+        return False
+    settings = {k: (v or None) for k, v in pairs}
+    if mode:
+        settings |= PACKET_SETTINGS | MODE_SETTINGS.get(mode, {})
     new = set_stanza(text, RADIO, settings)
     if new != text:
         write_conf(new)
-    if not packet:
+    if not mode:
         os.unlink(SAVED)
     return new != text
 
@@ -170,13 +182,13 @@ def switch(packet):
         ctl = "/usr/local/bin/node-ctl"
         if os.path.exists(ctl) and run(ctl, "open", NODE, "87").returncode == 0:
             time.sleep(4)
-    if configure(packet):
+    if configure(chosen() if packet else None):
         restart_asterisk()
     if packet:
         rpt("cop 19")  # alternate tail: althangtime, 0 for packet (see winlink.conf)
         rpt(f"ilink 3 {PACKET_NODE}")
     else:
-        speak("Packet gateway off.", [1200, 900, 600])
+        speak("Gateway off.", [1200, 900, 600])
     return 0
 
 
@@ -195,6 +207,47 @@ def start_switch(packet):
 
 def active():
     return run("systemctl", "is-active", "--quiet", TARGET).returncode == 0
+
+
+def chosen():
+    """The mode that the units run, or will."""
+    try:
+        with open(CHOSEN) as f:
+            return f.readline().strip().removeprefix("MODE=")
+    except FileNotFoundError:
+        return "packet"
+
+
+def mode_env(mode):
+    """What the units need to run `mode`, after checking its modem is there."""
+    text = f"MODE={mode}\n"
+    if mode == "packet":  # the units' own defaults
+        return text
+    with open(f"{MODES_DIR}/env") as f:
+        call = re.search(r"^GW_CALL=[\"']?([A-Za-z0-9-]+)", f.read(), re.M)
+    if call is None:
+        raise ValueError("no GW_CALL in the gateway's env")
+    with open(f"{MODES_DIR}/{mode}.env") as f:
+        text += f.read().replace("@call@", call.group(1))
+    program = re.search(r"^MODEM_ARGS=.* -- (\S+)", text, re.M)
+    if program is None or not os.access(program.group(1), os.X_OK):
+        raise ValueError(f"{program.group(1) if program else 'the modem'} isn't installed")
+    return text
+
+
+def select(mode):
+    """As root: have the units run `mode`, stopping them if they run another."""
+    try:
+        text = mode_env(mode)
+    except (OSError, ValueError) as e:
+        print(f"packet-mode: {mode}: {e}", file=sys.stderr)
+        return 1
+    if active() and chosen() != mode:
+        systemctl("stop", TARGET)
+    os.makedirs(os.path.dirname(CHOSEN), exist_ok=True)
+    with open(CHOSEN, "w") as f:
+        f.write(text)
+    return 0
 
 
 def beeps(path, freqs):
@@ -238,13 +291,19 @@ def speak(text, freqs):
         time.sleep(secs + 1)
 
 
-def on():
-    r = systemctl("start", TARGET)
+def on(mode="packet"):
+    if mode not in MODES:
+        print(f"packet-mode: no mode {mode}; there are {', '.join(MODES)}", file=sys.stderr)
+        return 2
+    cmd = [os.path.abspath(__file__), "select", mode]
+    r = run(*cmd) if os.geteuid() == 0 else run("sudo", "-n", *cmd)
+    if r.returncode == 0:
+        r = systemctl("start", TARGET)
     if r.returncode != 0:
         print(r.stderr, file=sys.stderr)
-        speak("Packet gateway failed to start.", [400, 400, 400])
+        speak(f"{MODES[mode]} gateway failed to start.", [400, 400, 400])
         return 1
-    speak("Packet gateway on.", [600, 900, 1200])
+    speak(f"{MODES[mode]} gateway on.", [600, 900, 1200])
     return start_switch(True)
 
 
@@ -266,12 +325,14 @@ def off(from_service=False):
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else "status"
     if what == "on":
-        return on()
+        return on(*sys.argv[2:3])
     if what == "off":
         return off("--from-service" in sys.argv)
+    if what == "select" and sys.argv[2:3] and sys.argv[2] in MODES:
+        return select(sys.argv[2])
     if what == "switch" and len(sys.argv) > 2:
         return switch(sys.argv[2] == "on")
-    print("on" if active() else "off")
+    print(f"on ({chosen()})" if active() else "off")
     return 0
 
 

@@ -1,13 +1,16 @@
 [Unit]
-Description=Winlink packet modem: Dire Wolf on the AllStar node's USRP channel
+Description=Winlink modem on the AllStar node's USRP channel
 PartOf=winlink-gw.target
 After=asterisk.service
 
 [Service]
-# SIGTERM only the modem; it stops Dire Wolf itself. With the default
-# control-group mode Dire Wolf died first and the modem exited "failed".
+# SIGTERM only winlink-modem; it stops the modem itself. With the default
+# control-group mode Dire Wolf died first and the unit exited "failed".
 KillMode=mixed
 User=winlink
-ExecStart=/opt/winlink-gw/venv/bin/winlink-modem --direwolf-conf /etc/winlink-gw/direwolf.conf --rx-feed 127.0.0.1:34002
+# Dire Wolf, unless packet-mode chose another modem.
+Environment="MODEM_ARGS=--direwolf-conf /etc/winlink-gw/direwolf.conf --rx-feed 127.0.0.1:34002"
+EnvironmentFile=-/run/packet-mode/env
+ExecStart=/opt/winlink-gw/venv/bin/winlink-modem $MODEM_ARGS
 Restart=on-failure
 RestartSec=5

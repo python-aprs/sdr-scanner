@@ -70,7 +70,8 @@ Not covered: pairing the phone and building its driver
 ### The transmit guard
 
 `node-guard` stops Asterisk when a node keys more than 8 times in a minute (60
-in packet mode) or transmits for more than 50 seconds of it. Asterisk doesn't
+in packet mode) or transmits for more than 50 seconds of it (57 in the VARA
+and Modem73 modes). Asterisk doesn't
 start without it.
 
 ### Who may connect
@@ -195,7 +196,7 @@ report took 36 s of CPU and the scanner dropped samples.
 ## Winlink packet mode
 
 `*84` puts Dire Wolf and a Winlink RMS gateway on the node, and `*85` takes
-them off. See [winlink/README.md](winlink/README.md).
+them off. Commands 91 and 92 do it for stations with VARA FM and Modem73. See [winlink/README.md](winlink/README.md).
 
 ## Commands and one-time codes
 

@@ -1,1 +1,1 @@
-"""Winlink RMS gateway for an AllStarLink node."""
+"""Modems on an AllStarLink node, for its Winlink gateway (rms3)."""

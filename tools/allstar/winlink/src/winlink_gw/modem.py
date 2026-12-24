@@ -24,7 +24,9 @@ sends audio while the node hears a signal, so a transmission waits until
 the node has been quiet for --clear seconds plus a random slot, then plays
 in full.
 
-Dire Wolf's KISS port then carries the frames (see winlink-gw).
+Dire Wolf's KISS port then carries the frames, to rms3's rms-gateway.
+
+With --audio-listen it runs another modem instead: see tcpmodem.py.
 """
 
 from __future__ import annotations
@@ -363,8 +365,17 @@ class Modem:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="winlink-modem", description=__doc__.split("\n\n")[0])
     p.add_argument(
-        "--direwolf-conf", required=True, help="Dire Wolf config (ADEVICE stdin winlink_tx)"
+        "--direwolf-conf", help="run Dire Wolf with this config (ADEVICE stdin winlink_tx)"
     )
+    p.add_argument(
+        "--audio-listen",
+        metavar="HOST:PORT",
+        help="instead of Dire Wolf, run the modem given after --, which takes 48 kHz audio "
+        "from this TCP address (modem73, xara)",
+    )
+    p.add_argument("--rx-buffer", type=float, default=0.14, help="TCP modem: seconds of delay")
+    p.add_argument("--tx-lead", type=float, default=0.1, help="TCP modem: silence before audio")
+    p.add_argument("--tx-tail", type=float, default=0.2, help="TCP modem: silence after audio")
     p.add_argument("--direwolf", default="direwolf")
     p.add_argument("--rate", type=int, default=24000, help="Dire Wolf's ARATE, a multiple of 8000")
     p.add_argument("--listen", default="127.0.0.1:34001", help="UDP address the node sends to")
@@ -389,7 +400,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--slot", type=float, default=0.1, help="random backoff slot, seconds")
     p.add_argument("--alsa-conf", default="/usr/share/alsa/alsa.conf")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("command", nargs="*", help="the modem to run with --audio-listen, after --")
     args = p.parse_args(argv)
+    if bool(args.direwolf_conf) == bool(args.audio_listen):
+        p.error("give either --direwolf-conf or --audio-listen")
+    if bool(args.command) != bool(args.audio_listen):
+        p.error("--audio-listen goes with a modem command after --")
     if args.rate % NODE_RATE:
         p.error("--rate must be a multiple of 8000")
     return args
@@ -401,6 +417,10 @@ def main(argv: list[str] | None = None) -> None:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if args.audio_listen:
+        from .tcpmodem import TcpModem
+
+        sys.exit(TcpModem(args).run())
     sys.exit(Modem(args).run())
 
 

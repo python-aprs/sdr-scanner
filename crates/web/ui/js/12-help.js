@@ -222,6 +222,7 @@ const HELP = [
         '**Contains** looks through callsigns, subjects and the text of the mail.',
         'Most sessions are a station checking for mail and finding none. Tick **Show sessions without mail** to list those too.',
       ] },
+      'An AllStar node next to the scanner can be a Winlink gateway itself, for packet stations or for ones that use VARA FM (narrow) or Modem73, one kind at a time. Whoever may give the node commands turns it on from the [Node](#/node) page. Only packet sessions show up here: the scanner doesn’t decode the other two.',
     ],
   },
   {

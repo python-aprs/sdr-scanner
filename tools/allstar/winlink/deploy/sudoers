@@ -3,3 +3,5 @@ asterisk ALL=(root) NOPASSWD: /usr/bin/systemctl start winlink-gw.target, /usr/b
 # packet-mode on/off retune the radio and restart Asterisk in their own unit,
 # so the restart doesn't kill them (Asterisk runs them for DTMF).
 asterisk ALL=(root) NOPASSWD: /usr/bin/systemd-run --no-block --collect --unit=packet-mode-switch /usr/local/bin/packet-mode switch on, /usr/bin/systemd-run --no-block --collect --unit=packet-mode-switch /usr/local/bin/packet-mode switch off
+# Which modem the next `start` runs.
+asterisk ALL=(root) NOPASSWD: /usr/local/bin/packet-mode select packet, /usr/local/bin/packet-mode select vara, /usr/local/bin/packet-mode select modem73
