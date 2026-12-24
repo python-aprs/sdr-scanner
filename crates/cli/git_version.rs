@@ -1,4 +1,5 @@
-// The program's version and its releases, from the git tags (`v1.2.0`).
+// The program's version and its releases, from the git tags (`v1.2.0`,
+// or `v1.2` for short).
 // Part of build.rs, and of the crate's tests.
 
 use std::path::Path;
@@ -31,10 +32,13 @@ type Key = ([u64; 3], bool, String);
 fn key(tag: &str) -> Option<Key> {
     let v = tag.strip_prefix('v')?;
     let (numbers, pre) = v.split_once('-').unwrap_or((v, ""));
-    let n: Vec<u64> = numbers
+    let mut n: Vec<u64> = numbers
         .split('.')
         .map(|n| n.parse().ok())
         .collect::<Option<_>>()?;
+    if n.len() < 3 {
+        n.resize(3, 0);
+    }
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
     if !pre.chars().all(plain) || v.ends_with('-') {
         return None;

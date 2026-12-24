@@ -465,8 +465,8 @@ A recording path can be given as `name`, `name.sigmf-meta` or `name.sigmf-data`.
 
 ### Releases
 
-A release is a git tag, `v` and three numbers (`v1.2.0`), on a commit of
-main. Push one, or make it with GitHub's "Draft a new release":
+A release is a git tag, `v` and a version (`v1.2.0`, or `v1.2` for short), on
+a commit of main. The version is written as the tag has it. Push one, or make it with GitHub's "Draft a new release":
 
 ```sh
 git tag v1.2.0 origin/main && git push origin v1.2.0

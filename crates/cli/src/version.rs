@@ -108,6 +108,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_may_leave_out_the_last_numbers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::create_dir(dir.join("crates")).unwrap();
+        commit(dir, "Merge pull request #1 from x/y");
+        git(dir, &["tag", "v1.0"]);
+        assert_eq!(read(dir).version, "1.0");
+        commit(dir, "Merge pull request #2 from x/z");
+        assert!(read(dir).version.starts_with("1.0+1.g"));
+        git(dir, &["tag", "v1.0.1"]);
+        assert_eq!(read(dir).version, "1.0.1");
+        let t: Vec<Tag> = serde_json::from_str(&read(dir).releases).unwrap();
+        let seen: Vec<_> = t.iter().map(|t| (&*t.version, t.prs.clone())).collect();
+        assert_eq!(seen, [("1.0", Some(vec![1])), ("1.0.1", Some(vec![2]))]);
+    }
+
+    #[test]
     fn without_git_the_version_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let r = read(dir.path());
