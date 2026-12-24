@@ -960,6 +960,8 @@ async fn names_dmr_ids_and_finds_calls_by_callsign() {
         }
     };
     // No id lists yet: just the numbers.
+    let (st, _) = get(&state, "/api/v1/dmr/users.csv", Some(&token), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
     let v = fetch(format!("/api/v1/recordings/{group}")).await;
     assert_eq!(v["src_id"], 3171501);
     assert!(v.get("src_user").is_none() && v.get("talkgroup").is_none());
@@ -968,7 +970,8 @@ async fn names_dmr_ids_and_finds_calls_by_callsign() {
 
     let mut ids = DmrIds::open(&dir.path().join(scanner_store::dmr_ids::FILE)).unwrap();
     let users = "RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n\
-        3171501,KF7HVM,Masen,,Longview,Washington,United States\n";
+        3171501,KF7HVM,Masen,,Longview,Washington,United States\n\
+        3171502,N0CALL,Not,Heard,Longview,Washington,United States\n";
     ids.import(Source::RadioId, users.as_bytes(), 1).unwrap();
     ids.import(Source::Pnw, "PNW 1,3187\n".as_bytes(), 1)
         .unwrap();
@@ -997,6 +1000,17 @@ async fn names_dmr_ids_and_finds_calls_by_callsign() {
     assert_eq!(v["items"][0]["talkgroup"]["name"], "PNW 1");
     let v = fetch("/api/v1/recordings/timeline?callsign=KF7HVM".into()).await;
     assert_eq!(v["items"].as_array().unwrap().len(), 1);
+
+    // The download has the heard callers someone registered, and no others.
+    let (st, body) = get(&state, "/api/v1/dmr/users.csv", Some(&token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        "RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n\
+         3171501,KF7HVM,Masen,,Longview,Washington,United States\n"
+    );
+    let (st, _) = get(&state, "/api/v1/dmr/users.csv", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

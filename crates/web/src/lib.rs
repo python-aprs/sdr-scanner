@@ -21,6 +21,7 @@
 //! | `PATCH /api/v1/recordings/{id}` | `recordings.star` (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | `recordings.delete` (+ CSRF): delete the recording's files and its row |
 //! | `GET /api/v1/recordings/{id}/audio` | `recordings.play`: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
+//! | `GET /api/v1/dmr/users.csv` | `recordings.view`: the callsigns registered to every radio id heard making a DMR call, laid out like radioid.net's `user.csv`; 404 without id lists |
 //! | `GET /api/v1/packets` | `packets.view`: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `after_id`, `limit`) |
 //! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
 //! | `GET /api/v1/winlink` | `winlink.view`: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
@@ -649,6 +650,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/audio", get(audio::audio_ws))
         .route("/api/v1/recordings", get(list_recordings))
         .route("/api/v1/recordings/timeline", get(recordings_timeline))
+        .route("/api/v1/dmr/users.csv", get(heard_dmr_users))
         .route("/api/v1/qsos", get(list_qsos))
         .route("/api/v1/nets", get(list_nets).post(add_net))
         .route("/api/v1/nets/sessions", get(net_sessions))

@@ -68,7 +68,8 @@ function viewRecordings(root, params) {
     grouped ? h('label', { class: 'check', title: 'Leave out lone transmissions: kerchunks, IDs, tests and calls nobody answered' }, orphans, 'Hide orphans') : null,
     h('button', { type: 'submit', class: 'primary' }, 'Search'),
     h('button', { type: 'button', onclick: () => clearQuery('recordings') }, 'Clear'),
-    copy.el);
+    copy.el,
+    downloadLink('/api/v1/dmr/users.csv', 'DMR users.csv', 'Download the callsigns of every DMR radio id heard here (.csv, laid out like radioid.net’s)'));
   const tbody = h('tbody');
   const table = h('table', { class: 'recs-table' },
     h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { title: 'Starred recordings are kept when old ones are deleted for space' }, '★'), h('th', {}, 'Time'), h('th', {}, 'Frequency'), h('th', {}, 'Channel'), h('th', {}, can('tones.view') ? 'Tone' : ''), h('th', {}, can('dtmf.view') ? 'DTMF' : ''), h('th', { class: 'num' }, 'Length'), h('th', { class: 'num' }, 'Peak SNR'), h('th', {}, ''), h('th', { class: 'c-more' }, ''))),

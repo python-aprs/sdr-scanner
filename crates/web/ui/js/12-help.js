@@ -131,6 +131,7 @@ const HELP = [
         ['Starred only', 'Only recordings that were starred.'],
       ] },
       '**Clear** drops every filter. Filters live in the page address, so the browser’s back button and bookmarks work.',
+      '**DMR users.csv** downloads the callsign, name and place registered to every DMR radio id the scanner has ever heard calling, whatever the filters, in the layout of radioid.net’s user.csv. Ids nobody registered are left out.',
       { h: 'In each row' },
       { ul: [
         'Time, frequency and channel. Under the channel: the mode for SSB, a CW ID, or a digital call’s details (talkgroup, callsign, radio id).',
@@ -393,6 +394,8 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what visitors usually can't use.
 const NEWS = [
+  { date: '2026-12-23', title: 'DMR users heard, as a CSV', help: 'recordings', prs: [99],
+    text: 'The Recordings page can download a users.csv of every DMR radio id heard here with its callsign, in the layout of radioid.net’s list.' },
   { date: '2026-12-22', title: 'Nets', help: 'nets', prs: [97],
     text: 'A new Nets page lists the nets heard here and, for each, what was recorded every time it was due, lined up week by week and ready to play. It also points out conversations that repeat at the same time each week and may be nets nobody has named yet. A known net can be transcribed automatically.' },
   { date: '2026-12-22', title: 'Give the node commands', help: 'codes', prs: [96],

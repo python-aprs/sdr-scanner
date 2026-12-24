@@ -343,6 +343,38 @@ fn csv_fields(line: &str) -> Vec<String> {
     out
 }
 
+/// A field as [`csv_fields`] reads it back: quoted when it has to be.
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// These registrations in the layout of radioid.net's `user.csv`, for tools
+/// that load that file. Names are kept here as one string, so the first
+/// word goes in `FIRST_NAME` and the rest in `LAST_NAME`.
+pub fn users_csv<'a>(users: impl IntoIterator<Item = &'a User>) -> String {
+    let mut out = String::from("RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n");
+    for u in users {
+        let name = u.name.as_deref().unwrap_or("");
+        let (first, last) = name.split_once(' ').unwrap_or((name, ""));
+        let text = |s: &Option<String>| csv_field(s.as_deref().unwrap_or(""));
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            u.id,
+            csv_field(&u.callsign),
+            csv_field(first),
+            csv_field(last),
+            text(&u.city),
+            text(&u.state),
+            text(&u.country),
+        ));
+    }
+    out
+}
+
 /// radioid.net's `user.csv`: a header naming the columns (`RADIO_ID`,
 /// `CALLSIGN`, `FIRST_NAME`, `LAST_NAME`, `CITY`, `STATE`, `COUNTRY`), then
 /// one registration per line. Lines without an id or callsign are skipped.
@@ -480,6 +512,23 @@ mod tests {
         );
         let m = ids.users(&[3171501, 3171501, 42]).unwrap();
         assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn writes_users_as_radioid_does() {
+        let users = parse_radioid(USERS.as_bytes()).unwrap();
+        let csv = users_csv(&users);
+        assert_eq!(
+            csv.lines().collect::<Vec<_>>(),
+            [
+                "RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY",
+                "3171501,KF7HVM,Masen,,Longview,Washington,United States",
+                "3171502,KF7HVM,Masen,,Longview,Washington,United States",
+                "1023007,VA3BOC,Hans,\"Smith, Jr\",Cornwall,Ontario,Canada",
+            ]
+        );
+        assert_eq!(parse_radioid(csv.as_bytes()).unwrap(), users);
+        assert_eq!(csv_fields(&csv_field("a \"b\", c")), ["a \"b\", c"]);
     }
 
     #[test]

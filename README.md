@@ -59,7 +59,7 @@ tools/dmr-ids/refresh.sh out        # needs curl; PNW_URL= for a newer PNWDigita
 scanner dmr-ids show 3171501 3187   # what's imported, and look ids up
 ```
 
-With the lists in place the Recordings page's Callsign search also finds DMR calls from the radio ids registered to that callsign.
+With the lists in place the Recordings page's Callsign search also finds DMR calls from the radio ids registered to that callsign, and its **DMR users.csv** button (`GET /api/v1/dmr/users.csv`) downloads the registrations of just the radio ids heard on the air, laid out like radioid.net's `user.csv`.
 
 The Recordings page's **Group by QSO** gathers calls into conversations: overs on a frequency (or on a repeater's input and output, or on channels that keep carrying the same audio) each within a minute of the last. A QSO plays as one timeline with the quiet left out, and **Hide orphans** leaves out lone transmissions.
 

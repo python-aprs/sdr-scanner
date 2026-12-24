@@ -291,6 +291,48 @@ pub(crate) async fn recordings_timeline(
     Ok(Json(timeline_json(spans, limit, t.merge, cursor_ms(open))))
 }
 
+/// The registrations of every radio id heard making a DMR call, as a
+/// `users.csv` in radioid.net's layout. Ids nobody registered are left out.
+pub(crate) async fn heard_dmr_users(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    s.caller(&headers).await?.require(perm::RECORDINGS_VIEW)?;
+    let csv = blocking(move || {
+        let Some(ids) = s.dmr_ids() else {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "no DMR id lists on this scanner (see scanner dmr-ids import)".into(),
+            ));
+        };
+        let heard = s.index()?.dmr_callers().map_err(db_err)?;
+        let users = ids.users(&heard).map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DMR id database error".into(),
+            )
+        })?;
+        Ok(scanner_store::dmr_ids::users_csv(
+            heard.iter().filter_map(|id| users.get(id)),
+        ))
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"users.csv\"",
+            ),
+            // Cloudflare keeps a `.csv` by its extension unless told not to,
+            // and would hand it to callers who may not see it.
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        csv,
+    )
+        .into_response())
+}
+
 pub(crate) async fn get_recording(
     State(s): State<AppState>,
     headers: HeaderMap,

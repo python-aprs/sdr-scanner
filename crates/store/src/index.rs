@@ -1042,6 +1042,17 @@ impl Index {
         Ok(())
     }
 
+    /// Every radio id that made a DMR call, lowest first. Expired rows count
+    /// too: their audio is gone, but the radio was heard.
+    pub fn dmr_callers(&self) -> Result<Vec<u32>, IndexError> {
+        let mut st = self.db.prepare(
+            "SELECT DISTINCT src_id FROM dmr_calls WHERE src_id IS NOT NULL ORDER BY src_id",
+        )?;
+        Ok(st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Rename a transmission's channel: on a frequency several repeaters
     /// share, the one its tone picked out.
     pub fn set_channel(&self, id: i64, channel: Option<&str>) -> Result<(), IndexError> {
@@ -1857,6 +1868,11 @@ mod tests {
         let found: Vec<i64> = ix.search(&q).unwrap().iter().map(|r| r.id).collect();
         assert_eq!(found, vec![c, a]);
         assert_eq!(ix.timeline(&q).unwrap().len(), 2);
+        // A caller is listed once, and still after its audio expired; the
+        // talkgroup called isn't a caller.
+        add("d.wav", 3171502);
+        ix.expire(&[a]).unwrap();
+        assert_eq!(ix.dmr_callers().unwrap(), vec![3100001, 3171501, 3171502]);
         // Without registered ids the callsign matches no DMR call.
         let q = Query {
             callsign_ids: vec![],
