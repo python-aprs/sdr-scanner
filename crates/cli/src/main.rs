@@ -39,9 +39,10 @@ mod outputs;
 mod pulse;
 mod serve;
 mod stats;
+mod version;
 
 #[derive(Parser)]
-#[command(name = "scanner", version, about = "Multi-channel NBFM scanner")]
+#[command(name = "scanner", version = version::VERSION, about = "Multi-channel NBFM scanner")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -74,6 +75,13 @@ enum Cmd {
     Devices,
     /// Manage admin accounts, API tokens and sessions for the web API.
     Admin(admin::AdminArgs),
+    /// Print what's new in a release, as on the web UI's What's new page, in
+    /// Markdown for its GitHub release.
+    News {
+        /// Which release, such as 1.2.0. Default: what this build has that no
+        /// release has, or else its own release.
+        release: Option<String>,
+    },
     /// Run continuously from a source, recording until Ctrl-C.
     Serve(Box<ServeArgs>),
     /// Import and look up the DMR id names the web UI shows (radio ids to
@@ -612,6 +620,7 @@ fn main() -> Result<()> {
         Cmd::Ft8 { files } => ft8(&files),
         Cmd::Ambe { files, force } => ambe(&files, force),
         Cmd::Devices => devices(),
+        Cmd::News { release } => version::news(release.as_deref()),
         Cmd::Admin(a) => admin::run(a),
         Cmd::DmrIds(a) => dmr_ids::run(a),
         Cmd::Nets(a) => nets::run(a),

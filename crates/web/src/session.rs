@@ -35,6 +35,8 @@ pub(crate) struct SessionInfo {
     /// For a logged-in browser: the newest What's new date this account
     /// has seen ("" if none). Null otherwise; visitors keep it locally.
     news_seen: Option<String>,
+    /// The date of the newest What's new entry.
+    news_latest: &'static str,
     /// Speech to text is set up.
     transcribe: bool,
 }
@@ -84,6 +86,7 @@ async fn describe(s: &AppState, c: Caller) -> Result<SessionInfo, ApiError> {
             .filter(|st| st.budget_bytes > 0)
             .map(|st| st.resets_ns),
         news_seen: None,
+        news_latest: news::latest(),
         transcribe: s.transcriber.is_some(),
     };
     match c.via {

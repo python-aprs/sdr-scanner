@@ -148,6 +148,10 @@ scanner admin acl export --db out/auth.sqlite > access.toml
 scanner admin acl import access.toml --db out/auth.sqlite --dry-run
 ```
 
+## Releases
+
+Push a tag such as `v1.2.0`: the program built from it says `scanner 1.2.0`, and both the What's new page and the GitHub release list what came with it. See [Releases](docs/DEVELOPMENT.md#releases).
+
 ## Test
 
 ```sh

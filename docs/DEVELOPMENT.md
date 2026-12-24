@@ -463,6 +463,45 @@ cargo bench -p scanner-core --bench scanner
 
 A recording path can be given as `name`, `name.sigmf-meta` or `name.sigmf-data`.
 
+### Releases
+
+A release is a git tag, `v` and three numbers (`v1.2.0`), on a commit of
+main. Push one, or make it with GitHub's "Draft a new release":
+
+```sh
+git tag v1.2.0 origin/main && git push origin v1.2.0
+```
+
+No file holds the version. `crates/cli/build.rs` asks git for it
+(`crates/cli/git_version.rs`), and `scanner --version`, the What's new page,
+the cards on the All sites page and `GET /api/v1/news` show it:
+
+| Built from | Version |
+|---|---|
+| the tag | `1.2.0` |
+| 5 commits after it | `1.2.0+5.g1a2b3c4` |
+| source with changes that aren't committed | `1.2.0+dirty`, `1.2.0+5.g1a2b3c4.dirty` |
+| a repository without tags | `0.0.0-dev+g1a2b3c4` |
+| source without its git repository | `0.0.0-dev` |
+
+`git pull` alone doesn't always bring a new tag: `git fetch --tags` before
+building a release.
+
+What's new is in `crates/web/news.toml`. A change people will notice adds an
+entry there, with its pull request's number and no version. The build looks
+up which pull requests each tag contains (from the "Merge pull request #12"
+and "Title (#12)" subjects on main, so don't use rebase merges), and an entry
+goes with the first release that has all of its own. Until then it is under
+"Not in a release yet". A shallow clone doesn't have that history, and goes
+by the entries' dates.
+
+`.github/workflows/release.yml` runs for each tag: it checks that the program
+built from it gives that version, and writes the GitHub release from the same
+entries (`scanner news`). Text already written there is left alone. A tag like
+`v1.2.0-rc.1` becomes a pre-release, and its entries still wait for `v1.2.0`.
+No programs are attached: the ones on the Pis are built with SDRplay's
+API and mbelib, which can't be passed on.
+
 ### Database migrations
 
 The scanner keeps three SQLite databases: the recordings index

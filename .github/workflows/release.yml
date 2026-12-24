@@ -1,0 +1,42 @@
+# A version tag (v1.2.0) becomes a GitHub release, with the entries of
+# crates/web/news.toml that came with it. See "Releases" in
+# docs/DEVELOPMENT.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # which pull requests a tag has is in the history
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p scanner-cli
+      - name: The program has the tag's version
+        run: test "$(target/debug/scanner --version)" = "scanner ${TAG#v}"
+      - name: Write the release
+        run: |
+          pre=()
+          if [[ "$TAG" == *-* ]]; then
+            pre=(--prerelease)
+            target/debug/scanner news > notes.md
+          else
+            target/debug/scanner news "$TAG" > notes.md
+          fi
+          # Made on GitHub's page, the release is already there.
+          if body=$(gh release view "$TAG" --json body --jq .body 2>/dev/null); then
+            if [[ -z "$body" ]]; then gh release edit "$TAG" --notes-file notes.md; fi
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md "${pre[@]}"
+          fi

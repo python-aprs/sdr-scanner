@@ -402,101 +402,10 @@ function helpHead(which) {
 }
 
 // ----- What's new -----
-// Features as they reached the scanner, newest first, from the merged
-// pull requests (dates are Pacific time). `help` points at the section
-// that explains the feature; `admin` marks what visitors usually can't use.
-const NEWS = [
-  { date: '2026-12-24', title: 'A check for bots at sign-up', help: 'admin', prs: [100],
-    text: 'The operator can turn on Cloudflare Turnstile, which checks that whoever makes an account is a person.', admin: true },
-  { date: '2026-12-24', title: 'A timeline for each band', help: 'timeline', prs: [98],
-    text: 'Timelines draw each band on its own scale, and the All sites page has one for the recordings of every site. A site’s timeline no longer shows calls of the site you were looking at before.' },
-  { date: '2026-12-24', title: 'Admin: one site or all', help: 'admin', prs: [98],
-    text: 'With several sites, the Admin pages say which are about the site you picked and which are for all of them. Activity lists what was done at every site.', admin: true },
-  { date: '2026-12-23', title: 'Several sites in one place', help: 'sites', prs: [98],
-    text: 'Scanners at other places can now be used from this one, with one account. Pick a site at the top, or see what all of them hear on the All sites page.' },
-  { date: '2026-12-23', title: 'Several AllStar nodes', help: 'node', prs: [98],
-    text: 'A scanner can now look after more than one AllStar node. The Node page then has a link to each, with its own history and commands.' },
-  { date: '2026-12-23', title: 'The voice assistant moved in', help: 'node', prs: [98],
-    text: 'The AllStar node’s voice assistant (*86) is part of the scanner now. The Node page can turn it on and off, and the Admin page has a group for what it may look up and tell people on the air.', admin: true },
-  { date: '2026-12-22', title: 'Nets', help: 'nets', prs: [97],
-    text: 'A new Nets page lists the nets heard here and, for each, what was recorded every time it was due, lined up week by week and ready to play. It also points out conversations that repeat at the same time each week and may be nets nobody has named yet. A known net can be transcribed automatically.' },
-  { date: '2026-12-22', title: 'Give the node commands', help: 'codes', prs: [96],
-    text: 'The Node page has buttons for linking, reports and packet mode, for those given them. Set up your own one-time codes for doing it from a radio on your account page.', admin: true },
-  { date: '2026-12-22', title: 'Accounts for everyone', help: 'account', prs: [95],
-    text: 'Accounts are no longer only for admins. The operator can open sign-ups, put people in groups and choose what each group, and every visitor, can see and do. Your username at the top right opens your account.' },
-  { date: '2026-12-16', title: 'Fits on a phone', help: 'start', prs: [88, 89],
-    text: 'On a phone nothing needs sideways scrolling any more. All the tabs show, on two lines when they don’t fit on one. Packets, Channels, FT8, the Node page and API tokens list each row as a block that fits the screen. When many stations are on the air at once, the live calls at the bottom scroll in their own short list instead of covering the waterfall.' },
-  { date: '2026-12-15', title: 'AllStar node page', help: 'node', prs: [86],
-    text: 'A new Node page shows when the AllStar node is transmitting or receiving and who is talking, the nodes it is linked to, and how often it has been on the air over the last hour, day and two weeks.' },
-  { date: '2026-12-15', title: 'Packets on the AllStar node’s channel', help: 'modes', prs: [82],
-    text: 'Packets on 144.960, which the scanner takes from the AllStar node, are now decoded and listed on the Packets page, sent and received. Live listening no longer plays them as screech, and they are not saved as recordings.' },
-  { date: '2026-12-13', title: 'Winlink mail', help: 'winlink', prs: [79],
-    text: 'The Packets page can show the email stations pass over Winlink: sender, recipients, subject, text and attachments, as far as the scanner heard them. Packets that carry no text now say what they are, such as connect or ack.' },
-  { date: '2026-12-04', title: 'Help and What’s new', help: 'start', prs: [75],
-    text: 'These pages. The ? at the top right gets a dot when something new arrives, until you have read it here.' },
-  { date: '2026-12-04', title: 'No more phantom copies of nearby repeaters', help: 'modes', prs: [74],
-    text: 'When a repeater on the scanner’s own tower keys up, it overloads the radio and copies of its signal show up across the band. Those phantoms are no longer recorded; the real call still is.' },
-  { date: '2026-12-04', title: 'Conversations: Group by QSO', help: 'qso', prs: [72],
-    text: 'Recordings can show conversations instead of single calls, played straight through with the gaps cut out. Hide orphans leaves out kerchunks and calls nobody answered.' },
-  { date: '2026-12-04', title: 'Transcripts, subtitles and summaries', help: 'qso', prs: [72], admin: true,
-    text: 'Speech to text for recordings and whole QSOs, shown as captions while they play and downloadable as SRT subtitles. A transcribed QSO can be summarized in a few lines.' },
-  { date: '2026-12-02', title: 'Simpler live listening controls', help: 'listen', prs: [70, 71],
-    text: 'Pin a channel with its headphone button and mute it with its own Mute button, just for you in this tab. Locking a channel out for everyone moved to the Channels page.' },
-  { date: '2026-12-02', title: 'Timeline clicks find any call', help: 'timeline', prs: [69],
-    text: 'Clicking a call on the timeline (or opening a link to one) that isn’t in the table yet loads the calls around it, with Load newer to fill in up to now.' },
-  { date: '2026-12-02', title: 'DMR callsigns and talkgroup names', help: 'modes', prs: [64, 65],
-    text: 'DMR calls show the caller’s callsign and the talkgroup’s name. Search recordings by callsign. Fewer false DMR calls, and packets decode on 145.01.' },
-  { date: '2026-12-02', title: 'Morse (CW) IDs', help: 'modes', prs: [63],
-    text: 'Repeater IDs and other Morse in recordings are decoded, shown under the channel name, and searchable with the CW filter.' },
-  { date: '2026-12-01', title: 'Copy link and deep links', help: 'links', prs: [61],
-    text: 'The selected recording or packet is kept in the address, Copy link shares it (optionally playing on open), and each tab remembers its filters.' },
-  { date: '2026-12-01', title: 'Live calls in the player bar', help: 'player', prs: [58],
-    text: 'Live calls show in the player bar on every page, pausing the recording you were playing and resuming it after.' },
-  { date: '2026-12-01', title: 'Recordings and Packets update live', help: 'recordings', prs: [60],
-    text: 'New calls and packets appear at the top of the list and on the timeline as they come in, and timelines load faster.' },
-  { date: '2026-12-01', title: 'Waterfall times and crosshairs', help: 'live', prs: [59, 62],
-    text: 'Times run down the waterfall’s edge, a crosshair reads out frequency, level and time, and the waterfall survives a reload.' },
-  { date: '2026-12-01', title: 'Packets timeline and filters', help: 'packets', prs: [55, 56],
-    text: 'The Packets page has a timeline and filters for channel, time and text. Timelines show more history.' },
-  { date: '2026-12-01', title: 'Selected, Best and All', help: 'listen', prs: [54],
-    text: 'Choose which live audio you hear: only pinned channels, the strongest signal, or everything mixed. On the air now keeps a channel listed for 5 seconds after it goes quiet.' },
-  { date: '2026-12-01', title: 'FT8 decoding', help: 'ft8', prs: [53],
-    text: 'A new FT8 page lists messages decoded on 144.174 MHz. Click a callsign to follow that station.' },
-  { date: '2026-11-30', title: 'SSB', help: 'modes', prs: [51],
-    text: 'Upper and lower sideband signals are detected and recorded on the SSB parts of the band.' },
-  { date: '2026-11-30', title: 'Smoother audio with many channels open', prs: [52],
-    text: 'The scanner keeps up when several channels are on the air at once, which fixes garbled audio during busy nets.' },
-  { date: '2026-11-27', title: 'No more APRS screech in live audio', help: 'listen', prs: [49],
-    text: 'Packet bursts are muted in live audio from their first moments.' },
-  { date: '2026-11-27', title: 'Airspy radios', prs: [48],
-    text: 'The scanner runs on Airspy R2 and Mini receivers as well as SDRplay.' },
-  { date: '2026-11-26', title: 'Digital and packet on every channel', help: 'modes', prs: [45],
-    text: 'Every FM channel is checked for digital voice and packet signals, not just the ones listed for them.' },
-  { date: '2026-11-25', title: 'Shared repeaters told apart by tone', help: 'channels', prs: [44, 47],
-    text: 'Where repeaters share an output frequency, each recording is named for the one whose tone it carries. Channels lists each site with its tone.' },
-  { date: '2026-11-25', title: 'System Fusion and D-STAR', help: 'modes', prs: [42],
-    text: 'C4FM and D-STAR calls are decoded with the caller’s callsign.' },
-  { date: '2026-11-25', title: 'Simplex between the repeaters', help: 'channels', prs: [46],
-    text: 'A finer grid catches simplex calls that fell between repeater channels.' },
-  { date: '2026-11-24', title: 'DMR', help: 'modes', prs: [40],
-    text: 'DMR calls are decoded per timeslot with radio ids and talkgroups, and the voice frames can be downloaded.' },
-  { date: '2026-11-24', title: 'Star and delete recordings', help: 'recordings', prs: [39], admin: true,
-    text: 'Star a recording to keep it when old ones are cleared for space, or delete it by hand.' },
-  { date: '2026-11-24', title: 'Recordings timeline', help: 'timeline', prs: [38],
-    text: 'A chart of traffic over time and frequency above the recordings. Hover, click to play, drag to zoom.' },
-  { date: '2026-11-24', title: 'DTMF digits', help: 'modes', prs: [37],
-    text: 'Touch-tone digits keyed on a call are decoded and searchable.' },
-  { date: '2026-11-23', title: 'Packets under the spectrum', help: 'live', prs: [34],
-    text: 'Decoded packets pop up under the Live spectrum as they arrive.' },
-  { date: '2026-11-22', title: 'Packet decoding', help: 'packets', prs: [24],
-    text: 'APRS and AX.25 packets are decoded on the packet channels and listed on the Packets page.' },
-  { date: '2026-11-22', title: 'Tones, spurs and quieter recordings', help: 'modes', prs: [20, 21, 22, 25, 27],
-    text: 'Recordings are tagged with their CTCSS tone or DCS code. Steady carriers are locked out automatically, and noise and switching-supply hash no longer hold recordings open.' },
-  { date: '2026-11-22', title: 'Live listening, retention and visitor data allowance', help: 'listen', prs: [10, 11, 14, 17],
-    text: 'Listen to the scanner live in the browser. Recordings stream as small Opus files, old ones are cleared to stay within a disk budget, and visitors share a monthly data allowance.' },
-  { date: '2026-11-22', title: 'The web interface', help: 'start', prs: [7, 8],
-    text: 'The first version of these pages: live spectrum and waterfall, recordings, channels with lockouts and priority, and admin logins.' },
-];
+// The entries come from the scanner (/api/v1/news, from
+// crates/web/news.toml), sorted by the release each came with. `help` points
+// at the section that explains the feature; `admin` marks what visitors
+// usually can't use.
 
 // What's new read up to (the newest date seen) is kept per user: on the
 // account for a logged-in browser, so it follows them to other browsers,
@@ -508,18 +417,20 @@ function newsSeen() {
   if (acct) return acct.news_seen;
   try { return localStorage.getItem(NEWS_KEY) || ''; } catch (_) { return ''; }
 }
+/** The date of the newest entry, '' until the session is known. */
+const newsLatest = () => (state.session && state.session.news_latest) || '';
 /** Whether there are entries newer than the last visit to What's new. */
-const newsUnseen = () => NEWS.length > 0 && NEWS[0].date > newsSeen();
-async function markNewsSeen() {
-  if (!NEWS.length) return;
+const newsUnseen = () => newsLatest() > newsSeen();
+async function markNewsSeen(latest) {
+  if (!latest) return;
   const acct = accountNews();
   if (acct) {
-    if (acct.news_seen < NEWS[0].date) {
-      acct.news_seen = NEWS[0].date;
-      try { await api('/auth/news-seen', { method: 'PUT', body: { date: NEWS[0].date } }); } catch (_) { /* shown again next time */ }
+    if (acct.news_seen < latest) {
+      acct.news_seen = latest;
+      try { await api('/auth/news-seen', { method: 'PUT', body: { date: latest } }); } catch (_) { /* shown again next time */ }
     }
   } else {
-    try { localStorage.setItem(NEWS_KEY, NEWS[0].date); } catch (_) { /* storage blocked */ }
+    try { localStorage.setItem(NEWS_KEY, latest); } catch (_) { /* storage blocked */ }
   }
   renderHelpDot();
 }
@@ -534,29 +445,43 @@ function renderHelpDot() {
 const newsDayFmt = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 const PR_URL = 'https://github.com/python-aprs/sdr-scanner/pull/';
 
+const RELEASE_URL = 'https://github.com/python-aprs/sdr-scanner/releases/tag/v';
+
 function viewNews(root) {
-  root.append(helpHead('news'));
   const seen = newsSeen();
-  const days = [];
-  for (const n of NEWS) {
-    if (!days.length || days[days.length - 1].date !== n.date) days.push({ date: n.date, items: [] });
-    days[days.length - 1].items.push(n);
-  }
-  root.append(h('div', { class: 'news' }, days.map((d) => {
-    const [y, m, dd] = d.date.split('-').map(Number);
-    return h('section', { class: 'panel news-day' },
-      h('div', { class: 'panel-head' }, h('h2', {}, newsDayFmt.format(new Date(y, m - 1, dd)))),
-      h('ul', { class: 'news-list' }, d.items.map((n) => h('li', {},
-        h('div', { class: 'news-title' },
-          h('strong', {}, n.title),
-          seen && n.date > seen ? h('span', { class: 'badge live' }, 'New') : null,
-          n.admin ? h('span', { class: 'badge', title: 'Needs a permission' }, 'By permission') : null),
-        h('p', {}, n.text),
-        h('div', { class: 'news-links muted' },
-          n.help ? h('a', { href: `#/help?s=${n.help}` }, 'How to use it') : null,
-          n.prs.map((p) => h('a', { href: PR_URL + p, target: '_blank', rel: 'noopener', title: 'The change on GitHub' }, `#${p}`)))))));
-  })));
+  const running = h('p', { class: 'muted', hidden: true });
+  const list = h('div', { class: 'news' }, h('div', { class: 'empty' }, 'Loading…'));
+  root.append(helpHead('news'), running, list);
   window.scrollTo(0, 0);
-  markNewsSeen();
+  const day = (date) => {
+    const [y, m, d] = date.split('-').map(Number);
+    return newsDayFmt.format(new Date(y, m - 1, d));
+  };
+  const entry = (n) => h('li', {},
+    h('div', { class: 'news-title' },
+      h('strong', {}, n.title),
+      seen && n.date > seen ? h('span', { class: 'badge live' }, 'New') : null,
+      n.admin ? h('span', { class: 'badge', title: 'Needs a permission' }, 'By permission') : null),
+    h('p', {}, n.text),
+    h('div', { class: 'news-links muted' },
+      h('span', {}, day(n.date)),
+      n.help ? h('a', { href: `#/help?s=${n.help}` }, 'How to use it') : null,
+      n.prs.map((p) => h('a', { href: PR_URL + p, target: '_blank', rel: 'noopener', title: 'The change on GitHub' }, `#${p}`))));
+  const release = (r) => h('section', { class: 'panel' },
+    h('div', { class: 'panel-head' },
+      h('h2', {}, r.version
+        ? h('a', { href: RELEASE_URL + r.version, target: '_blank', rel: 'noopener', title: 'This release on GitHub' }, r.version)
+        : 'Not in a release yet'),
+      r.released_s ? h('span', { class: 'muted' }, newsDayFmt.format(new Date(r.released_s * 1000))) : null),
+    r.news.length
+      ? h('ul', { class: 'news-list' }, r.news.map(entry))
+      : h('p', { class: 'muted panel-body' }, 'Fixes and changes behind the scenes.'));
+  // The pages are this scanner's, also when they show another site.
+  api('/news', { hub: true }).then((r) => {
+    running.textContent = `This scanner runs version ${r.version}.`;
+    running.hidden = false;
+    fill(list, r.releases.map(release));
+    markNewsSeen(newsLatest());
+  }).catch((ex) => fill(list, h('div', { class: 'empty' }, ex.message)));
   return null;
 }
