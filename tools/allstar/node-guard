@@ -18,6 +18,10 @@ while sleep "$every"; do
         IFS=: read -r h m sec _ <<<"$t"
         n=$((10#$h * 3600 + 10#$m * 60 + 10#$sec))
         [ "$k" -lt "${keyups[$node]:-0}" ] && keyups[$node]=0 secs[$node]=0  # it restarted
+        if [ -z "${keyups[$node]+x}" ]; then  # the first look: all since Asterisk started
+            keyups[$node]=$k secs[$node]=$n
+            continue
+        fi
         most=8
         systemctl is-active --quiet winlink-gw.target && most=60
         dk=$((k - ${keyups[$node]:-0})) dn=$((n - ${secs[$node]:-0}))

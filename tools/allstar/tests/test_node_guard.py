@@ -57,6 +57,11 @@ def test_too_long(guard):
     assert guard(n1=["1 1", "2 55"]) == ["stop asterisk"]
 
 
+def test_what_was_before_the_guard_started_does_not_count(guard):
+    assert guard(n1=["59 40", "60 45"]) == []
+    assert guard(n1=["59 40", "68 45"]) == ["stop asterisk"]
+
+
 def test_packets_key_often(guard):
     (guard.here / "packet").touch()
     assert guard(n1=["1 1", "50 20"]) == []
