@@ -6,7 +6,7 @@
 #     node-guard <node>...
 every=${NODE_GUARD_EVERY:-60}
 declare -A keyups secs
-while sleep "$every"; do
+while :; do
     for node; do
         s=$(asterisk -rx "rpt stats $node" 2>/dev/null)
         k=$(sed -n 's/^Keyups since.*: *//p' <<<"$s")
@@ -31,4 +31,5 @@ while sleep "$every"; do
         fi
         keyups[$node]=$k secs[$node]=$n
     done
+    sleep "$every"
 done
