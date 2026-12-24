@@ -154,7 +154,28 @@ function localInput(ms) {
 }
 
 const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
-const FREQ_STEPS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2];
+const FREQ_STEPS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50];
+/** Bands with a name people use, MHz. */
+const BANDS = [
+  [1.8, 2, '160 m'], [3.5, 4, '80 m'], [7, 7.3, '40 m'], [10.1, 10.15, '30 m'], [14, 14.35, '20 m'],
+  [18.068, 18.168, '17 m'], [21, 21.45, '15 m'], [24.89, 24.99, '12 m'], [28, 29.7, '10 m'], [50, 54, '6 m'],
+  [118, 137, 'Air'], [144, 148, '2 m'], [222, 225, '1.25 m'], [420, 450, '70 cm'], [902, 928, '33 cm'],
+];
+/** Frequencies (Hz) as the bands they are in, lowest first: a new one
+ * starts where the next frequency is more than a tenth higher. */
+function bandsOf(freqs) {
+  const out = [];
+  for (const f of [...freqs].sort((a, b) => a - b)) {
+    const b = out[out.length - 1];
+    if (b && f <= b.hi * 1.1) b.hi = f; else out.push({ lo: f, hi: f });
+  }
+  for (const b of out) {
+    const lo = b.lo / 1e6, hi = b.hi / 1e6;
+    const known = BANDS.find((x) => lo >= x[0] && hi <= x[1]);
+    b.name = known ? known[2] : Math.round(lo) === Math.round(hi) ? `${Math.round(lo)} MHz` : `${Math.round(lo)}–${Math.round(hi)}`;
+  }
+  return out;
+}
 const mdFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
 /** Points the timelines ask for: enough for a busy week of nets. The
@@ -163,8 +184,8 @@ const mdFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric
 const TIMELINE_LIMIT = 20000;
 
 /**
- * Timeline rows kept in the browser (IndexedDB), one entry per page and
- * set of filters, so opening Recordings or Packets again asks the server
+ * Timeline rows kept in the browser (IndexedDB), one entry per site, page
+ * and set of filters, so opening Recordings or Packets again asks the server
  * only for what's new. Rows are `[id, freq_hz, start_ms, secs]`, newest
  * first, unmerged; `from` is the start of the time they cover in full,
  * `cursor` where the next request starts (the server says: before it,
@@ -174,13 +195,15 @@ const TIMELINE_LIMIT = 20000;
  * the tab.
  */
 const tlCache = {
-  VERSION: 1,
+  VERSION: 2,
   /** A full fetch at least this often, for rows deleted or expired since. */
   MAX_AGE: 12 * 3600e3,
   /** Entries kept, least recently used dropped first. */
   MAX_ENTRIES: 12,
   mem: new Map(),
   db: null,
+  /** What a site's entries for a timeline start with: ids are its own. */
+  prefix: (path, site) => `${site}:${path}?`,
   open() {
     if (this.db) return this.db;
     this.db = new Promise((resolve) => {
@@ -231,10 +254,10 @@ const tlCache = {
     await this.tx('readwrite', (s) => { for (const k of drop) s.delete(k); return null; });
   },
   /** A row deleted by hand: out of every entry for that timeline. */
-  async forget(path, id) {
+  async forget(path, site, id) {
     const all = await this.tx('readonly', (s) => s.getAll()) || [...this.mem.values()];
     for (const e of all) {
-      if (!e.key.startsWith(`${path}?`)) continue;
+      if (!e.key.startsWith(this.prefix(path, site))) continue;
       const rows = e.rows.filter((r) => r[0] !== id);
       if (rows.length === e.rows.length) continue;
       e.rows = rows;
@@ -274,14 +297,16 @@ function mergeSpans(rows, gapSecs) {
 
 /**
  * Everything matching a page's filters drawn on time across, frequency
- * up: calls as horizontal lines, packets as dots. Hover for details, click
+ * up, each band on a scale of its own: calls as horizontal lines, packets
+ * as dots. Hover for details, click
  * to pick one (a merged run of calls zooms in on it), drag across to
  * narrow the page to that time range.
  *
  * `o`: `params` (the page's URL query), `page` (its hash route), `path`
  * (the API route), `query(params)` (the API filters), `noun` ([one,
  * many]), `label` (canvas aria-label), `hint` (idle header text),
- * `onPick(id)`, optional `selectedId()` and `describe(item)` (more
+ * `onPick(id)`, `sites()` (names, to draw those together: ids are then as
+ * `recKey` writes them), optional `selectedId()` and `describe(item)` (more
  * detail nodes for one item).
  */
 function timelinePanel(o) {
@@ -308,7 +333,7 @@ function timelinePanel(o) {
   const defaultSince = params.get('since') ? null : Date.now() - DEFAULT_DAYS * 86400e3;
   let spans = [];          // [id, freq_hz, start_ms, secs, count], newest first
   let truncated = false;
-  let view = null;         // {t0, t1, f0, f1}
+  let view = null;         // {t0, t1, bands: [{lo, hi, name, f0, f1}]}, highest band first
   let hoverId = null, drag = null;
 
   function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
@@ -318,10 +343,11 @@ function timelinePanel(o) {
     const now = Date.now();
     const since = defaultSince !== null ? defaultSince : new Date(params.get('since')).getTime();
     const until = params.get('until') ? new Date(params.get('until')).getTime() : NaN;
-    let t0 = Infinity, t1 = -Infinity, f0 = Infinity, f1 = -Infinity;
+    let t0 = Infinity, t1 = -Infinity;
+    const freqs = new Set();
     for (const [, f, s, secs] of spans) {
       t0 = Math.min(t0, s); t1 = Math.max(t1, s + secs * 1000);
-      f0 = Math.min(f0, f); f1 = Math.max(f1, f);
+      freqs.add(f);
     }
     // Up to now unless the page ends earlier, so quiet time shows as quiet.
     // From Since, unless the limit cut the oldest off: then from those
@@ -335,12 +361,20 @@ function timelinePanel(o) {
     const fq = parseFloat(params.get('freq'));
     if (!isNaN(fq)) {
       const tol = parseFloat(params.get('tol') || '0.005') * 1e6;
-      f0 = Math.min(f0, fq * 1e6 - tol); f1 = Math.max(f1, fq * 1e6 + tol);
+      freqs.add(fq * 1e6 - tol); freqs.add(fq * 1e6 + tol);
     }
-    const span = Math.max(f1 - f0, 25e3);
-    const mid = (f0 + f1) / 2;
-    f0 = mid - span * 0.56; f1 = mid + span * 0.56;
-    view = { t0, t1, f0, f1 };
+    const bands = bandsOf(freqs).reverse();
+    for (const b of bands) {
+      const span = Math.max(b.hi - b.lo, 25e3), mid = (b.lo + b.hi) / 2;
+      b.f0 = mid - span * 0.56; b.f1 = mid + span * 0.56;
+    }
+    view = { t0, t1, bands };
+    // One band has the height app.css gives it; more get a bit less each.
+    canvas.style.height = '';
+    if (bands.length > 1) {
+      const each = (canvas.getBoundingClientRect().height - PAD.t - PAD.b) * 0.8;
+      canvas.style.height = `${Math.round(bands.length * (each + PAD.t) + PAD.b)}px`;
+    }
   }
 
   function size() {
@@ -352,7 +386,17 @@ function timelinePanel(o) {
   }
   const xOf = (t, W) => PAD.l + ((t - view.t0) / (view.t1 - view.t0)) * (W - PAD.l - PAD.r);
   const tOf = (x, W) => view.t0 + ((x - PAD.l) / (W - PAD.l - PAD.r)) * (view.t1 - view.t0);
-  const yOf = (f, H) => PAD.t + (1 - (f - view.f0) / (view.f1 - view.f0)) * (H - PAD.t - PAD.b);
+  /** Where band `i` is drawn: under a line of PAD.t for its name. */
+  function strip(i, H) {
+    const each = (H - PAD.b) / view.bands.length;
+    return { top: i * each + PAD.t, h: each - PAD.t };
+  }
+  function yOf(f, H) {
+    const i = view.bands.findIndex((b) => f >= b.f0 && f <= b.f1);
+    if (i < 0) return -100;
+    const b = view.bands[i], s = strip(i, H);
+    return s.top + (1 - (f - b.f0) / (b.f1 - b.f0)) * s.h;
+  }
 
   function draw() {
     if (!view) return;
@@ -366,16 +410,26 @@ function timelinePanel(o) {
 
     // Frequency grid, aiming for a line every ~36 px.
     const plotH = H - PAD.t - PAD.b;
-    const fSpanMhz = (view.f1 - view.f0) / 1e6;
-    const fStep = FREQ_STEPS.find((s) => (fSpanMhz / s) <= Math.max(2, plotH / 36)) || 5;
-    const fDigits = Math.max(1, (String(fStep).split('.')[1] || '').length);
-    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (let k = Math.ceil(view.f0 / 1e6 / fStep); k * fStep <= view.f1 / 1e6; k++) {
-      const m = k * fStep;
-      const y = Math.round(yOf(m * 1e6, H)) + 0.5;
-      ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(PAD.l, y); ctx.lineTo(W - PAD.r, y); ctx.stroke();
-      ctx.fillStyle = muted; ctx.fillText(m.toFixed(fDigits), PAD.l - 8, y);
-    }
+    ctx.textAlign = 'right';
+    view.bands.forEach((b, i) => {
+      const s = strip(i, H);
+      const fSpanMhz = (b.f1 - b.f0) / 1e6;
+      const fStep = FREQ_STEPS.find((x) => (fSpanMhz / x) <= Math.max(2, s.h / 36)) || 100;
+      const fDigits = Math.max(1, (String(fStep).split('.')[1] || '').length);
+      ctx.textBaseline = 'middle';
+      for (let k = Math.ceil(b.f0 / 1e6 / fStep); k * fStep <= b.f1 / 1e6; k++) {
+        const m = k * fStep;
+        const y = Math.round(yOf(m * 1e6, H)) + 0.5;
+        ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(PAD.l, y); ctx.lineTo(W - PAD.r, y); ctx.stroke();
+        ctx.fillStyle = muted; ctx.fillText(m.toFixed(fDigits), PAD.l - 8, y);
+      }
+      if (view.bands.length < 2) return;
+      ctx.save();
+      ctx.font = `600 11px ${css('--sans') || 'sans-serif'}`;
+      ctx.textBaseline = 'top'; ctx.fillStyle = text;
+      ctx.fillText(b.name, PAD.l - 8, s.top - PAD.t + 3);
+      ctx.restore();
+    });
 
     // Time grid, a label every ~90 px; midnight gets the date.
     const plotW = W - PAD.l - PAD.r;
@@ -387,7 +441,9 @@ function timelinePanel(o) {
     for (let t = first; t <= view.t1; t += tStep * 1000) {
       const x = Math.round(xOf(t, W)) + 0.5;
       if (x < PAD.l || x > W - PAD.r) continue;
-      ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(x, PAD.t); ctx.lineTo(x, H - PAD.b); ctx.stroke();
+      ctx.strokeStyle = grid; ctx.beginPath();
+      view.bands.forEach((_, i) => { const s = strip(i, H); ctx.moveTo(x, s.top); ctx.lineTo(x, s.top + s.h); });
+      ctx.stroke();
       const d = new Date(t);
       const midnight = d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
       const label = midnight || tStep >= 86400 ? mdFmt.format(d) : tStep < 60 ? timeFmt.format(d) : hmFmt.format(d);
@@ -564,17 +620,17 @@ function timelinePanel(o) {
    * and whether the limit cut older ones off. From the browser's cache
    * when it covers the window, asking the server only for what's new
    * since; `cached` gets what the cache had first, to draw at once. */
-  async function rows(since, until, cached) {
+  async function rows(site, since, until, cached) {
     const filters = o.query(params);
     filters.delete('since'); filters.delete('until');
     filters.sort();
-    const key = `${o.path}?${filters}`;
+    const key = `${tlCache.prefix(o.path, site)}${filters}`;
     const ask = (from, to) => {
       const q = new URLSearchParams(filters);
       q.set('limit', String(TIMELINE_LIMIT));
       if (Number.isFinite(from)) q.set('since', String(from / 1000));
       if (!isNaN(to)) q.set('until', String(to / 1000));
-      return api(`${o.path}?${q}`);
+      return o.sites ? api(`${site ? `/sites/${site}` : ''}${o.path}?${q}`, { hub: true }) : api(`${o.path}?${q}`);
     };
     const inWindow = (e) => e.rows.filter((r) => r[2] >= since && (isNaN(until) || r[2] < until));
     const cacheable = !(o.uncached && o.uncached(params));
@@ -618,6 +674,20 @@ function timelinePanel(o) {
     return inWindow(e);
   }
 
+  /** The rows of every site together, their ids made `recKey`s. One that
+   * can't be asked is left out, unless none can. */
+  async function allRows(since, until) {
+    const names = o.sites();
+    const got = await Promise.allSettled(names.map((site) => rows(site, since, until, null)));
+    const ok = got.filter((r) => r.status === 'fulfilled');
+    if (!ok.length) throw got.length ? got[0].reason : new Error('no sites');
+    const all = got.flatMap((r, i) => (r.status === 'fulfilled'
+      ? r.value.map(([id, ...rest]) => [recKey({ site: names[i], id }), ...rest]) : []));
+    all.sort((a, b) => b[2] - a[2]);
+    all.truncated = ok.some((r) => r.value.truncated);
+    return all;
+  }
+
   /** Draw `list` (rows as [`rows`] gives them), merging close calls. */
   function show(list) {
     let cut = !!list.truncated;
@@ -652,7 +722,7 @@ function timelinePanel(o) {
         const since = isNaN(asked) ? -Infinity : asked;
         const until = params.get('until') ? new Date(params.get('until')).getTime() : NaN;
         try {
-          show(await rows(since, until, spans.length ? null : show));
+          show(await (o.sites ? allRows(since, until) : rows(SITE, since, until, spans.length ? null : show)));
         } catch (_) {
           el.hidden = true;
         }
@@ -668,7 +738,7 @@ function timelinePanel(o) {
     forget(id) {
       spans = spans.filter((sp) => sp[0] !== id);
       draw();
-      return tlCache.forget(o.path, id);
+      return tlCache.forget(o.path, SITE, id);
     },
     dispose() { ro.disconnect(); audio.removeEventListener('play', draw); scheme.removeEventListener('change', draw); },
   };

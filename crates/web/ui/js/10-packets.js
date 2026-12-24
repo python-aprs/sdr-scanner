@@ -459,8 +459,11 @@ function viewFt8(root, params) {
   const tbody = h('tbody');
   const status = h('div', { class: 'empty', hidden: true });
   const more = h('button', { type: 'button' }, 'Load older');
+  // Above messages from when this site still listened for FT8.
+  const past = h('p', { class: 'muted ft8-past', hidden: true });
   root.append(h('section', { class: 'panel' },
     h('div', { class: 'panel-head' }, h('h2', {}, 'Decoded messages'), h('span', { class: 'spacer' }), search),
+    past,
     h('div', { class: 'table-wrap' }, h('table', { class: 'ft8' },
       h('thead', {}, h('tr', {}, ['Time', 'MHz', 'dB', 'DT', 'Hz', 'Message', 'Grid'].map((t, i) => h('th', { class: i >= 2 && i <= 4 ? 'num' : null }, t)))),
       tbody)),
@@ -530,6 +533,8 @@ function viewFt8(root, params) {
       $('#ft8-count').textContent = n ? `${fmtCount(n)} shown` : '';
       status.hidden = n > 0;
       const ft8 = state.channels.filter((c) => c.mode === 'ft8');
+      past.hidden = !n || ft8.length > 0;
+      if (topSlot) past.textContent = `This scanner isn’t listening for FT8 now. ${call ? `The last message from or to ${call}` : 'The last message'} was decoded on ${dateTimeFmt.format(nsDate(topSlot))}.`;
       status.textContent = call
         ? `Nothing from or to ${call} yet.`
         : ft8.length && ft8.every((c) => c.locked_out)

@@ -10,6 +10,7 @@ const playsOpus = (() => {
 /** Marks a recording's rows. Ids are each site's own, so in a list of
  * several sites' (which name the site) it takes both. */
 const recKey = (r) => (r.site ? `${r.site}/${r.id}` : String(r.id));
+const splitKey = (key) => { const at = key.indexOf('/'); return { site: key.slice(0, Math.max(at, 0)), id: Number(key.slice(at + 1)) }; };
 const playUrl = (r) => (r.opus_path && playsOpus ? r.audio_url : r.wav_url);
 // Transcripts (speech to text), fetched once each and kept for the page.
 // `transcripts.text(r)` is what to show for a recording: its text, or a

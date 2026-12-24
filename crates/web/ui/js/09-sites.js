@@ -34,15 +34,27 @@ async function loadSites() {
 }
 
 /** What every site is hearing, and all their recordings in one list. */
-function viewSites(root) {
+function viewSites(root, params) {
   const cards = h('div', { class: 'site-cards' });
   const list = h('ul', { class: 'rec-list' });
   const more = h('button', { type: 'button' }, 'Older');
   const moreRow = h('div', { class: 'row site-more', hidden: true }, more);
   const empty = h('div', { class: 'empty' }, 'Loading…');
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'All sites'), helpLink('sites')), cards,
-    can('recordings.view') ? h('section', { class: 'panel' },
-      h('div', { class: 'panel-head' }, h('h2', {}, 'Latest recordings, everywhere')), empty, list, moreRow) : null);
+  const timeline = can('recordings.view') ? timelinePanel({
+    params, page: 'sites', path: '/recordings/timeline', query: recordingQuery,
+    sites: () => (state.sites || []).map((s) => s.name || ''),
+    noun: ['call', 'calls'], label: 'Timeline of the recordings of all sites, time across and frequency up, by band',
+    hint: canPlay() ? 'Hover a call for details, click to play' : 'Hover a call for details',
+    describe: (sp) => [h('span', { class: 'muted' }, siteLabel(splitKey(sp[0]).site))],
+    onPick: pick,
+    selectedId: () => (player.open && player.list[player.index] ? recKey(player.list[player.index]) : null),
+  }) : null;
+  const ranged = params.get('since') || params.get('until');
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'All sites'), helpLink('sites')), cards);
+  if (timeline) {
+    root.append(timeline.el, h('section', { class: 'panel' },
+      h('div', { class: 'panel-head' }, h('h2', {}, ranged ? 'Recordings of that time, everywhere' : 'Latest recordings, everywhere')), empty, list, moreRow));
+  }
 
   // --- a card for each site ---
   const bodies = new Map();
@@ -85,16 +97,22 @@ function viewSites(root) {
   // The player follows this same array, so it is changed in place.
   const items = [];
   let next = null;
-  const page = (after) => api(`/sites/recordings?limit=50${after ? `&after=${encodeURIComponent(after)}` : ''}`, { hub: true })
-    // Their transcripts are on each site's own pages.
-    .then((r) => ({ ...r, items: r.items.map((x) => ({ ...x, transcript: null })) }));
+  function page(after) {
+    const q = recordingQuery(params);
+    q.set('limit', '50');
+    if (after) q.set('after', after);
+    return api(`/sites/recordings?${q}`, { hub: true })
+      // Their transcripts are on each site's own pages.
+      .then((r) => ({ ...r, items: r.items.map((x) => ({ ...x, transcript: null })) }));
+  }
+  const source = { label: 'All sites', title: 'Previous and next follow the recordings of all sites', more: older, hasMore: () => !!next };
   function drawList() {
     empty.hidden = items.length > 0;
     empty.textContent = 'No recordings yet.';
     moreRow.hidden = !next;
     const now = player.open ? player.list[player.index] : null;
     fill(list, items.map((r, i) => h('li', { dataset: { rec: recKey(r) }, class: now && recKey(now) === recKey(r) ? 'playing' : '' },
-      canPlay() ? playButton(items, i, { label: 'All sites', title: 'Previous and next follow the recordings of all sites', more: older, hasMore: () => !!next }) : null,
+      canPlay() ? playButton(items, i, source) : null,
       h('span', { class: 'f' }, MHZ(r.freq_hz)),
       h('a', { class: 'site-tag', href: siteHref(r.site, `#/recordings?id=${r.id}`) }, siteLabel(r.site)),
       h('span', { class: 'meta' }, [`${dayLabel(nsDate(r.start_ns))} ${timeFmt.format(nsDate(r.start_ns))}`, r.channel, callLabel(r), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')))));
@@ -132,12 +150,28 @@ function viewSites(root) {
       if (items.length && fresh.length < r.items.length) setItems([...fresh, ...items]);
       else { next = r.next; setItems([...r.items]); }
       if (fresh.length || !items.length) drawList();
+      if (fresh.length) timeline.load();
     } catch (ex) { if (!items.length) { empty.hidden = false; empty.textContent = ex.message; } }
   }
 
+  /** A call picked on the timeline: played from the list, or by itself. */
+  async function pick(key) {
+    if (!canPlay()) return;
+    const i = items.findIndex((r) => recKey(r) === key);
+    if (i >= 0) { player.play(items, i, source); return; }
+    const { site, id } = splitKey(key);
+    try {
+      const r = await api(`${site ? `/sites/${site}` : ''}/recordings/${id}`, { hub: true });
+      player.play([{ ...r, site: site || null, transcript: null }], 0, { label: 'Single call', title: 'Played from the timeline; it isn’t in the list, so there is no previous or next' });
+    } catch (_) { /* gone since */ }
+  }
+
   look(); newest();
-  const timers = [setInterval(look, 5000), setInterval(newest, 10000)];
-  return () => timers.forEach(clearInterval);
+  if (timeline) timeline.load();
+  const timers = [setInterval(look, 5000)];
+  // Nothing new comes into a time range with an end.
+  if (!params.get('until')) timers.push(setInterval(newest, 10000));
+  return () => { timers.forEach(clearInterval); if (timeline) timeline.dispose(); };
 }
 
 /** Admin: the sites used through this scanner. */

@@ -149,7 +149,7 @@ const HELP = [
   {
     id: 'timeline', title: 'Timeline',
     blocks: [
-      'Above the Recordings and Packets tables, the timeline draws every call (or packet) that matches the filters: time runs across, frequency runs up, and each bar is as long as the call. Without a Since filter it shows the past three days.',
+      'Above the Recordings and Packets tables, the timeline draws every call (or packet) that matches the filters: time runs across, frequency runs up, and each bar is as long as the call. Calls on different bands, such as 2 m and 70 cm, are drawn one band above the other, each on its own scale. Without a Since filter it shows the past three days.',
       { ul: [
         '**Hover** a call to see its frequency, channel, time and length at the top of the panel.',
         '**Click** a call to play it (on Packets, to show that packet in the table). If it isn’t loaded in the table yet, the table loads the calls around it.',
@@ -272,7 +272,7 @@ const HELP = [
     blocks: [
       'One scanner can be the way in to others, at other places or on other bands. When there are any, a list next to the name at the top says which one the pages are about. Every page works for each of them, and an address says which site it belongs to.',
       { dl: [
-        ['All sites', 'What each site is hearing now, and everyone’s latest recordings in one list. The name of a site leads to the recording on its own page, with its transcript and the filters.'],
+        ['All sites', 'What each site is hearing now, and everyone’s latest recordings on one [timeline](#/help?s=timeline) and in one list. The name of a site leads to the recording on its own page, with its transcript and the filters.'],
         ['Away', 'A site whose connection is down goes on recording by itself. What it had heard until then can still be searched here, and what it hears meanwhile follows when it is back. Its live page and its node need the connection.'],
         ['Sound', 'A recording’s sound is fetched from the site when it is first played, so that takes a moment longer.'],
         ['Accounts', 'Your account, what you may do and your one-time codes are the same at every site. They are changed only at the main one.'],
@@ -340,7 +340,7 @@ const HELP = [
   {
     id: 'admin', title: 'Users, groups and Admin',
     blocks: [
-      'The Admin tab shows the parts you have a permission for.',
+      'The Admin tab shows the parts you have a permission for. With [several sites](#/help?s=sites), its pages are in two groups: **Overview** is about the site picked at the top, and the others are the same for all sites.',
       { h: 'Who may do what' },
       { ul: [
         'Each tab, and each thing a tab can do, has its own permission. Playing recordings is apart from seeing the list, and reading a transcript is apart from asking for one.',
@@ -405,6 +405,10 @@ function helpHead(which) {
 // pull requests (dates are Pacific time). `help` points at the section
 // that explains the feature; `admin` marks what visitors usually can't use.
 const NEWS = [
+  { date: '2026-12-24', title: 'A timeline for each band', help: 'timeline', prs: [98],
+    text: 'Timelines draw each band on its own scale, and the All sites page has one for the recordings of every site. A site’s timeline no longer shows calls of the site you were looking at before.' },
+  { date: '2026-12-24', title: 'Admin: one site or all', help: 'admin', prs: [98],
+    text: 'With several sites, the Admin pages say which are about the site you picked and which are for all of them.', admin: true },
   { date: '2026-12-23', title: 'Several sites in one place', help: 'sites', prs: [98],
     text: 'Scanners at other places can now be used from this one, with one account. Pick a site at the top, or see what all of them hear on the All sites page.' },
   { date: '2026-12-23', title: 'Several AllStar nodes', help: 'node', prs: [98],
