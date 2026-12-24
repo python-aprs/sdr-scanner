@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.24",
     # The gateway itself. run_vara isn't in a release yet (python-aprs/rms3 PR 3).
-    "rms3 @ git+https://github.com/python-aprs/rms3@1697fd5e14ee71b342dbfc9d3fe5c0d2e0381bb6",
+    "rms3 @ git+https://github.com/python-aprs/rms3@77da42035bc0f8e4590a4ac0f2b2050b1ede18d8",
 ]
 
 

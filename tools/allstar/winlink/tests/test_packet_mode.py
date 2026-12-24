@@ -117,7 +117,7 @@ def test_select(pm, mode, tmp_path):
     m = modem.parse_args(env["MODEM_ARGS"].split())
     assert "N0CALL-10" in m.command and m.audio_listen in " ".join(m.command)
     gw = cli.parse_args(["--call", "N0CALL-10", *env["GW_ARGS"].split()])
-    port = (gw.vara or gw.kiss).rpartition(":")[2]
+    port = str((gw.vara or gw.kiss)[0].port)
     assert port in m.command
 
     pm.running = True
