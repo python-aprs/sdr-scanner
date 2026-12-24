@@ -13,6 +13,13 @@
 
 [[news]]
 date = "2026-12-24"
+title = "Version numbers"
+text = "The scanner has version numbers now. This page sorts what’s new by the release it came with and says which version is running."
+prs = [101]
+help = "start"
+
+[[news]]
+date = "2026-12-24"
 title = "A check for bots at sign-up"
 text = "The operator can turn on Cloudflare Turnstile, which checks that whoever makes an account is a person."
 prs = [100]
