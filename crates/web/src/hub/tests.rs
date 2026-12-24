@@ -278,6 +278,16 @@ async fn a_site_used_through_the_hub() {
         log.iter()
             .any(|e| e.action == "recording_starred" && e.actor == "token:t")
     );
+    // Which can be read here, by those who may read this one's.
+    let (status, log) = admin.get("sites/hill/admin/audit?limit=10").await;
+    assert_eq!(status, 200);
+    let log = log.as_array().unwrap();
+    assert!(log.iter().any(|e| e["action"] == "recording_starred"));
+    for who in [&ann, &visitor] {
+        assert_eq!(who.get("sites/hill/admin/audit").await.0, 403);
+    }
+    let r = admin.send("POST", "sites/hill/admin/audit", serde_json::Value::Null);
+    assert_eq!(r.await.0, 404);
     let there = Asker {
         token: Some(hill_auth.create_token("t", None, now_ns()).unwrap().1),
         state: hill_state,

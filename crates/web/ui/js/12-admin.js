@@ -382,15 +382,32 @@ function adminLog(el) {
     group_created: 'Added group', group_changed: 'Changed group', group_deleted: 'Deleted group', sign_ups_changed: 'Changed sign-ups', access_imported: 'Loaded an access file',
     site_added: 'Added site', site_removed: 'Removed site', accounts_synced: 'Took over the accounts',
   };
+  const many = state.sites.length > 1;
+  const cols = ['Time', ...(many ? ['Site'] : []), 'Who', 'What', '', 'From'];
   const tbody = h('tbody');
-  el.append(h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Latest activity')),
+  const missing = h('span', { class: 'muted', hidden: true });
+  el.append(h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Latest activity'), missing),
     h('div', { class: 'table-wrap' }, h('table', { class: 'stack' },
-      h('thead', {}, h('tr', {}, ['Time', 'Who', 'What', '', 'From'].map((t) => h('th', {}, t)))), tbody))));
-  api('/admin/audit?limit=300').then((list) => fill(tbody, list.map((e) => h('tr', {},
-    h('td', { class: 'mono' }, dateTimeFmt.format(nsDate(e.ts_ns))),
-    h('td', {}, e.actor),
-    h('td', {}, names[e.action] || e.action.replace(/_/g, ' ')),
-    h('td', { class: 'grow' }, e.detail),
-    h('td', { class: 'mono' }, e.client)))))
-    .catch((ex) => fill(tbody, h('tr', {}, h('td', { colspan: 5, class: 'error' }, ex.message))));
+      h('thead', {}, h('tr', {}, cols.map((t) => h('th', {}, t)))), tbody))));
+  // Each site keeps its own log: this one's has logins and accounts, the
+  // others' what was done there.
+  const LIMIT = 300;
+  const sites = many ? state.sites.map((x) => x.name || '') : [''];
+  Promise.allSettled(sites.map((n) => api(`${n ? `/sites/${n}` : ''}/admin/audit?limit=${LIMIT}`, { hub: true }))).then((logs) => {
+    const read = logs.flatMap((l, i) => (l.status === 'fulfilled' ? [l.value.map((e) => ({ ...e, site: sites[i] }))] : []));
+    if (!read.length) { fill(tbody, h('tr', {}, h('td', { colspan: cols.length, class: 'error' }, logs[0].reason.message))); return; }
+    // A log cut off at the limit says nothing about the time before it.
+    const from = Math.max(0, ...read.filter((l) => l.length === LIMIT).map((l) => l[LIMIT - 1].ts_ns));
+    const list = read.flat().filter((e) => e.ts_ns >= from).sort((a, b) => b.ts_ns - a.ts_ns);
+    fill(tbody, list.map((e) => h('tr', {},
+      h('td', { class: 'mono' }, dateTimeFmt.format(nsDate(e.ts_ns))),
+      many ? h('td', {}, siteLabel(e.site)) : null,
+      h('td', {}, e.actor),
+      h('td', {}, names[e.action] || e.action.replace(/_/g, ' ')),
+      h('td', { class: 'grow' }, e.detail),
+      h('td', { class: 'mono' }, e.client))));
+    const away = sites.filter((_, i) => logs[i].status === 'rejected').map(siteLabel);
+    missing.hidden = !away.length;
+    missing.textContent = `Without ${away.join(' and ')}, which can’t be reached now`;
+  });
 }

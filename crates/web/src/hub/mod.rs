@@ -20,7 +20,7 @@
 //! |---|---|
 //! | `GET /api/v1/sites` | a tab to see: the hub itself (`here`) and its sites |
 //! | `GET /api/v1/sites/recordings` | `recordings.view`: every site's together, newest first, with the filters of `GET /api/v1/recordings`; `after=<next>` is the next page |
-//! | `/api/v1/sites/{site}/...` | what the same address without `sites/{site}` does there, for the routes about a scanner |
+//! | `/api/v1/sites/{site}/...` | what the same address without `sites/{site}` does there, for the routes about a scanner and `GET admin/audit` |
 //! | `POST /api/v1/admin/sites` | `admin.sites` (+ CSRF): `{"name": .., "label": ..}` adds a site, or gives it a new key; the answer has the key |
 //! | `DELETE /api/v1/admin/sites/{site}` | `admin.sites` (+ CSRF): forget it and its copy here |
 //! | `GET /api/v1/link` | a site's key: where sites connect |
@@ -467,8 +467,12 @@ fn from_copy(method: &Method, path: &str) -> bool {
         .contains(&first)
 }
 
-/// Routes about people, not about a scanner: only at the hub itself.
-fn hub_only(path: &str) -> bool {
+/// Routes about people, not about a scanner: only at the hub itself. But
+/// what was done at a site is in the site's own activity log.
+fn hub_only(method: &Method, path: &str) -> bool {
+    if method == Method::GET && path == "admin/audit" {
+        return false;
+    }
     let first = path.split('/').next().unwrap_or("");
     ["auth", "admin", "sites", "link"].contains(&first)
 }
@@ -487,7 +491,7 @@ pub(crate) async fn at_site(
     let hub = s.hub()?;
     let caller = s.caller(req.headers()).await?;
     let known = s.known_sites().await?;
-    if hub_only(&path) || !known.iter().any(|x| x.name == name) {
+    if hub_only(req.method(), &path) || !known.iter().any(|x| x.name == name) {
         return Err(ApiError(StatusCode::NOT_FOUND, "no such site".into()));
     }
     let site = hub.site(&s, &name);

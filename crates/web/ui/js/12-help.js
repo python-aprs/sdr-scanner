@@ -358,7 +358,7 @@ const HELP = [
       { dl: [
         ['Storage', 'Disk used by recordings against the budget. Near the budget, the oldest recordings are deleted (starred ones are kept).'],
         ['Data sent', 'Data served this month, and how much of the shared allowance is used. **No data limit** takes an account out of it.'],
-        ['Activity', 'Logins, failed logins and changes, with who made them and from where.'],
+        ['Activity', 'Logins, failed logins and changes, with who made them and from where. With several sites, it lists what was done at each of those that are connected.'],
       ] },
     ],
   },
@@ -408,7 +408,7 @@ const NEWS = [
   { date: '2026-12-24', title: 'A timeline for each band', help: 'timeline', prs: [98],
     text: 'Timelines draw each band on its own scale, and the All sites page has one for the recordings of every site. A site’s timeline no longer shows calls of the site you were looking at before.' },
   { date: '2026-12-24', title: 'Admin: one site or all', help: 'admin', prs: [98],
-    text: 'With several sites, the Admin pages say which are about the site you picked and which are for all of them.', admin: true },
+    text: 'With several sites, the Admin pages say which are about the site you picked and which are for all of them. Activity lists what was done at every site.', admin: true },
   { date: '2026-12-23', title: 'Several sites in one place', help: 'sites', prs: [98],
     text: 'Scanners at other places can now be used from this one, with one account. Pick a site at the top, or see what all of them hear on the All sites page.' },
   { date: '2026-12-23', title: 'Several AllStar nodes', help: 'node', prs: [98],
