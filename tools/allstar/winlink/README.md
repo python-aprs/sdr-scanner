@@ -162,7 +162,7 @@ IAX user (`jitterbuffer = no`) helps but isn't enough by itself.
   three modes send at `--tx-gain 0.25`. chan_usbradio starts to clip above a
   peak of about 8000, and Dire Wolf and Modem73 put out up to 32767: at full
   level a station heard 1200 baud packets but decoded none, and at 0.25 all
-  of them.
+  of them. Modem73 lost most of its frames there at 0.4 and none at 0.25.
 - **TXDELAY** in `direwolf.conf` has to cover app_rpt keying the radio.
 - **`txoffdelay`** in usbradio.conf makes the node deaf for that many 20 ms
   frames after it transmits. At 60 that's 1.2 s, long enough to miss a
