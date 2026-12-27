@@ -169,9 +169,9 @@ IAX user (`jitterbuffer = no`) helps but isn't enough by itself.
   quick reply, so packet mode uses `PACKET_TXOFFDELAY` (15).
 - **The transmit guard** (`node-guard`) allows 60 keyups a minute in these
   modes, and 57 s of transmitting in the VARA and Modem73 ones.
-- **VARA and Modem73** haven't been on the air yet. If stations hear the
-  gateway badly, try `--tx-gain` in the mode's `.env` first; if the gateway
-  misses the start of their bursts, `txoffdelay`.
+- **VARA and Modem73** have each answered one station on the air. If
+  stations hear the gateway badly, try `--tx-gain` in the mode's `.env`
+  first; if the gateway misses the start of their bursts, `txoffdelay`.
 
 ## Tests
 

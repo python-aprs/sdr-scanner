@@ -122,7 +122,7 @@ def test_select(pm, mode, tmp_path):
 
     pm.running = True
     assert pm.select(mode) == 0 and pm.did == []  # it already runs
-    assert pm.select("packet") == 0 and pm.did == [("stop", pm.TARGET)]
+    assert pm.select("packet") == 0 and pm.did == [("stop", pm.TARGET, *pm.UNITS)]
     assert pm.chosen() == "packet"
 
 

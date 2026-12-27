@@ -49,6 +49,7 @@ import time
 NODE = os.environ.get("NODE", "41759")
 PACKET_NODE = os.environ.get("PACKET_NODE", "1998")
 TARGET = "winlink-gw.target"
+UNITS = ["winlink-gw.service", "winlink-modem.service"]  # its parts
 ASTERISK = "/usr/sbin/asterisk"
 USBRADIO_CONF = os.environ.get("USBRADIO_CONF", "/etc/asterisk/usbradio.conf")
 RADIO = os.environ.get("RADIO_DEVICE", NODE)  # usbradio.conf stanza
@@ -243,7 +244,10 @@ def select(mode):
         print(f"packet-mode: {mode}: {e}", file=sys.stderr)
         return 1
     if active() and chosen() != mode:
-        systemctl("stop", TARGET)
+        # With the units named, this returns once they have stopped too. The
+        # modem stops after the gateway, and a start before then would cancel
+        # its stop and leave the old modem running.
+        systemctl("stop", TARGET, *UNITS)
     os.makedirs(os.path.dirname(CHOSEN), exist_ok=True)
     with open(CHOSEN, "w") as f:
         f.write(text)
