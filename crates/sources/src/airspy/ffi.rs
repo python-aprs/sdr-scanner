@@ -280,7 +280,7 @@ impl Airspy {
         handle.set_gain(cfg.gain)?;
 
         let info = SourceInfo {
-            sample_rate: cfg.sample_rate,
+            sample_rate: cfg.stream_rate(),
             center_freq: cfg.center_hz,
             start_time: None,
             total_samples: None,
@@ -289,7 +289,7 @@ impl Airspy {
         let (producer, mut source) = ring(blocks, block_len, info);
         let events = Arc::new(AirspyEvents::default());
         let ctx = Box::into_raw(Box::new(Context {
-            stream: StreamState::new(producer, block_len, events.clone()),
+            stream: StreamState::new(producer, block_len, events.clone()).halving(cfg.halve),
         }));
         let t0 = SystemTime::now();
         // SAFETY: ctx stays alive until Drop, after stop_rx (or is freed
@@ -303,7 +303,7 @@ impl Airspy {
             )));
         }
         source.set_info(SourceInfo {
-            sample_rate: cfg.sample_rate,
+            sample_rate: cfg.stream_rate(),
             center_freq: cfg.center_hz,
             start_time: Some(t0),
             total_samples: None,

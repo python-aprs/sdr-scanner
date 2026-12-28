@@ -20,10 +20,12 @@
 
 #[cfg(feature = "airspy")]
 mod ffi;
+mod halve;
 #[cfg(feature = "airspy")]
 pub use ffi::{Airspy, list_devices};
 
 use crate::RingProducer;
+use halve::Halver;
 use num_complex::Complex32;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -132,6 +134,9 @@ pub struct AirspyConfig {
     /// Pack 12-bit samples on the USB link (less USB bandwidth, a little more
     /// CPU). Off by default.
     pub packing: bool,
+    /// Filter the stream down to half `sample_rate` before the scanner sees
+    /// it: 5 MS/s from an R2, for computers that cannot scan 10.
+    pub halve: bool,
 }
 
 impl Default for AirspyConfig {
@@ -144,6 +149,7 @@ impl Default for AirspyConfig {
             ppm: 0.0,
             bias_t: false,
             packing: false,
+            halve: false,
         }
     }
 }
@@ -170,6 +176,15 @@ impl AirspyConfig {
             ));
         }
         self.gain.validate()
+    }
+
+    /// Samples per second the scanner gets.
+    pub fn stream_rate(&self) -> f64 {
+        if self.halve {
+            self.sample_rate / 2.0
+        } else {
+            self.sample_rate
+        }
     }
 
     /// The frequency to ask the tuner for so that it lands on `center_hz`
@@ -212,7 +227,8 @@ impl DeviceInfo {
     }
 }
 
-/// What the stream reports, readable from any thread.
+/// What the stream reports, readable from any thread. Samples are counted at
+/// the rate the scanner gets them.
 #[derive(Debug, Default)]
 pub struct AirspyEvents {
     pub callbacks: AtomicU64,
@@ -244,6 +260,11 @@ pub struct StreamState {
     pending: Vec<Complex32>,
     block_len: usize,
     events: std::sync::Arc<AirspyEvents>,
+    /// The filter, its output, and an odd dropped sample not yet counted,
+    /// when halving the rate.
+    halver: Option<Halver>,
+    halved: Vec<Complex32>,
+    odd_drop: u64,
 }
 
 impl StreamState {
@@ -257,11 +278,34 @@ impl StreamState {
             pending: Vec::with_capacity(block_len),
             block_len,
             events,
+            halver: None,
+            halved: Vec::new(),
+            odd_drop: 0,
         }
+    }
+
+    /// Deliver every second sample, low-pass filtered (see
+    /// [`AirspyConfig::halve`]).
+    pub fn halving(mut self, on: bool) -> Self {
+        self.halver = on.then(Halver::default);
+        self
     }
 
     /// Handle one transfer: `dropped` samples were lost just before these.
     pub fn on_samples(&mut self, samples: &[Complex32], dropped: u64) {
+        let Some(h) = &mut self.halver else {
+            return self.deliver(samples, dropped);
+        };
+        let mut halved = std::mem::take(&mut self.halved);
+        halved.clear();
+        h.process(samples, &mut halved);
+        let lost = dropped + self.odd_drop;
+        self.odd_drop = lost % 2;
+        self.deliver(&halved, lost / 2);
+        self.halved = halved;
+    }
+
+    fn deliver(&mut self, samples: &[Complex32], dropped: u64) {
         self.events.callbacks.fetch_add(1, Ordering::Relaxed);
         self.events
             .samples_received
@@ -445,5 +489,28 @@ mod tests {
         assert!(got[1000..].iter().all(|v| v.re == 1.0));
         assert_eq!(c.stats().samples_dropped, 400);
         assert!(events.summary().unwrap().contains("400 samples dropped"));
+    }
+
+    #[test]
+    fn halving_halves_samples_and_drops() {
+        let (p, mut c) = ring(16, 1000, info());
+        let events = Arc::new(AirspyEvents::default());
+        let mut st = StreamState::new(p, 1000, events.clone()).halving(true);
+        let ones = vec![Complex32::new(1.0, 0.0); 1000];
+        st.on_samples(&ones, 0);
+        // Two odd drops make one whole output sample between them.
+        st.on_samples(&ones, 401);
+        st.on_samples(&ones, 401);
+        st.close();
+        assert_eq!(drain(&mut c).len(), 1500 + 401);
+        assert_eq!(c.stats().samples_dropped, 401);
+        assert_eq!(events.samples_received.load(Ordering::Relaxed), 1500);
+    }
+
+    #[test]
+    fn stream_rate_follows_halve() {
+        let c = AirspyConfig::default();
+        assert_eq!(c.stream_rate(), 10e6);
+        assert_eq!(AirspyConfig { halve: true, ..c }.stream_rate(), 5e6);
     }
 }
