@@ -38,8 +38,6 @@ def start_modem(mode: str, program: str, call: str, log, node: int, listen: int)
     text = re.sub(r"\b(8300|8001)\b", str(port), text)
     text = re.sub(r"/opt/winlink-gw/bin/\S+", program, text)
     env = dict(x.split("=", 1) for x in text.splitlines() if not x.startswith("#"))
-    if mode == "vara" and call == GW:  # as packet-mode adds
-        env["MODEM_ARGS"] = f"--cw-id {call} " + env["MODEM_ARGS"]
     args = env["MODEM_ARGS"].replace("--rx-feed 127.0.0.1:34002 ", "").split()
     cmd = [sys.executable, "-m", "winlink_gw.modem"]
     cmd += ["--listen", f"127.0.0.1:{listen}", "--node", f"127.0.0.1:{node}", *args]

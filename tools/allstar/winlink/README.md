@@ -154,13 +154,9 @@ same way as the tones. What somebody asks for, such as a report or `*711` for
 the ID, is still heard. People who talk on the node in these modes have to
 identify it themselves.
 
-The gateway identifies its own transmissions:
-
-- **Packet, Modem73:** every frame has its callsign.
-- **VARA:** only the greeting at the start of a session has it, and VARA FM has
-  no ID of its own. So `packet-mode` gives winlink-modem `--cw-id`, which sends
-  the callsign in Morse (3 s) 20 s after a session, and every 9 minutes in a
-  longer one. There it costs the session a repeat or two.
+The node adds no ID to any data mode: that is up to the protocol and the
+stations that use it. Packet and Modem73 frames have the gateway's callsign;
+VARA FM sends it only in the greeting.
 
 If the machine goes down in one of these modes, the next start of Asterisk
 puts the normal settings back first (`packet-mode restore`, in

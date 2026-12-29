@@ -14,7 +14,7 @@
 [[news]]
 date = "2026-12-28"
 title = "A quiet node in gateway mode"
-text = "While the AllStar node is a Winlink gateway it no longer sends its ID or reads out links over the packets. It says which mode is active and its ID once, at the start. With VARA it also sends the gateway’s callsign in Morse after each session."
+text = "While the AllStar node is a Winlink gateway it no longer sends its ID or reads out links over the packets. It says which mode is active and its ID once, at the start."
 prs = [106]
 help = "winlink"
 

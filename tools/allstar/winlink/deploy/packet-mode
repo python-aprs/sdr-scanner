@@ -33,10 +33,9 @@ In all of them the radio channel (chan_usbradio) also changes:
 
 And the node (app_rpt) keeps quiet, so it doesn't talk over the modem: no IDs
 (`idtime = 0`) and no announcements such as links (`telemdefault = 0`). It says
-"<mode> gateway active" and its ID once, when the mode starts. After that the
-gateway's own transmissions carry its callsign; VARA's don't all, so there
-winlink-modem adds a CW ID (--cw-id). Reports that somebody asks for, and the
-ID with *711, are still heard.
+"<mode> gateway active" and its ID once, when the mode starts. After that,
+identifying is up to the mode's protocol and the stations that use it. Reports
+that somebody asks for, and the ID with *711, are still heard.
 
 chan_usbradio has no command that changes the transmit tone of a running
 channel, nor app_rpt one for the IDs, so these are written into the node's
@@ -71,7 +70,6 @@ SWITCH_UNIT = "packet-mode-switch"
 CHOSEN = "/run/packet-mode/env"  # MODE=, and the units' MODEM_ARGS and GW_ARGS
 MODES_DIR = "/etc/winlink-gw"
 MODES = {"packet": "Packet", "vara": "Vara", "modem73": "Modem 73"}  # as spoken
-NEED_CW_ID = {"vara"}  # its bursts don't carry the callsign, only the greeting
 PACKET_SETTINGS = {
     "rxctcssoverride": "yes",
     "txctcssdefault": PACKET_TONE,
@@ -263,8 +261,6 @@ def mode_env(mode):
         raise ValueError("no GW_CALL in the gateway's env")
     with open(f"{MODES_DIR}/{mode}.env") as f:
         text += f.read().replace("@call@", call.group(1))
-    if mode in NEED_CW_ID:
-        text = text.replace("MODEM_ARGS=", f"MODEM_ARGS=--cw-id {call.group(1)} ", 1)
     program = re.search(r"^MODEM_ARGS=.* -- (\S+)", text, re.M)
     if program is None or not os.access(program.group(1), os.X_OK):
         raise ValueError(f"{program.group(1) if program else 'the modem'} isn't installed")

@@ -376,11 +376,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--rx-buffer", type=float, default=0.14, help="TCP modem: seconds of delay")
     p.add_argument("--tx-lead", type=float, default=0.1, help="TCP modem: silence before audio")
     p.add_argument("--tx-tail", type=float, default=0.2, help="TCP modem: silence after audio")
-    p.add_argument(
-        "--cw-id",
-        metavar="CALL",
-        help="TCP modem: identify in CW after a session, and every 9 minutes in a long one",
-    )
     p.add_argument("--direwolf", default="direwolf")
     p.add_argument("--rate", type=int, default=24000, help="Dire Wolf's ARATE, a multiple of 8000")
     p.add_argument("--listen", default="127.0.0.1:34001", help="UDP address the node sends to")
@@ -411,8 +406,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         p.error("give either --direwolf-conf or --audio-listen")
     if bool(args.command) != bool(args.audio_listen):
         p.error("--audio-listen goes with a modem command after --")
-    if args.cw_id and not args.audio_listen:
-        p.error("--cw-id goes with --audio-listen")
     if args.rate % NODE_RATE:
         p.error("--rate must be a multiple of 8000")
     return args
