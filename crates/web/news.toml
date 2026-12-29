@@ -15,7 +15,7 @@
 date = "2026-12-28"
 title = "New numbers for node commands"
 text = "The Node page groups the AllStar node’s commands, and many have new numbers over the air. Reports are *731 network, *732 scanner and *733 phone. After a one-time code, 81 is packet mode, 82 VARA FM and 83 Modem73, and *80 turns any of them off. The voice assistant is *91 on and *90 off. After a code, 95 is echo mode, and 6 and a digit is the phone patch."
-prs = [0]
+prs = [105]
 help = "codes"
 
 [[news]]
