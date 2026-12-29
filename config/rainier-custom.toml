@@ -40,8 +40,8 @@ priority = true
 # Commercial traffic, by ear.
 [[profiles.rainier-70cm.channels]]
 freq  = "442.1750 MHz"
-name  = "WQCK653 (commercial DMR)"
-notes = "Sounds like commercial traffic, unexpected in an amateur band. Morse ID WQCK653, put together from partial decodes. DMR, color code 1, talkgroup 3. W7BO Woodland, WA is coordinated here (WWARA list, 114.8 Hz) but has not been heard."
+name  = "Commercial DMR"
+notes = "Sounds like commercial traffic, unexpected in an amateur band. DMR, color code 1, talkgroup 3; may be leaking in from outside the band. The Morse ID WQCK653 in some FM recordings here is also heard on 441.150, 441.2625, 441.3375, 441.525 and 446.850, so it does not say whose this is. W7BO Woodland, WA is coordinated here (WWARA list, 114.8 Hz) but has not been heard."
 
 [[profiles.rainier-70cm.channels]]
 freq  = "442.4375 MHz"
