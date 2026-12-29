@@ -11,6 +11,8 @@
 #             of any length, or X for one digit
 #   open      the node also takes it without a code, as *<dtmf>
 #   arg       what that number is; {N} stands for it
+#   choices   a program that lists what the number can be, one a line: the number
+#             and what it stands for
 #   confirm   ask first on the web
 #   say       how the voice assistant puts it, where the label won't do
 #   heard     it is heard on the air for itself, so the assistant says nothing
@@ -195,4 +197,5 @@ group = "Phone"
 detail = "Call a speed dial through the site's phone. Over the air only"
 dtmf = "6X"
 arg = "Speed dial"
+choices = ["/usr/local/bin/node-ctl", "speed-dials"]
 dialplan = "patch {N}"

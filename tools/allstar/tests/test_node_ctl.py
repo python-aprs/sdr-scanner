@@ -114,3 +114,27 @@ def test_parrot_waits_for_the_call_to_end(ctl, monkeypatch):
     monkeypatch.setattr(ctl.time, "sleep", lambda s: None)
     ctl.parrot("41759")
     assert ran == ["rpt xnode 41759"] * 3 + ["rpt cmd 41759 cop 55"]
+
+
+def test_speed_dials_are_named_by_their_comments(ctl, tmp_path, monkeypatch, capsys):
+    conf = tmp_path / "phone-patch.conf"
+    conf.write_text(
+        """[phone-patch]
+exten => 2,1,Goto(phone-patch-dial,2065550101,1)
+exten => 1,1,Goto(phone-patch-dial,2065550100,1)       ; Weather line
+;exten => 3,1,Goto(phone-patch-dial,2065550103,1)      ; off
+exten => _X,1,Playback(pbx-invalid)                    ; digit not assigned
+ same => n,Hangup()
+[other]
+exten => 4,1,Hangup()
+"""
+    )
+    ctl.PHONE_PATCH = str(conf)
+    monkeypatch.setattr("sys.argv", ["node-ctl", "speed-dials"])
+    assert ctl.main() == 0
+    assert capsys.readouterr().out == "1 Weather line\n2 2065550101\n"
+
+
+def test_the_shipped_example_has_a_speed_dial(ctl):
+    text = (HERE / "phone-patch/phone-patch.conf").read_text()
+    assert ctl.speed_dials(text) == [("1", "example number")]

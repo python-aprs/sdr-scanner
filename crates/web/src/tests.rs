@@ -2734,6 +2734,7 @@ async fn node_commands_need_their_own_permission() {
         label = "Patch"
         dtmf = "6X"
         arg = "Speed dial"
+        choices = ["/bin/sh", "-c", "echo '1 Weather line'; echo '22 no'; echo 3"]
         dialplan = "patch {{N}}"
         "#,
         out.display()
@@ -2799,14 +2800,12 @@ async fn node_commands_need_their_own_permission() {
         },
     )
     .unwrap();
+    let all = list(sam.clone().unwrap().0).await.json();
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    assert_eq!(all[0]["choices"], serde_json::Value::Null);
     assert_eq!(
-        list(sam.clone().unwrap().0)
-            .await
-            .json()
-            .as_array()
-            .unwrap()
-            .len(),
-        3
+        all[2]["choices"],
+        serde_json::json!([["1", "Weather line"]])
     );
     let r = send(&state, give(sam.clone(), "fail", n(""))).await;
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);

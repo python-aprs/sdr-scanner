@@ -35,6 +35,10 @@ pub struct Command {
     pub open: bool,
     /// What the number is, for a command that takes one: "Node number".
     pub arg: Option<String>,
+    /// A program that lists what the number can be, one a line: the number, a
+    /// space, what it stands for. Shown to those who may give the command.
+    #[serde(default)]
+    pub choices: Vec<String>,
     /// An app_rpt function, as in rpt.conf: `ilink,3`. The number, if it
     /// takes one, goes to it.
     pub rpt: Option<String>,
@@ -102,7 +106,7 @@ impl Command {
         self.arg.is_some()
     }
 
-    fn arg_ok(&self, arg: &str) -> bool {
+    pub(super) fn arg_ok(&self, arg: &str) -> bool {
         let one = self.dtmf.as_ref().is_some_and(|d| d.ends_with('X'));
         if !self.takes_arg() {
             return arg.is_empty();
@@ -173,8 +177,14 @@ impl Command {
         if self.rpt.as_ref().is_some_and(|r| !is_function(r)) {
             return bad("rpt is a function and its number, such as ilink,3");
         }
-        if self.run.first().is_some_and(|p| !p.starts_with('/')) {
+        if [&self.run, &self.choices]
+            .iter()
+            .any(|p| p.first().is_some_and(|p| !p.starts_with('/')))
+        {
             return bad("give the program's whole path");
+        }
+        if !self.choices.is_empty() && !self.takes_arg() {
+            return bad("choices are for a command with arg");
         }
         if let Some(d) = &self.dtmf {
             let stem = d.strip_suffix(['N', 'X']).unwrap_or(d);
@@ -346,6 +356,7 @@ mod tests {
             "id = \"a\"\nrun = [\"/bin/true\", \"{N}\"]",
             "id = \"a\"\nrun = [\"/bin/true\"]\ndtmf = \"3N\"",
             "id = \"a\"\nrun = [\"/bin/true\"]\ndtmf = \"3*\"",
+            "id = \"a\"\nrun = [\"/bin/true\"]\nchoices = [\"/bin/true\"]",
             "id = \"a\"\nrun = [\"/bin/true\"]\ntypo = 1",
         ] {
             assert!(one(bad).is_err(), "{bad}");

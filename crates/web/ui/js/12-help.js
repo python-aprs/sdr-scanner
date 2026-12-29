@@ -262,7 +262,7 @@ const HELP = [
       'The first digit is the kind of command:',
       { dl: [
         ['1, 2, 3', 'Unlink, listen to or link to a node: the digit, then the node number.'],
-        ['6', 'The phone.'],
+        ['6', 'The phone patch: 6, then a speed dial. **From a radio** lists the speed dials if you may use it.'],
         ['7', 'Announcements and status, such as the ID, the time and the reports.'],
         ['8', 'Data modes. `*80` turns any of them off.'],
         ['9', 'The voice assistant and echo mode. `*90` turns the assistant off.'],

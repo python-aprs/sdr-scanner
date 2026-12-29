@@ -89,11 +89,16 @@ function commandsPanel(node) {
     const mayCode = can('node.codes');
     const keyed = all.filter((c) => c.dtmf && (c.open || mayCode));
     if (keyed.length) {
-      const keys = (c) => `${c.open ? '*' : '*88 + code + '}${c.dtmf.replace(/[NX]$/, ` + ${(c.arg || '').toLowerCase()}`)}`;
+      const start = (c) => c.open ? '*' : '*88 + code + ';
+      const keys = (c) => start(c) + c.dtmf.replace(/[NX]$/, ` + ${(c.arg || '').toLowerCase()}`);
+      const pair = (key, what) => [h('dt', { class: 'mono' }, key), h('dd', {}, what)];
+      const pairs = (c) => [...pair(keys(c), c.label),
+        ...(c.choices || []).flatMap(([n, what]) => pair(start(c) + c.dtmf.replace(/[NX]$/, n), what))];
       body.append(h('details', {}, h('summary', {}, 'From a radio'),
         keyed.some((c) => !c.open) ? h('p', { class: 'muted' }, 'The code is a one-time code from ', h('a', { href: '#/account' }, 'your account'), '.') : null,
         commandGroups(keyed).flatMap(([name, list]) => [h('h3', {}, name || 'Other'),
-          h('dl', { class: 'kv' }, list.flatMap((c) => [h('dt', { class: 'mono' }, keys(c)), h('dd', {}, c.label)]))])));
+          h('dl', { class: 'kv' }, list.flatMap(pairs)),
+          list.filter((c) => c.choices && !c.choices.length).map((c) => h('p', { class: 'muted' }, `${c.label}: no ${c.arg.toLowerCase()} is set up.`))])));
     }
     el.hidden = false;
   }).catch(() => { /* none on this scanner */ });
