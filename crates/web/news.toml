@@ -15,7 +15,7 @@
 date = "2026-12-29"
 title = "The Data tab, with pictures"
 text = "Packets and FT8 are now one tab, Data, which lists everything decoded together: APRS and other packets counted between the rest, Winlink mail, FT8, and slow-scan TV pictures, which are new. Pictures are found in every FM and SSB recording a little after it ends. Old links to Packets and FT8 still work."
-prs = [0]
+prs = [108]
 help = "data"
 
 [[news]]
