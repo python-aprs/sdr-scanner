@@ -48,8 +48,7 @@ const HELP = [
         ['[Live](#/live)', 'The spectrum and waterfall, what is on the air right now, live audio and the newest recordings.'],
         ['[Recordings](#/recordings)', 'Every transmission recorded, with filters, a timeline, and conversations grouped as QSOs.'],
         ['[Nets](#/nets)', 'Scheduled nets, and what was heard each time one was due.'],
-        ['[Packets](#/packets)', 'Decoded APRS and other AX.25 packets.'],
-        ['[FT8](#/ft8)', 'FT8 messages decoded on 144.174 MHz.'],
+        ['[Data](#/data)', 'What was decoded: APRS and other packets, Winlink mail, slow-scan TV pictures and FT8.'],
         ['[Channels](#/channels)', 'Every frequency the scanner watches: repeaters, simplex channels and the grid between them.'],
         ['[Account](#/account)', 'Log in, sign up where that is open, and change your password.'],
         ['[Admin](#/admin)', 'For whoever runs the scanner: users and what they may do, storage and data use.'],
@@ -71,7 +70,7 @@ const HELP = [
         'Hover (or on a phone, press and hold, then drag) for a crosshair that reads out the frequency, the level and the signal’s peak there, and on the waterfall the time that row arrived. Times also run down the waterfall’s edge.',
         '**Click the spectrum** to open recordings on that frequency. **Click the waterfall** to open recordings on that frequency from ten minutes either side of that moment, with the call nearest the click picked out.',
         'The waterfall is kept in your browser, so it is still there after a reload or a visit to another page. A gap in its time labels is a stretch when the page wasn’t open.',
-        'Decoded packets pop up under the spectrum for a few seconds. Click one to go to [Packets](#/packets).',
+        'Decoded packets pop up under the spectrum for a few seconds. Click one to go to the [packet list](#/data?view=raw).',
       ] },
       { h: 'On the air now' },
       'One row per channel with a signal. A row stays for 5 seconds after the signal ends (its dot dims and it counts “X s ago”) so short exchanges don’t flicker. Rows are in the order they were first heard.',
@@ -149,10 +148,10 @@ const HELP = [
   {
     id: 'timeline', title: 'Timeline',
     blocks: [
-      'Above the Recordings and Packets tables, the timeline draws every call (or packet) that matches the filters: time runs across, frequency runs up, and each bar is as long as the call. Calls on different bands, such as 2 m and 70 cm, are drawn one band above the other, each on its own scale. Without a Since filter it shows the past three days.',
+      'Above the recordings and the packets, the timeline draws every call (or packet) that matches the filters: time runs across, frequency runs up, and each bar is as long as the call. Calls on different bands, such as 2 m and 70 cm, are drawn one band above the other, each on its own scale. Without a Since filter it shows the past three days.',
       { ul: [
         '**Hover** a call to see its frequency, channel, time and length at the top of the panel.',
-        '**Click** a call to play it (on Packets, to show that packet in the table). If it isn’t loaded in the table yet, the table loads the calls around it.',
+        '**Click** a call to play it (on Data, to show that packet in the table). If it isn’t loaded in the table yet, the table loads the calls around it.',
         'Where calls are too close to tell apart they merge into one mark. Click it to **zoom in** on that stretch.',
         '**Drag** across the chart to zoom to that time range. **Show all times** zooms back out.',
       ] },
@@ -201,9 +200,33 @@ const HELP = [
     ],
   },
   {
-    id: 'packets', title: 'Packets',
+    id: 'data', title: 'Data',
     blocks: [
-      'The scanner decodes 1200 baud AX.25 packets on the APRS and packet channels (such as 144.39). Each one is listed as `SOURCE>DEST,PATH:info`, newest first, and new packets appear as they arrive.',
+      'The **Data** page has everything the scanner decoded that isn’t voice. **All** lists it together, newest first. There are far more APRS packets, other packets and FT8 messages than anything else, so those are counted in one line for each stretch between two other entries. **Show packets** lists them in place.',
+      { ul: [
+        'The chart on top has a row for each kind over the last 24 hours, or the time you filter by. A brighter mark means more was heard. Click a name to go to its view.',
+        '**APRS**, **Winlink**, **Pictures** and **FT8** each show one kind. **Raw** lists every packet, those that carry Winlink mail included.',
+        'The filters stay as you go from one view to another.',
+        'Pictures are decoded from the recordings a little after they were heard, when the scanner has time. While some are waiting, the page says how many and how far behind it is.',
+      ] },
+    ],
+  },
+  {
+    id: 'pictures', title: 'Pictures (SSTV)',
+    blocks: [
+      'Slow-scan TV sends a picture as sound, over half a minute to a few minutes. The scanner looks for one in every FM and SSB recording and shows it on [Pictures](#/data?view=pictures). It reads Robot, Scottie, Martin and PD modes, among others.',
+      { ul: [
+        'Click a picture for its full size. **Play sound** plays what it was sent as.',
+        '**First 60%** means the signal ended or was lost before the picture did. The rest is left grey.',
+        'On [Recordings](#/recordings), a recording that holds a picture says so and links to it.',
+        'A picture is deleted together with its recording when space runs out, unless the recording is starred.',
+      ] },
+    ],
+  },
+  {
+    id: 'packets', title: 'APRS and packets',
+    blocks: [
+      'The scanner decodes 1200 baud AX.25 packets on the APRS and packet channels (such as 144.39). [Raw](#/data?view=raw) lists each one as `SOURCE>DEST,PATH:info`, newest first, and new packets appear as they arrive. [APRS](#/data?view=aprs) lists only those sent to everyone, without the ones two stations exchange in a connection.',
       { ul: [
         'Filter by **Channel** or frequency, **Since** and **Until**, and **Contains**: text anywhere in the packet, any case, such as a callsign. Matches are highlighted.',
         'The timeline above shows each packet as a dot. Hover for the packet, click to pick it out in the table, drag to zoom.',
@@ -215,7 +238,7 @@ const HELP = [
   {
     id: 'winlink', title: 'Winlink mail',
     blocks: [
-      'Winlink carries email over radio. Stations pass it to a gateway in numbered packets, compressed but not encrypted, so the packet list shows it as gibberish. **Winlink mail** on [Packets](#/packets?view=winlink) puts each session back together and shows the messages: who they are from and to, the subject, the text and any attachments.',
+      'Winlink carries email over radio. Stations pass it to a gateway in numbered packets, compressed but not encrypted, so the packet list shows it as gibberish. [Winlink](#/data?view=winlink) puts each session back together and shows the messages: who they are from and to, the subject, the text and any attachments.',
       { ul: [
         '**Complete** means every byte was received and the checksum is right.',
         '**First 70%** means the scanner missed a packet. The compression builds on everything before it, so a message can only be read up to the first gap. If the stations carry on with the message in a later session, what was heard there is added.',
@@ -299,7 +322,8 @@ const HELP = [
         ['DMR', 'Calls per timeslot with the calling radio id and talkgroup. Radio ids are looked up to callsigns and talkgroups to names (PNWDigital and BrandMeister).'],
         ['System Fusion (C4FM), D-STAR', 'Calls with the calling callsign.'],
         ['SSB', 'Upper and lower sideband on the SSB parts of the band. Its frequency is the suppressed carrier, as on a radio’s dial.'],
-        ['Packet (AX.25)', 'APRS and other 1200 baud packets: see [Packets](#/help?s=packets).'],
+        ['Packet (AX.25)', 'APRS and other 1200 baud packets: see [APRS and packets](#/help?s=packets).'],
+        ['SSTV', 'Slow-scan TV pictures on FM and SSB: see [Pictures](#/help?s=pictures).'],
         ['FT8', 'On 144.174: see [FT8](#/help?s=ft8).'],
       ] },
       'Steady carriers (birdies, beacons) are found and locked out automatically and show as **Spur** on Channels. Noise, interference bursts and phantom signals from nearby strong transmitters are kept out of the recordings as far as possible.',
@@ -332,6 +356,7 @@ const HELP = [
         ['Priority', 'The channel always opens, even when the scanner is already recording as many channels as it allows at once.'],
         ['Record', 'Without it, the channel plays live but nothing is kept.'],
         ['Transcribe', 'Speech to text of every recording on the channel. It costs money, so switching it on also takes the permission to ask for transcripts.'],
+        ['Wide audio', 'Recorded up to 6.8 kHz instead of 3.4, for data modes that fill the channel.'],
         ['Reset / Remove', 'Take back a lockout or priority set with its button. **Remove** clears a lockout on a frequency that isn’t a listed channel, such as an automatic spur lockout.'],
         ['Load or download the list', 'The whole list as a config file (TOML). Loading one shows what it would change first, and can add to the list, update it or replace it.'],
       ] },
@@ -343,7 +368,7 @@ const HELP = [
       { ul: [
         'A page’s filters and the selected recording or packet are in its address. Copy it from the browser or use **Copy link** next to the filters.',
         'On Recordings, tick **Autoplay** next to Copy link and the link plays the selected recording when it is opened.',
-        'Recordings and Packets remember their filters in each browser tab: leave the page and come back, and it is as you left it. **Clear** starts fresh.',
+        'Recordings and Data remember their filters in each browser tab: leave the page and come back, and it is as you left it. **Clear** starts fresh.',
         'Links from the Live page carry over what you clicked: a frequency opens its recordings, a waterfall click opens the minutes around it, a channel name opens it on Channels.',
       ] },
     ],

@@ -693,6 +693,7 @@ async fn qsos_group_the_list_a_window_at_a_time() {
         locked_out: false,
         record: true,
         transcribe: false,
+        wide_audio: false,
         pair_hz: Some(146.52e6),
         overridden: false,
         spur: false,
@@ -863,10 +864,8 @@ async fn packets_filter_and_chart() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
-async fn winlink_sessions_and_messages() {
-    let (dir, state, _, token) = setup(Public::default());
-    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+/// The Winlink session of `winlink.txt`, `after_ns` later, on 144.92.
+fn insert_winlink(ix: &Index, after_ns: i64) {
     for line in include_str!("../../core/testdata/winlink.txt").lines() {
         let (t, hex) = line.split_once(' ').unwrap();
         let raw: Vec<u8> = (0..hex.len() / 2)
@@ -875,7 +874,7 @@ async fn winlink_sessions_and_messages() {
         let f = scanner_core::afsk::Frame::parse(&raw).unwrap();
         ix.insert_packet(&scanner_store::index::PacketRow {
             id: 0,
-            time_ns: t.parse().unwrap(),
+            time_ns: t.parse::<i64>().unwrap() + after_ns,
             freq_hz: 144.92e6,
             channel: None,
             source: f.source.clone(),
@@ -887,6 +886,184 @@ async fn winlink_sessions_and_messages() {
         })
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn everything_decoded_in_one_list() {
+    let (dir, mut state, id, _) = setup(CLOSED);
+    state.time_zone = jiff::tz::TimeZone::UTC;
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    const S: i64 = 1_000_000_000;
+    const DAY: i64 = 86_400 * S;
+    // 2026-11-22 12:00 UTC.
+    let noon = 1_795_348_800 * S;
+    let aprs = |t: i64, from: &str| {
+        // Address field, then an unnumbered information frame.
+        let call = |c: &str, last: u8| -> Vec<u8> {
+            let mut b: Vec<u8> = format!("{c:<6}").bytes().map(|b| b << 1).collect();
+            b.push(0x60 | last);
+            b
+        };
+        let mut raw = [call("APRS", 0), call(from, 1)].concat();
+        raw.extend(b"\x03\xf0>hello");
+        ix.insert_packet(&scanner_store::index::PacketRow {
+            id: 0,
+            time_ns: t,
+            freq_hz: 144.39e6,
+            channel: None,
+            source: from.into(),
+            dest: "APRS".into(),
+            path: String::new(),
+            text: format!("{from}>APRS:>hello"),
+            frame: None,
+            raw,
+        })
+        .unwrap();
+    };
+    // Three packets, a picture, then three more from two stations, and mail.
+    for (t, from) in [
+        (-300, "K7ABC"),
+        (-200, "K7ABC"),
+        (-100, "K7ABC"),
+        (100, "K7ABC"),
+        (200, "N7XYZ"),
+        (300, "K7ABC"),
+    ] {
+        aprs(noon + t * S, from);
+    }
+    std::fs::write(dir.path().join("2026/11/22/a.png"), b"a picture").unwrap();
+    let picture = scanner_store::data::NewData {
+        kind: "picture",
+        mode: Some("SSTV Robot 36"),
+        start_ns: noon,
+        end_ns: noon + 36 * S,
+        file: Some(("2026/11/22/a.png", 9)),
+        ..Default::default()
+    };
+    ix.queue_decode(id, 1).unwrap();
+    ix.finish_decode(id, 1, Ok(&[picture]), 2).unwrap();
+    insert_winlink(&ix, noon + 1000 * S);
+    // And one the day before, and one long ago.
+    aprs(noon - DAY, "K7ABC");
+    aprs(noon - 30 * DAY, "K7ABC");
+
+    let (_, admin, _) = account(
+        &state,
+        "all",
+        &[
+            perm::DATA_VIEW,
+            perm::PACKETS_VIEW,
+            perm::WINLINK_VIEW,
+            perm::FT8_VIEW,
+            perm::RECORDINGS_VIEW,
+        ],
+    );
+    let (_, some, _) = account(&state, "some", &[perm::DATA_VIEW]);
+    let (_, rec, _) = account(&state, "rec", &[perm::RECORDINGS_VIEW]);
+    let fetch = async |who: &str, path: &str| {
+        let req = Request::get(format!("/api/v1{path}"))
+            .header(header::COOKIE, format!("{SESSION_COOKIE}={who}"))
+            .body(Body::empty())
+            .unwrap();
+        send(&state, req).await
+    };
+    let kinds = |v: &serde_json::Value| -> Vec<(String, i64)> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                (
+                    x["type"].as_str().unwrap().into(),
+                    x["count"].as_i64().unwrap_or(1),
+                )
+            })
+            .collect()
+    };
+    let v = fetch(&admin, "/data").await.json();
+    let want = |l: &[(&str, i64)]| -> Vec<(String, i64)> {
+        l.iter().map(|x| (x.0.to_string(), x.1)).collect()
+    };
+    // The session's own packets aren't counted a second time.
+    assert_eq!(
+        kinds(&v),
+        want(&[
+            ("winlink", 1),
+            ("aprs", 3),
+            ("data", 1),
+            ("aprs", 3),
+            ("aprs", 1)
+        ]),
+        "{v:#}"
+    );
+    assert_eq!(v["items"][1]["stations"], 2);
+    assert_eq!(v["items"][1]["freq_hz"], 144.39e6);
+    assert_eq!(v["items"][2]["recording"], id);
+    // The next page has what is older.
+    let next = v["next_before"].as_str().unwrap();
+    let v = fetch(&admin, &format!("/data?before={next}")).await.json();
+    assert_eq!(kinds(&v), want(&[("aprs", 1)]));
+    assert_eq!(v["next_before"], serde_json::Value::Null);
+    // A short page ends at its last picture or session.
+    let v = fetch(&admin, "/data?limit=1").await.json();
+    assert_eq!(kinds(&v), want(&[("winlink", 1)]));
+    let next = v["next_before"].as_str().unwrap();
+    let v = fetch(&admin, &format!("/data?limit=1&before={next}"))
+        .await
+        .json();
+    assert_eq!(kinds(&v)[..2], want(&[("aprs", 3), ("data", 1)]));
+    // Search goes through all of it.
+    let v = fetch(&admin, "/data?q=n7xyz").await.json();
+    assert_eq!(kinds(&v), want(&[("aprs", 1)]));
+    let v = fetch(&admin, "/data?q=robot").await.json();
+    assert_eq!(kinds(&v), want(&[("data", 1)]));
+
+    // Each sees their part.
+    let v = fetch(&some, "/data").await.json();
+    assert_eq!(kinds(&v), want(&[("data", 1)]));
+    assert_eq!(
+        kinds(&fetch(&some, "/data?kind=picture").await.json()).len(),
+        1
+    );
+    let url = v["items"][0]["image_url"].as_str().unwrap();
+    let r = fetch(&some, url.strip_prefix("/api/v1").unwrap()).await;
+    assert_eq!((r.status, &r.body[..]), (StatusCode::OK, &b"a picture"[..]));
+    assert_eq!(r.headers[header::CONTENT_TYPE], "image/png");
+    let at = noon / S;
+    let path = format!("/data/timeline?since={}&until={}", at - 3600, at + 3600);
+    let v = fetch(&some, &path).await.json();
+    assert_eq!(v["lanes"].as_array().unwrap().len(), 1);
+    let v = fetch(&admin, &path).await.json();
+    let lane = |k: &str| {
+        v["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["kind"] == k)
+            .unwrap()
+    };
+    let n: i64 = lane("aprs")["counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c[1].as_i64().unwrap())
+        .sum();
+    assert_eq!(n, 6);
+    assert_eq!(lane("picture")["spans"][0][0], noon / 1_000_000);
+    assert_eq!(fetch(&some, "/data/queue").await.json()["waiting"], 0);
+
+    // A recording says what it holds to those who may see that.
+    let v = fetch(&admin, &format!("/recordings/{id}")).await.json();
+    assert_eq!(v["data"]["mode"], "SSTV Robot 36");
+    let v = fetch(&rec, &format!("/recordings/{id}")).await.json();
+    assert!(v["data"].is_null());
+}
+
+#[tokio::test]
+async fn winlink_sessions_and_messages() {
+    let (dir, state, _, token) = setup(Public::default());
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    insert_winlink(&ix, 0);
     let fetch = |path: &'static str| {
         let state = state.clone();
         let token = token.clone();
@@ -1312,6 +1489,7 @@ async fn channels_and_session_report_what_the_ui_needs() {
         locked_out: false,
         record: true,
         transcribe: false,
+        wide_audio: false,
         pair_hz: None,
         overridden: false,
         spur: false,
@@ -1369,6 +1547,7 @@ async fn channel_edits_need_admin_persist_and_reach_the_scanner() {
         locked_out: false,
         record: true,
         transcribe: false,
+        wide_audio: false,
         pair_hz: None,
         overridden: false,
         spur: false,
@@ -2052,11 +2231,19 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         perm::NETS_VIEW,
         perm::PACKETS_VIEW,
         perm::FT8_VIEW,
+        perm::DATA_VIEW,
     ][..];
     let socket = &[
         perm::LIVE_VIEW,
         perm::RECORDINGS_VIEW,
         perm::PACKETS_VIEW,
+        perm::FT8_VIEW,
+        perm::DATA_VIEW,
+    ][..];
+    let data = &[
+        perm::DATA_VIEW,
+        perm::PACKETS_VIEW,
+        perm::WINLINK_VIEW,
         perm::FT8_VIEW,
     ][..];
     // Recording 99 doesn't exist, so nothing here changes anything.
@@ -2081,6 +2268,11 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         ("GET", "/recordings/99/srt", &[perm::TRANSCRIPTS_VIEW]),
         ("POST", "/transcripts", &[perm::TRANSCRIPTS_REQUEST]),
         ("POST", "/qsos/99/summary", &[perm::SUMMARIES_REQUEST]),
+        ("GET", "/data", data),
+        ("GET", "/data/timeline", data),
+        ("GET", "/data/queue", &[perm::DATA_VIEW]),
+        ("GET", "/data/99", &[perm::DATA_VIEW]),
+        ("GET", "/data/99/image", &[perm::DATA_VIEW]),
         ("GET", "/packets", &[perm::PACKETS_VIEW]),
         ("GET", "/packets/timeline", &[perm::PACKETS_VIEW]),
         ("GET", "/winlink", &[perm::WINLINK_VIEW]),

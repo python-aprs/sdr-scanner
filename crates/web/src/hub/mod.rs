@@ -153,21 +153,48 @@ impl Site {
             .ok_or_else(|| unavailable(format!("{} isn't connected at the moment", self.name)))
     }
 
-    /// Fetch a recording's audio unless it is here already.
-    async fn fetch(&self, id: i64, format: Option<&str>) -> Result<(), ApiError> {
+    /// Something from the copy of the site's index.
+    async fn look_up<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Index) -> Result<T, scanner_store::index::IndexError> + Send + 'static,
+    ) -> Result<T, ApiError> {
         let index = self.dir.join("index.sqlite");
-        let row = blocking(move || {
+        blocking(move || {
             let ix = Index::open_reader(&index)
                 .map_err(|_| unavailable("nothing copied from this site yet"))?;
-            ix.get(id).map_err(db_err)
+            f(&ix).map_err(db_err)
         })
-        .await?;
+        .await
+    }
+
+    /// Fetch a decoded picture unless it is here already.
+    async fn fetch_picture(&self, id: i64) -> Result<(), ApiError> {
+        let row = self.look_up(move |ix| ix.data_by_id(id)).await?;
+        match row.and_then(|d| d.file_path) {
+            Some(path) if inside(&path) => {
+                self.fetch_file(&path, &format!("data/{id}/image")).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Fetch a recording's audio unless it is here already.
+    async fn fetch(&self, id: i64, format: Option<&str>) -> Result<(), ApiError> {
+        let row = self.look_up(move |ix| ix.get(id)).await?;
         // What isn't there gets its answer from the copy.
         let Some(row) = row else { return Ok(()) };
         let Ok((path, _)) = audio_file(&row, format) else {
             return Ok(());
         };
-        let to = self.dir.join(&path);
+        let query = format.map(|f| format!("?format={f}")).unwrap_or_default();
+        self.fetch_file(&path, &format!("recordings/{id}/audio{query}"))
+            .await
+    }
+
+    /// Fetch the file kept at `path` in the site's recordings folder from
+    /// the site's route `from`, unless it is here already.
+    async fn fetch_file(&self, path: &str, from: &str) -> Result<(), ApiError> {
+        let to = self.dir.join(path);
         let here = async || tokio::fs::try_exists(&to).await.unwrap_or(false);
         if here().await {
             return Ok(());
@@ -179,22 +206,16 @@ impl Site {
         }
         let link = self.link().ok_or_else(|| {
             unavailable(format!(
-                "{} isn't connected, and nobody played this here before",
+                "{} isn't connected, and nobody opened this here before",
                 self.name
             ))
         })?;
-        let query = format.map(|f| format!("?format={f}")).unwrap_or_default();
-        let audio = ask(
-            &link,
-            Method::GET,
-            &format!("recordings/{id}/audio{query}"),
-            Body::empty(),
-        )
-        .await
-        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.into()))?;
+        let data = ask(&link, Method::GET, from, Body::empty())
+            .await
+            .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.into()))?;
         let dir = self.dir.clone();
         blocking(move || {
-            keep(&dir, &to, &audio).map_err(|e| {
+            keep(&dir, &to, &data).map_err(|e| {
                 eprintln!("hub: keeping {}: {e}", to.display());
                 ApiError(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -455,10 +476,15 @@ async fn share_accounts(s: &AppState, site: &Site, link: &Link) {
 /// Routes answered from the copy of the index.
 fn from_copy(method: &Method, path: &str) -> bool {
     let first = path.split('/').next().unwrap_or("");
+    // The queue isn't copied.
+    if path == "data/queue" {
+        return false;
+    }
     method == Method::GET
         && [
             "recordings",
             "qsos",
+            "data",
             "packets",
             "winlink",
             "ft8",
@@ -526,6 +552,17 @@ pub(crate) async fn at_site(
                 .ok()
                 .and_then(|q| q.0.format);
             site.fetch(id, format.as_deref()).await?;
+        }
+        if let Some(id) = path
+            .strip_prefix("data/")
+            .and_then(|p| p.strip_suffix("/image"))
+            .and_then(|id| id.parse().ok())
+        {
+            caller.require(perm::DATA_VIEW)?;
+            if s.egress_level(caller.class) == egress::Level::Spent {
+                return Err(budget_spent());
+            }
+            site.fetch_picture(id).await?;
         }
         // A request of its own: this one has the outer route's parameters.
         let (parts, body) = req.into_parts();
@@ -656,6 +693,7 @@ pub(crate) async fn list_sites(
         perm::RECORDINGS_VIEW,
         perm::PACKETS_VIEW,
         perm::FT8_VIEW,
+        perm::DATA_VIEW,
         perm::NODE_VIEW,
         perm::ADMIN_SITES,
     ])?;

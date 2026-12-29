@@ -34,6 +34,7 @@ const TABLES: &[(&str, &str)] = &[
     ("qso_summaries", "qso_id"),
     ("packets", "id"),
     ("ft8", "id"),
+    ("data", "id"),
 ];
 
 /// Most rows in one [`Changes`].
@@ -310,6 +311,14 @@ impl Index {
                         out.deleted.extend(opus);
                         out.deleted.push(wav);
                     }
+                }
+                if *t == "data" {
+                    let file: Option<Option<String>> = tx
+                        .query_row("SELECT file_path FROM data WHERE id = ?1", [id], |r| {
+                            r.get(0)
+                        })
+                        .optional()?;
+                    out.deleted.extend(file.flatten().filter(|f| !f.is_empty()));
                 }
                 tx.execute(&format!("DELETE FROM {t} WHERE {key} = ?1"), [id])?;
             }

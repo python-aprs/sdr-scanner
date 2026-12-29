@@ -15,7 +15,7 @@ mod channel;
 use crate::afsk::Frame;
 use crate::channelizer::{Analyzer, BankParams, Block, FilterBank, ForwardFft};
 use crate::clock::SampleClock;
-use crate::config::{Mode, Slot, SlotOrigin};
+use crate::config::{Mode, Slot, SlotOrigin, WIDE_AUDIO_RATE};
 use crate::demod;
 use crate::demod::CallInfo;
 use crate::detector::{Detector, DetectorParams, Event, SlotState};
@@ -104,6 +104,20 @@ impl Default for ScannerConfig {
             grid_tune_step: 2500.0,
             ssb_tune_step: 100.0,
             auto_detect: true,
+        }
+    }
+}
+
+impl ScannerConfig {
+    /// These settings with what `slot` has of its own.
+    fn for_slot(&self, slot: &Slot) -> std::borrow::Cow<'_, ScannerConfig> {
+        if slot.wide_audio && slot.mode == Mode::Nbfm && self.audio_rate < WIDE_AUDIO_RATE {
+            std::borrow::Cow::Owned(ScannerConfig {
+                audio_rate: WIDE_AUDIO_RATE,
+                ..self.clone()
+            })
+        } else {
+            std::borrow::Cow::Borrowed(self)
         }
     }
 }
@@ -459,17 +473,16 @@ impl Scanner {
         match (on, self.live.is_some()) {
             (true, false) => {
                 // Join transmissions already open at their newest audio.
-                let rate = self.cfg.audio_rate;
                 let mut live = Vec::new();
                 for c in self.chains.iter_mut().filter(|c| c.records_audio()) {
                     live.push(LiveAudio::Start {
                         id: c.id,
                         freq: c.tuned.freq,
                         priority: c.tuned.priority,
-                        audio_rate: rate,
+                        audio_rate: c.audio_rate,
                     });
                     c.live_sent =
-                        Some(c.emitted + c.pending.len().saturating_sub(rate as usize / 5));
+                        Some(c.emitted + c.pending.len().saturating_sub(c.audio_rate as usize / 5));
                 }
                 self.live = Some(live);
             }
@@ -492,14 +505,13 @@ impl Scanner {
 
     fn feed_live(&mut self) {
         let Some(live) = &mut self.live else { return };
-        let rate = self.cfg.audio_rate;
         for c in self.chains.iter_mut().filter(|c| c.records_audio()) {
             let sent = *c.live_sent.get_or_insert_with(|| {
                 live.push(LiveAudio::Start {
                     id: c.id,
                     freq: c.tuned.freq,
                     priority: c.tuned.priority,
-                    audio_rate: rate,
+                    audio_rate: c.audio_rate,
                 });
                 // Opened while live audio is on: from its first sample.
                 c.emitted
@@ -804,7 +816,7 @@ impl Scanner {
         // Confirm transmissions that passed the minimum length, and stream
         // audio that can no longer be trimmed away by a close.
         let block_secs = self.bank.params().block_secs();
-        let holdback = self.holdback();
+        let holdback = self.holdback_secs();
         let min_blocks = (self.cfg.min_len / block_secs).ceil() as u64;
         let preroll = self.detector.signal_offset_blocks();
         let mut emit = Emit {
@@ -836,16 +848,12 @@ impl Scanner {
                         && c.demod.played_secs() >= self.cfg.min_len
                     {
                         c.confirmed = true;
-                        out.push(Output::Open(Self::tx_start(
-                            &self.clock,
-                            c,
-                            self.cfg.audio_rate,
-                        )));
+                        out.push(Output::Open(Self::tx_start(&self.clock, c)));
                     }
                 }
             }
             if c.confirmed {
-                c.drain_ready(holdback, out);
+                c.drain_ready((holdback * c.audio_rate as f64).ceil() as usize, out);
             }
         }
         self.stats.max_concurrent = self.stats.max_concurrent.max(self.chains.len());
@@ -889,19 +897,18 @@ impl Scanner {
     }
 
     /// Audio held back so that a close can trim the hang time.
-    fn holdback(&self) -> usize {
-        let hang = self.detector.hang_blocks() as f64 * self.bank.params().block_secs();
-        ((hang + 0.1) * self.cfg.audio_rate as f64).ceil() as usize
+    fn holdback_secs(&self) -> f64 {
+        self.detector.hang_blocks() as f64 * self.bank.params().block_secs() + 0.1
     }
 
-    fn tx_start(clock: &SampleClock, c: &Channel, audio_rate: u32) -> TxStart {
+    fn tx_start(clock: &SampleClock, c: &Channel) -> TxStart {
         let s = c.audio_t0.max(0) as u64;
         TxStart {
             id: c.id,
             slot: c.tuned.clone(),
             start_sample: s,
             start_time: clock.time_at(s),
-            audio_rate,
+            audio_rate: c.audio_rate,
         }
     }
 
@@ -964,7 +971,8 @@ impl Scanner {
                     return;
                 }
                 let ex = self.bank.extractor(offset, ws.slot.bandwidth);
-                let Some(dm) = demod::build(&ws.slot, ex.output_rate(), &self.cfg) else {
+                let cfg = self.cfg.for_slot(&ws.slot);
+                let Some(dm) = demod::build(&ws.slot, ex.output_rate(), &cfg) else {
                     // `supports` said yes above.
                     unreachable!("no demodulator for {:?}", ws.slot.mode);
                 };
@@ -978,7 +986,8 @@ impl Scanner {
                     Some(b) => b.first_sample as i64 - (self.bank.params().overlap() / 2) as i64,
                     None => 0,
                 };
-                let mut c = Channel::new(self.next_id, slot, tuned, ex, dm, audio_t0);
+                let mut c =
+                    Channel::new(self.next_id, slot, tuned, ex, dm, cfg.audio_rate, audio_t0);
                 self.next_id += 1;
                 let close = self.cfg.detector.close_db;
                 for (b, snrs) in self
@@ -1024,16 +1033,12 @@ impl Scanner {
                     return;
                 }
                 if !c.confirmed {
-                    out.push(Output::Open(Self::tx_start(
-                        &self.clock,
-                        &c,
-                        self.cfg.audio_rate,
-                    )));
+                    out.push(Output::Open(Self::tx_start(&self.clock, &c)));
                 }
                 // Keep audio up to the end of the signal plus the tail.
                 let keep_until = end_sample as f64 + self.cfg.tail * p.sample_rate;
                 let keep_audio = ((keep_until - c.audio_t0 as f64) / p.sample_rate
-                    * self.cfg.audio_rate as f64)
+                    * c.audio_rate as f64)
                     .max(0.0) as usize;
                 c.flush();
                 // A transmission that went from FM to digital within the
@@ -1225,6 +1230,7 @@ mod tests {
             locked_out: false,
             record: true,
             transcribe: false,
+            wide_audio: false,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
@@ -1454,6 +1460,38 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_audio_slot_records_past_the_voice_band() {
+        // 5 kHz is above what 8 kHz audio can hold.
+        let x = scene(
+            3.0,
+            &[(-200e3, 5000.0, 0.5, 2.5), (300e3, 5000.0, 0.5, 2.5)],
+        );
+        let wide = Slot {
+            wide_audio: true,
+            ..slot(-200e3)
+        };
+        let (out, _) = collect(&x, &[wide, slot(300e3)], ScannerConfig::default());
+        let mut seen = 0;
+        for o in &out {
+            let Output::Open(s) = o else { continue };
+            seen += 1;
+            let audio = audio_of(&out, s.id);
+            let rate = s.audio_rate as f64;
+            let len = audio.len() as f64 / rate;
+            assert!((2.1..2.6).contains(&len), "{len} s at {rate}");
+            if !s.slot.wide_audio {
+                assert_eq!(s.audio_rate, 8000);
+                continue;
+            }
+            assert_eq!(s.audio_rate, 16_000);
+            let mid = &audio[rate as usize..(1.8 * rate) as usize];
+            let zc = mid.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
+            assert!((zc / 0.8 - 5000.0).abs() < 20.0, "tone {}", zc / 0.8);
+        }
+        assert_eq!(seen, 2);
+    }
+
+    #[test]
     fn light_and_full_deviation_record_at_the_same_level() {
         // A handheld's voice can deviate ~300 Hz where a repeater's reaches
         // 3 kHz: 20 dB apart with a fixed gain, level with the AGC.
@@ -1634,6 +1672,25 @@ mod tests {
         }
         s.finish(&mut out);
         (out, s.stats())
+    }
+
+    #[test]
+    fn a_shared_channel_on_the_air_goes_by_the_tone_heard() {
+        let mut s = slot(100e3);
+        s.name = Some("First".into());
+        s.sites = [("First", 82.5), ("Second", 103.5)]
+            .map(|(name, t)| crate::config::SlotSite {
+                name: name.into(),
+                tone: Some(crate::tone::Tone::Ctcss(t)),
+            })
+            .into();
+        let x = scene_dev(4.0, &[(100e3, 103.5, 0.3, 3.9)], 600.0);
+        let mut names = Vec::new();
+        for at in [0.8, 3.5] {
+            let plan = [s.clone()];
+            collect_with_edit(&x, &plan, at, |s, _| names.push(s.active()[0].4.clone()));
+        }
+        assert_eq!(names, [None, Some("Second".to_string())]);
     }
 
     fn closes(out: &[Output]) -> Vec<&TxEnd> {
@@ -2059,7 +2116,7 @@ mod tests {
                 if let Some((off, on)) = lock {
                     let t = (i * 25_000) as f64 / fs;
                     let locked = t >= off && t < on;
-                    sc.set_slot_flags(dial, !locked, false, &mut out);
+                    sc.set_slot_flags(dial, locked, false, &mut out);
                 }
                 sc.push(c, &mut out);
             }

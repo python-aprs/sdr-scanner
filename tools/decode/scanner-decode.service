@@ -1,0 +1,23 @@
+# Looks through new recordings for data (`scanner decode`). It runs next to
+# the scanner and gives way to it in everything. See docs/DEVELOPMENT.md,
+# "Data".
+#
+# Set User and the two paths to those of the scanner's own unit, copy this to
+# /etc/systemd/system, and give the scanner's `serve` the option --decode.
+[Unit]
+Description=Decode data from the scanner's recordings
+After=sdr-scanner.service
+
+[Service]
+User=scanner
+ExecStart=/home/scanner/sdr-scanner/target/release/scanner decode --out /home/scanner/out
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=idle
+# One recording at a time: a long one takes about 100 MB.
+MemoryMax=400M
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

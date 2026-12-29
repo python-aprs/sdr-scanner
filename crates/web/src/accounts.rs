@@ -112,6 +112,14 @@ INSERT OR IGNORE INTO user_perms (user_id, perm)
     SELECT user_id, 'nets.view' FROM user_perms WHERE perm = 'recordings.view';
 ";
 
+/// Pictures and the like are worked out from the recordings too.
+pub(crate) const DATA_VIEW: &str = "
+INSERT OR IGNORE INTO group_perms (group_id, perm)
+    SELECT group_id, 'data.view' FROM group_perms WHERE perm = 'recordings.view';
+INSERT OR IGNORE INTO user_perms (user_id, perm)
+    SELECT user_id, 'data.view' FROM user_perms WHERE perm = 'recordings.view';
+";
+
 /// The voice assistant's group. Someone's own of that name becomes it.
 pub(crate) const ASSISTANT_GROUP: &str = "
 INSERT INTO groups (name, description)

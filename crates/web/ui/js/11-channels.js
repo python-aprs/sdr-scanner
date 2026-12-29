@@ -129,6 +129,7 @@ function channelBadges(c, onAirNow) {
     c.locked_out ? h('span', { class: 'badge lock' }, 'Locked out') : null,
     c.record === false ? h('span', { class: 'badge', title: 'Plays live, but isn’t recorded' }, 'Live only') : null,
     c.transcribe ? h('span', { class: 'badge', title: 'Each recording is transcribed' }, 'Transcribed') : null,
+    c.wide_audio ? h('span', { class: 'badge', title: 'Recorded up to 6.8 kHz instead of 3.4, for data modes that need it' }, 'Wide audio') : null,
     c.unwatched ? h('span', { class: 'badge', title: 'In the list, but the scanner isn’t watching it: it is in a range that is never recorded, or outside what the receiver covers' }, 'Not watched') : null,
     c.spur ? h('span', { class: 'badge', title: 'Locked out automatically: a carrier that stayed on with a steady level, like a birdie or a beacon. Reset or Remove to unlock.' }, 'Spur') : null,
     c.overridden && !c.spur ? h('span', { class: 'badge', title: 'Lock out or Priority was set with its button; Reset goes back to what the channel list says' }, 'Overridden') : null,
@@ -311,7 +312,7 @@ const entryTitle = (e) => (e.kind === 'lockout' ? `${e.start}${e.stop ? ` to ${e
 const FIELD_NAMES = {
   kind: 'Type', name: 'Name', freq: 'Frequency', output: 'Output', offset: 'Offset', tone: 'Tone', dcs: 'DCS', sites: 'Repeaters sharing it',
   notes: 'Notes', call: 'Callsign', location: 'Location', monitor_input: 'Input watched', bandwidth: 'Bandwidth', deviation: 'Deviation',
-  mode: 'Mode', locked_out: 'Locked out', priority: 'Priority', record: 'Recorded', transcribe: 'Transcribed', source: 'Source', repeaterbook: 'RepeaterBook listing', modes: 'Repeater’s modes', start: 'From', stop: 'To', reason: 'Reason',
+  mode: 'Mode', locked_out: 'Locked out', priority: 'Priority', record: 'Recorded', transcribe: 'Transcribed', wide_audio: 'Wide audio', source: 'Source', repeaterbook: 'RepeaterBook listing', modes: 'Repeater’s modes', start: 'From', stop: 'To', reason: 'Reason',
 };
 /** What a change changed, in words. */
 function changeText({ before, after }) {
@@ -326,7 +327,7 @@ function changeText({ before, after }) {
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
     .filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
   // What an entry leaves out goes by the usual: recorded, input watched.
-  const usual = { record: true, monitor_input: true, priority: false, locked_out: false, transcribe: false };
+  const usual = { record: true, monitor_input: true, priority: false, locked_out: false, transcribe: false, wide_audio: false };
   const val = (e, k) => (e[k] === undefined ? usual[k] : e[k]);
   return [h('strong', {}, entryTitle(after)), h('ul', { class: 'diff' }, keys.map((k) => h('li', {}, h('span', { class: 'muted' }, `${FIELD_NAMES[k] || k}: `),
     h('del', {}, say(val(before, k))), ' → ', h('ins', {}, say(val(after, k))))))];
@@ -402,7 +403,7 @@ function channelPage(root, asked) {
         s.repeaterbook || (book && !s.local) ? [' · ', outLink(repeaterBookUrl(s.repeaterbook, s.call), 'RepeaterBook ↗')] : null))) : null,
       book || first.repeaterbook ? h('p', { class: 'net-facts' }, outLink(repeaterBookUrl(first.repeaterbook, first.call), 'Data courtesy of RepeaterBook.com ↗')) : null,
       x.notes ? h('p', { class: 'ch-notes' }, x.notes) : null,
-      e && e.updated_by && signedIn() ? h('p', { class: 'muted net-facts' }, `Last changed by ${e.updated_by}, ${dateTimeFmt.format(new Date(e.updated_ms))}`) : null,
+      e && e.updated_by && e.updated_by !== 'config file' && signedIn() ? h('p', { class: 'muted net-facts' }, `Last changed by ${e.updated_by}, ${dateTimeFmt.format(new Date(e.updated_ms))}`) : null,
       list.error ? h('p', { class: 'error' }, list.error.message) : null);
   }
 
@@ -501,6 +502,7 @@ function entryForm(list, old, hz, close, done) {
     priority: check(was.priority, 'Priority', 'Opens even when the scanner is at its limit'),
     record: check(e.record !== false, 'Record', 'Without it, only plays live'),
     transcribe: check(!!e.transcribe, 'Transcribe', 'Speech to text of each recording. Costs money'),
+    wide: check(!!e.wide_audio, 'Wide audio', 'Recorded up to 6.8 kHz instead of 3.4, for data modes that need it'),
     input: check(e.monitor_input !== false, 'Watch input'),
     start: mhz(e.start, { required: true }),
     stop: mhz(e.stop, { placeholder: 'only that frequency' }),
@@ -521,7 +523,7 @@ function entryForm(list, old, hz, close, done) {
   // Repeaters that share the output, told apart by their tones.
   let sites = (e.sites || []).map((s) => ({ ...s }));
   const sitesBox = h('div', { class: 'wide site-rows' });
-  const plainTone = h('div', { class: 'wide pair' }, field('CTCSS tone (Hz)', f.tone), field('DCS code', f.dcs));
+  const plainTone = h('div', { class: 'wide pair' });
   // With several, each has its name in its own row.
   const whose = [field('Name', f.name, 'wide'), field('Callsign', f.call), field('Location', f.location)];
   const offset = h('div', { class: 'offset' }, field('Offset (MHz)', f.offset), f.input.el);
@@ -530,7 +532,7 @@ function entryForm(list, old, hz, close, done) {
     whose.forEach((el) => { el.hidden = kind === 'repeater' && sites.length > 0; });
     f.name.required = kind === 'repeater' && !sites.length;
     fill(sitesBox,
-      sites.length ? h('div', { class: 'muted' }, 'Repeaters on this output. A recording is named after the one whose tone it carried.') : null,
+      sites.length ? h('div', { class: 'muted' }, 'Repeaters on this output') : null,
       book && sites.length && sites.every((s) => s.local) ? h('div', { class: 'site-row' }, h('span', {}, e.name), h('span', { class: 'mono' }, e.tone || (e.dcs ? `D${e.dcs}` : ''))) : null,
       sites.map((s, i) => {
         if (book && !s.local) return h('div', { class: 'site-row' }, h('span', {}, siteName(s)), h('span', { class: 'mono' }, s.tone || (s.dcs ? `D${s.dcs}` : '')));
@@ -568,7 +570,7 @@ function entryForm(list, old, hz, close, done) {
   const radio = () => [
     h('fieldset', { class: 'wide' }, h('legend', {}, 'Processing'),
       h('div', { class: 'ch-checks' }, f.lock.el, f.priority.el, f.record.el, f.transcribe.el)),
-    field('Mode', f.mode, 'wide'), field('Bandwidth (kHz)', f.bandwidth), field('Deviation (kHz)', f.deviation),
+    field('Mode', f.mode, 'wide'), field('Bandwidth (kHz)', f.bandwidth), field('Deviation (kHz)', f.deviation), h('div', { class: 'wide' }, f.wide.el),
   ];
   function draw() {
     // A channel can turn out to be a repeater; a range is a thing of its own.
@@ -582,6 +584,7 @@ function entryForm(list, old, hz, close, done) {
     } else if (kind === 'lockout') {
       fill(fields, field('From (MHz)', f.start), field('To (MHz)', f.stop), field('Reason', f.reason, 'wide'));
     } else if (kind === 'repeater') {
+      fill(plainTone, field('CTCSS tone (Hz)', f.tone), field('DCS code', f.dcs));
       fill(fields, whose[0], full ? [field('Output (MHz)', f.freq), offset] : null,
         whose[1], whose[2], plainTone, sitesBox, field('Notes', f.notes, 'wide'), full ? radio() : null);
     } else {
@@ -623,6 +626,7 @@ function entryForm(list, old, hz, close, done) {
       out.bandwidth = kept(e.bandwidth, freq(f.bandwidth, 'kHz', 'The bandwidth'));
       out.deviation = kept(e.deviation, freq(f.deviation, 'kHz', 'The deviation'));
       if (f.record.i.checked) { if (out.record === false) out.record = undefined; } else out.record = false;
+      if (f.wide.i.checked || out.wide_audio) out.wide_audio = f.wide.i.checked || undefined;
       out.transcribe = f.transcribe.i.checked;
       if (flagsChanged()) { out.locked_out = f.lock.i.checked; out.priority = f.priority.i.checked; }
     }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/sources", "crates/store", "crates/cli", "crates/web"]
+members = ["crates/core", "crates/sources", "crates/store", "crates/decode", "crates/cli", "crates/web"]
 
 [workspace.package]
 # Not the version of the program: that comes from the git tag (see
@@ -16,6 +16,7 @@ scanner-core = { path = "crates/core" }
 scanner-sources = { path = "crates/sources" }
 scanner-store = { path = "crates/store" }
 scanner-web = { path = "crates/web" }
+scanner-decode = { path = "crates/decode" }
 num-complex = "0.4"
 rustfft = "6.4"
 serde = { version = "1", features = ["derive"] }
@@ -47,6 +48,8 @@ sha2 = "0.10"
 sha1 = "0.10"
 hmac = "0.12"
 qrcode = { version = "0.14", default-features = false }
+slowrx = "0.5.3"
+png = "0.18"
 getrandom = "0.3"
 base64 = "0.22"
 rpassword = "7"
@@ -62,6 +65,12 @@ debug = 1
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+
+# So are the FFTs that read a picture.
+[profile.dev.package.slowrx]
+opt-level = 3
+[profile.dev.package.rustfft]
 opt-level = 3
 
 [profile.bench]

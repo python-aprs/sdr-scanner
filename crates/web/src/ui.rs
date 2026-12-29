@@ -33,6 +33,7 @@ const APP_JS: &str = concat!(
     include_str!("../ui/js/09-qsos.js"),
     include_str!("../ui/js/09-nets.js"),
     include_str!("../ui/js/09-sites.js"),
+    include_str!("../ui/js/10-data.js"),
     include_str!("../ui/js/10-packets.js"),
     include_str!("../ui/js/11-channels.js"),
     include_str!("../ui/js/11-node.js"),

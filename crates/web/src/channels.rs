@@ -183,6 +183,7 @@ pub(crate) async fn channels(
         perm::NETS_VIEW,
         perm::PACKETS_VIEW,
         perm::FT8_VIEW,
+        perm::DATA_VIEW,
     ])?;
     let mut list = s.channels.read().map(|g| g.clone()).unwrap_or_default();
     if !c.has(perm::CHANNELS_VIEW) {

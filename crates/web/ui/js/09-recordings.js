@@ -178,6 +178,7 @@ function viewRecordings(root, params) {
         r.mode === 'usb' || r.mode === 'lsb' ? h('div', { class: 'muted call', title: 'Single sideband: the frequency is the suppressed carrier' }, r.mode.toUpperCase()) : null,
         r.cw ? h('div', { class: 'muted call cw', title: cwTitle(r.cw) }, `CW ${r.cw.text}`) : null,
         callLabel(r) ? h('div', { class: 'muted call', title: callTitle(r) }, callLabel(r)) : null,
+        dataTag(r),
         transcripts.said(r)),
       h('td', { class: `mono c-tone${blank(r.tone)}`, dataset: { label: 'Tone' }, title: r.tone ? (r.tone.startsWith('D') ? 'DCS code' : 'CTCSS tone (Hz)') : '' }, r.tone || ''),
       h('td', { class: `mono dtmf c-dtmf${blank(r.dtmf)}`, dataset: { label: 'DTMF' }, title: r.dtmf ? 'DTMF digits heard' : '' }, r.dtmf || ''),

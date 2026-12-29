@@ -129,6 +129,9 @@ pub struct Retention {
     policy: Policy,
     usage: std::sync::Arc<DiskUsage>,
     used: u64,
+    /// Bytes of the files the decoder made from recordings. It is another
+    /// program, so this is read again now and then.
+    data: u64,
     free: Option<u64>,
     free_at: Option<Instant>,
     /// Stand-in for statvfs in tests.
@@ -144,11 +147,13 @@ impl Retention {
             .store(policy.min_free_bytes, Ordering::Relaxed);
         usage.free.store(u64::MAX, Ordering::Relaxed);
         let used = index.usage_bytes()?;
-        usage.used.store(used, Ordering::Relaxed);
+        let data = index.data_bytes()?;
+        usage.used.store(used + data, Ordering::Relaxed);
         Ok(Retention {
             policy,
             usage,
             used,
+            data,
             free: None,
             free_at: None,
             free_fn: free_bytes,
@@ -163,11 +168,18 @@ impl Retention {
     pub fn added(&mut self, bytes: u64) {
         self.used += bytes;
         self.free = self.free.map(|f| f.saturating_sub(bytes));
-        self.usage.used.store(self.used, Ordering::Relaxed);
+        self.publish();
+    }
+
+    fn publish(&self) {
+        self.usage
+            .used
+            .store(self.used + self.data, Ordering::Relaxed);
     }
 
     fn over_budget(&self, share: f64) -> bool {
-        self.policy.budget_bytes > 0 && self.used as f64 > share * self.policy.budget_bytes as f64
+        self.policy.budget_bytes > 0
+            && (self.used + self.data) as f64 > share * self.policy.budget_bytes as f64
     }
 
     fn short_of_space(&self, margin: u64) -> bool {
@@ -183,11 +195,13 @@ impl Retention {
         let released = self.usage.released.swap(0, Ordering::Relaxed);
         if released > 0 {
             self.used = self.used.saturating_sub(released);
-            self.usage.used.store(self.used, Ordering::Relaxed);
+            self.publish();
         }
         if force || self.free_at.is_none_or(|t| t.elapsed() >= FREE_EVERY) {
             self.free = (self.free_fn)(root);
             self.free_at = Some(Instant::now());
+            self.data = index.data_bytes()?;
+            self.publish();
             self.usage
                 .free
                 .store(self.free.unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -211,6 +225,15 @@ impl Retention {
                 }
                 let (counted, on_disk) = delete_files(root, r);
                 self.used = self.used.saturating_sub(counted);
+                let mut on_disk = on_disk;
+                let files = index.data_files(r.id)?;
+                if !files.is_empty() {
+                    for (f, bytes) in &files {
+                        self.data = self.data.saturating_sub(*bytes);
+                        on_disk += crate::data::delete_file(root, f);
+                    }
+                    index.data_files_gone(r.id)?;
+                }
                 self.free = self.free.map(|f| f + on_disk);
                 self.usage.expired.fetch_add(1, Ordering::Relaxed);
                 self.usage
@@ -224,7 +247,7 @@ impl Retention {
             }
             index.expire(&done)?;
         }
-        self.usage.used.store(self.used, Ordering::Relaxed);
+        self.publish();
         if let Some(f) = self.free {
             self.usage.free.store(f, Ordering::Relaxed);
         }
@@ -251,9 +274,13 @@ pub fn delete_recording(root: &Path, index: &Index, id: i64) -> Result<u64, Dele
     if row.status == "recording" {
         return Err(DeleteError::Recording);
     }
+    let files = index.data_files(id)?;
     // The row goes first: a file that can't be removed is better left
     // behind than a row pointing at audio that's gone.
     index.delete(id)?;
+    for (f, _) in &files {
+        crate::data::delete_file(root, f);
+    }
     Ok(delete_files(root, &row).0)
 }
 
@@ -542,6 +569,41 @@ mod tests {
             delete_recording(dir.path(), &ix, busy),
             Err(DeleteError::Recording)
         ));
+    }
+
+    #[test]
+    fn a_picture_goes_with_its_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        let ids = fill(dir.path(), &ix, 10, 8000);
+        let policy = Policy {
+            budget_bytes: 100_000,
+            min_free_bytes: 0,
+            ..Policy::default()
+        };
+        let mut r = Retention::new(policy, &ix).unwrap();
+        assert_eq!(r.run(dir.path(), &ix, true).unwrap(), 0, "90 kB fits");
+        // The decoder, on a connection of its own, finds a picture in the
+        // oldest: that is too much.
+        for id in [ids[0], ids[9]] {
+            let file = format!("2026/11/01/p{id}.png");
+            std::fs::write(dir.path().join(&file), [0u8; 6000]).unwrap();
+            let found = crate::data::NewData {
+                kind: "picture",
+                file: Some((&file, 6000)),
+                ..Default::default()
+            };
+            ix.finish_decode(id, 1, Ok(&[found]), 1).unwrap();
+        }
+        assert_eq!(r.run(dir.path(), &ix, true).unwrap(), 2);
+        assert_eq!(r.usage().snapshot().used_bytes, 72_000 + 6000);
+        let png = |id| dir.path().join(format!("2026/11/01/p{id}.png")).exists();
+        assert!(!png(ids[0]) && png(ids[9]));
+        // What is known about it stays.
+        let d = ix.data_by_id(1).unwrap().unwrap();
+        assert_eq!((d.file_path.as_deref(), d.file_bytes), (Some(""), Some(0)));
+        delete_recording(dir.path(), &ix, ids[9]).unwrap();
+        assert!(!png(ids[9]));
     }
 
     #[cfg(unix)]

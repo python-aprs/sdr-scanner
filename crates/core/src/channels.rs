@@ -278,6 +278,7 @@ impl Entry {
                 locked_out: false,
                 record: None,
                 transcribe: false,
+                wide_audio: None,
                 repeaterbook: None,
                 notes: None,
             })

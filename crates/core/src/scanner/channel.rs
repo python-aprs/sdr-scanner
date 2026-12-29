@@ -16,6 +16,8 @@ pub(super) struct Channel {
     pub demod: Box<dyn Demod>,
     /// Channel IQ sample rate (the extractor's output rate).
     pub rate: f64,
+    /// Rate of its audio.
+    pub audio_rate: u32,
     /// Stream sample (input rate) of audio sample 0, may be negative at
     /// stream start.
     pub audio_t0: i64,
@@ -66,6 +68,7 @@ impl Channel {
         tuned: Slot,
         extractor: Extractor,
         demod: Box<dyn Demod>,
+        audio_rate: u32,
         audio_t0: i64,
     ) -> Self {
         let audio = demod.records_audio();
@@ -75,6 +78,7 @@ impl Channel {
             slot,
             tuned,
             rate,
+            audio_rate,
             extractor,
             demod,
             audio_t0,

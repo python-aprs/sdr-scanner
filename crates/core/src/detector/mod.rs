@@ -986,6 +986,7 @@ mod tests {
             locked_out: false,
             record: true,
             transcribe: false,
+            wide_audio: false,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,

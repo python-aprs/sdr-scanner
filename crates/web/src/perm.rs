@@ -28,6 +28,7 @@ pub const DTMF_VIEW: &str = "dtmf.view";
 pub const TRANSCRIPTS_VIEW: &str = "transcripts.view";
 pub const TRANSCRIPTS_REQUEST: &str = "transcripts.request";
 pub const SUMMARIES_REQUEST: &str = "summaries.request";
+pub const DATA_VIEW: &str = "data.view";
 pub const PACKETS_VIEW: &str = "packets.view";
 pub const WINLINK_VIEW: &str = "winlink.view";
 pub const FT8_VIEW: &str = "ft8.view";
@@ -131,23 +132,24 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
         "Each one costs money",
     ),
     (
+        DATA_VIEW,
+        "Data",
+        "See pictures",
+        "Slow-scan TV, and other data that isn't listed here",
+    ),
+    (
         PACKETS_VIEW,
-        "Packets",
-        "See the Packets tab",
-        "Decoded AX.25 packets",
+        "Data",
+        "See packets",
+        "Decoded AX.25 packets, APRS included",
     ),
     (
         WINLINK_VIEW,
-        "Packets",
+        "Data",
         "Read Winlink mail",
         "Messages put back together from the packets",
     ),
-    (
-        FT8_VIEW,
-        "Packets",
-        "See the FT8 tab",
-        "Decoded FT8 messages",
-    ),
+    (FT8_VIEW, "Data", "See FT8", "Decoded FT8 messages"),
     (
         CHANNELS_VIEW,
         "Channels",

@@ -3,7 +3,7 @@
 
 /**
  * Run `fn` when the recorder stores new rows of `kind` (`recordings`,
- * `packets`), as the live socket says: at most every 2 s, and not while
+ * `packets`, `data`, `ft8`), as the live socket says: at most every 2 s, and not while
  * the tab is hidden (once it's shown again instead). Also after the
  * socket comes back, and every 30 s while it's down, since news may have
  * been missed. Returns the function that stops it.

@@ -8,7 +8,7 @@ const view = () => $('#view');
 // Each list page's filters and selection (its URL query), kept for this
 // tab so going back to the page from another one finds it as it was left.
 const TAB_KEY = siteKey('scanner.tabs');
-const KEPT = ['recordings', 'packets'];
+const KEPT = ['recordings', 'data'];
 const tabState = (() => { try { return JSON.parse(sessionStorage.getItem(TAB_KEY) || '{}') || {}; } catch (_) { return {}; } })();
 function keepQuery(name, query) {
   const q = new URLSearchParams(query);
@@ -60,6 +60,14 @@ const AROUND = 1000;
 function route() {
   const hash = location.hash.replace(/^#\/?/, '') || homeView();
   const [name, query] = hash.split('?');
+  // The pages the Data tab took in, in old links.
+  if (name === 'packets' || name === 'ft8') {
+    const p = new URLSearchParams(query || '');
+    if (name === 'ft8') p.set('view', 'ft8');
+    else if (p.get('view') !== 'winlink') p.set('view', 'raw');
+    location.replace(`#/data?${p}`);
+    return;
+  }
   // A bare page link (a tab) comes back to that page's last filters.
   if (KEPT.includes(name) && query === undefined && tabState[name]) {
     location.replace(`#/${name}?${tabState[name]}`);
@@ -67,7 +75,7 @@ function route() {
   }
   if (KEPT.includes(name)) keepQuery(name, query || '');
   const params = new URLSearchParams(query || '');
-  const views = { live: viewLive, sites: viewSites, recordings: viewRecordings, nets: viewNets, packets: viewPackets, ft8: viewFt8, node: viewNode, channels: viewChannels, admin: viewAdmin, account: viewAccount, help: viewHelp, news: viewNews };
+  const views = { live: viewLive, sites: viewSites, recordings: viewRecordings, nets: viewNets, data: viewData, node: viewNode, channels: viewChannels, admin: viewAdmin, account: viewAccount, help: viewHelp, news: viewNews };
   state.view = views[name] ? name : homeView();
   // Someone without a session who opens Admin wants to log in.
   if (state.view === 'admin' && !canOpen('admin') && !signedIn()) state.view = 'account';

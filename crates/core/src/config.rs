@@ -140,6 +140,10 @@ pub struct ChannelEntry {
     /// money.
     #[serde(default, skip_serializing_if = "is_false")]
     pub transcribe: bool,
+    /// Record FM audio up to about 6.8 kHz instead of 3.4 (see
+    /// [`Slot::wide_audio`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wide_audio: Option<bool>,
     /// CTCSS tone in Hz the channel is known to use, informational for now
     /// (compare with the tone tagged on each recording).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -190,6 +194,9 @@ pub struct RepeaterEntry {
     /// See [`ChannelEntry::transcribe`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub transcribe: bool,
+    /// As for a channel (see [`ChannelEntry::wide_audio`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wide_audio: Option<bool>,
     /// Informational fields carried through from coordinator lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
@@ -844,6 +851,7 @@ impl Profile {
             locked_out: false,
             record: true,
             transcribe: false,
+            wide_audio: false,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
@@ -891,6 +899,7 @@ impl Profile {
                     locked_out: c.locked_out,
                     record: c.record.unwrap_or(true),
                     transcribe: c.transcribe,
+                    wide_audio: c.wide_audio.unwrap_or(false),
                     name: c.name.clone(),
                     origin: SlotOrigin::Listed,
                     pair: None,
@@ -921,6 +930,7 @@ impl Profile {
                     .first()
                     .and_then(RepeaterSite::label)
                     .or_else(|| Some(r.name.clone())),
+                wide_audio: r.wide_audio.unwrap_or(false),
                 origin: SlotOrigin::RepeaterOutput,
                 pair: r.monitor_input.then_some(r.output.0 + r.offset.0),
                 sites: sharing
@@ -976,6 +986,7 @@ impl Profile {
                     locked_out: false,
                     record: true,
                     transcribe: false,
+                    wide_audio: false,
                     name: o.name.clone(),
                     origin: SlotOrigin::Listed,
                     pair: None,
@@ -1077,6 +1088,9 @@ pub enum SlotOrigin {
     Grid,
 }
 
+/// Audio rate of slots with [`Slot::wide_audio`].
+pub const WIDE_AUDIO_RATE: u32 = 16_000;
+
 impl SlotOrigin {
     /// The name stored in the recordings index.
     pub fn as_str(self) -> &'static str {
@@ -1103,6 +1117,9 @@ pub struct Slot {
     pub record: bool,
     /// Have its recordings transcribed.
     pub transcribe: bool,
+    /// FM audio is recorded at [`WIDE_AUDIO_RATE`], for data modes that use
+    /// more than the voice band (VARA FM wide). It takes twice the space.
+    pub wide_audio: bool,
     pub name: Option<String>,
     pub origin: SlotOrigin,
     /// For a repeater with its input monitored too: the other half's
@@ -1291,6 +1308,21 @@ deviation = "2.5 kHz"
         assert!(p.deemphasis);
         assert_eq!(p.mode, Mode::Nbfm);
         assert_eq!(p.offset, Hz(0.0));
+    }
+
+    #[test]
+    fn wide_audio_is_a_channels_own_option() {
+        let wide = EXAMPLE.replacen(
+            "name = \"National simplex\"",
+            "name = \"National simplex\"\nwide_audio = true",
+            1,
+        );
+        let p = ConfigFile::parse(&wide).unwrap().profile("2m-25k").unwrap();
+        let slots: Vec<f64> = (p.channel_plan().slots.iter())
+            .filter(|s| s.wide_audio)
+            .map(|s| s.freq)
+            .collect();
+        assert_eq!(slots, [146.52e6]);
     }
 
     #[test]

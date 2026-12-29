@@ -75,7 +75,7 @@ def test_same_output_from_both_lists_is_merged():
     r = f[147.1]
     assert r.source == "WWARA+ORRC"
     assert r.call == "W1AAA"
-    assert "Vancouver, WA" in r.location
+    assert [s.location for s in r.sites] == ["Longview, WA", "Vancouver, WA"]
     assert any("shared output" in n for n in r.notes)
 
 
