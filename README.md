@@ -87,6 +87,7 @@ Useful `serve` flags:
 | `--lna`, `--gr` | 3, 40 | RSP1A gain; use 9 and 59 near a strong transmitter |
 | `--airspy-gain` | linearity:14 | Airspy gain, `linearity:0` to `linearity:21`; see `--help` for the other forms |
 | `--halve` | off | scan an Airspy at half its sample rate: 5 instead of 10 MS/s from an R2, enough for a 4 MHz band and light enough for a Raspberry Pi 4 |
+| `--packing` | off | pack the Airspy's 12-bit samples on USB, a quarter less data. Use it with `--halve` on a Raspberry Pi 4: without it, an R2 at 10 MS/s lost about 1.5 % of its samples there, and `samples_dropped` did not count them |
 
 `scanner <command> --help` lists the rest.
 
