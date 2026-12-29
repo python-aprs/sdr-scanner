@@ -186,24 +186,64 @@ pub struct RepeaterEntry {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<String>,
+    /// Its id at RepeaterBook, as they write it: state and number,
+    /// `"41-123"`. For a link to the listing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeaterbook: Option<String>,
     /// What else is known about it, shown on the Channels page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
 
 impl RepeaterEntry {
+    /// Whether what it says about the repeater is RepeaterBook's, and so to
+    /// be corrected there.
+    pub fn from_repeaterbook(&self) -> bool {
+        let from = self.source.as_deref().unwrap_or("");
+        from.split('+').any(|s| s.trim() == "RepeaterBook")
+    }
+
+    /// The repeaters sharing the output, if several do: `sites`, and where
+    /// all of those were added here, the entry's own ahead of them.
+    pub fn sharing(&self) -> Vec<RepeaterSite> {
+        let mut sites = self.sites.clone();
+        if !sites.is_empty() && sites.iter().all(|s| s.local) {
+            sites.insert(
+                0,
+                RepeaterSite {
+                    name: Some(self.name.clone()),
+                    tone: self.tone,
+                    dcs: self.dcs.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        sites
+    }
+
+    /// Its name, with the repeaters added here.
+    fn full_name(&self) -> String {
+        let local = self.sites.iter().filter(|s| s.local);
+        std::iter::once(self.name.clone())
+            .chain(local.filter_map(RepeaterSite::label))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+
     /// Why its tones or sites make no sense, if they don't.
     pub fn check(&self) -> Result<(), String> {
         let bad = |msg: String| format!("repeater {:?}: {msg}", self.name);
         if let Some(d) = &self.dcs {
             parse_dcs(d).map_err(bad)?;
         }
-        if self.sites.len() == 1 {
+        // Those added here come on top of a complete entry.
+        let own = self.sites.iter().filter(|s| !s.local).count();
+        if own == 1 {
             return Err(bad(
                 "`sites` lists one site; put its tone on the entry".into()
             ));
         }
-        if !self.sites.is_empty() && (self.tone.is_some() || self.dcs.is_some()) {
+        if own > 0 && (self.tone.is_some() || self.dcs.is_some()) {
             return Err(bad("with `sites`, give each site its tone instead".into()));
         }
         for site in &self.sites {
@@ -218,7 +258,7 @@ impl RepeaterEntry {
 }
 
 /// One of the repeaters sharing an output (see [`RepeaterEntry::sites`]).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepeaterSite {
     /// Defaults to `call location`.
@@ -242,6 +282,13 @@ pub struct RepeaterSite {
     /// The DCS code it transmits, where it differs from the access code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dcs_out: Option<String>,
+    /// Added here to an entry of a list from elsewhere, which doesn't have
+    /// it. Loading that list again keeps it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local: bool,
+    /// See [`RepeaterEntry::repeaterbook`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeaterbook: Option<String>,
 }
 
 impl RepeaterSite {
@@ -845,6 +892,7 @@ impl Profile {
             );
         }
         for r in &self.repeaters {
+            let sharing = r.sharing();
             // Repeaters are FM-family: a segment's mode is not theirs.
             let mode = r.mode.unwrap_or(self.mode);
             let bandwidth = r
@@ -859,11 +907,10 @@ impl Profile {
                 mode,
                 priority: r.priority,
                 record: r.record.unwrap_or(true),
-                name: Some(r.name.clone()),
+                name: Some(r.full_name()),
                 origin: SlotOrigin::RepeaterOutput,
                 pair: r.monitor_input.then_some(r.output.0 + r.offset.0),
-                sites: r
-                    .sites
+                sites: sharing
                     .iter()
                     .map(|s| SlotSite {
                         name: s.label().unwrap_or_default(),
@@ -877,8 +924,7 @@ impl Profile {
                     freq: r.output.0 + r.offset.0,
                     origin: SlotOrigin::RepeaterInput,
                     pair: Some(r.output.0),
-                    sites: r
-                        .sites
+                    sites: sharing
                         .iter()
                         .map(|s| SlotSite {
                             name: s.label().unwrap_or_default(),

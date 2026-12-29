@@ -313,6 +313,7 @@ pub(crate) async fn edit_entry(
             ));
         }
         let e = accept(e, &band)?;
+        old.entry.keeps_listing(&e).map_err(bad)?;
         if !e.clashes(&old.entry) {
             is_free(&e, now, Some(id))?;
         }

@@ -139,6 +139,17 @@ def test_repeaterbook_parsing():
     assert rb["W1AAA"].tone is None  # CSQ
 
 
+def test_repeaterbook_listing_ids():
+    rec = '{"Frequency": "%s", "Input Freq": "147.78", "Callsign": "%s", "Nearest City": "X", "State": "Oregon", \
+"State ID": "41", "Rptr ID": "%s"}'
+    text = (
+        "[" + ",".join(rec % r for r in [("147.18", "W7LT", 13885), ("147.38", "K7A", 1), ("147.38", "K7B", 2)]) + "]"
+    )
+    toml = ir.to_toml(ir.merge(ir.parse_repeaterbook(text), []), "p")
+    assert 'repeaterbook = "41-13885"\n' in toml
+    assert '{ call = "K7B", location = "X, OR", repeaterbook = "41-2" },' in toml
+
+
 def test_repeaterbook_fills_missing_tones_only():
     reps, _ = ir.select(
         ir.parse_wwara(WWARA), ir.parse_orrc(ORRC), ir.BANDS["2m"], **SITE, repeaterbook=ir.parse_repeaterbook(RB)

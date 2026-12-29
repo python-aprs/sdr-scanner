@@ -320,6 +320,7 @@ const HELP = [
       { dl: [
         ['Comments', 'Who or what you heard, on any frequency, listed or not. Everyone who sees Channels can read them; only people who are logged in see who wrote them.'],
         ['The pencil', 'Name a frequency nobody has identified, or correct a name, tone, callsign or notes. The new name shows on the recordings already made there too. This changes nothing about what is recorded.'],
+        ['Repeaters from RepeaterBook', 'Link to their listing. Their name, callsign, location, frequencies and tones are corrected there; here you can add notes, and other repeaters that share the output.'],
         ['Changes', 'Everything done to that entry, by whom, each with an **Undo**.'],
       ] },
       'Each takes a permission: ask an admin if you don’t see the buttons.',

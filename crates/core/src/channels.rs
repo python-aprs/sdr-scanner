@@ -6,7 +6,7 @@
 //! database (as JSON), config files (as TOML) and the web API without any
 //! field being named twice.
 
-use crate::config::{ChannelEntry, LockoutEntry, Mode, Profile, RepeaterEntry};
+use crate::config::{ChannelEntry, LockoutEntry, Mode, Profile, RepeaterEntry, RepeaterSite};
 use crate::demod;
 use crate::units::Hz;
 use serde::{Deserialize, Serialize};
@@ -96,11 +96,8 @@ impl Lists {
                 Some(_) if mode == ImportMode::Add => continue,
                 Some((f, rest)) => (Some((*f).clone()), rest),
             };
-            // Lists from elsewhere have no notes; the ones written here stay.
-            if let Some(old) = &first
-                && new.notes().is_none()
-            {
-                new.set_notes(old.notes().map(String::from));
+            if let Some(old) = &first {
+                new.keep_additions(old);
             }
             changes.extend(rest.iter().map(|&r| Change {
                 before: Some(r.clone()),
@@ -124,6 +121,17 @@ impl Lists {
         }
         (changes, skipped)
     }
+}
+
+/// `41-123`: a state or country, and a number.
+fn is_listing(id: &str) -> bool {
+    id.split_once('-').is_some_and(|(state, n)| {
+        let short = |s: &str| (1..=8).contains(&s.len());
+        short(state)
+            && short(n)
+            && state.bytes().all(|b| b.is_ascii_alphanumeric())
+            && n.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 impl FromIterator<Entry> for Lists {
@@ -204,6 +212,80 @@ impl Entry {
         }
     }
 
+    /// Take over what was written here about `old`, which this replaces:
+    /// lists from elsewhere have no notes, and lack repeaters added here.
+    fn keep_additions(&mut self, old: &Entry) {
+        if self.notes().is_none() {
+            self.set_notes(old.notes().map(String::from));
+        }
+        let (Entry::Repeater(new), Entry::Repeater(old)) = (self, old) else {
+            return;
+        };
+        if new.repeaterbook.is_none() && new.call == old.call {
+            new.repeaterbook = old.repeaterbook.clone();
+        }
+        for s in &mut new.sites {
+            if s.repeaterbook.is_none() {
+                let was = old.sites.iter().find(|o| o.call == s.call);
+                s.repeaterbook = was.and_then(|o| o.repeaterbook.clone());
+            }
+        }
+        if new.from_repeaterbook() {
+            let there: Vec<_> = new.sharing().iter().map(RepeaterSite::label).collect();
+            let kept = old.sites.iter().filter(|s| s.local);
+            let kept = kept.filter(|s| s.label() != Some(new.name.clone()));
+            new.sites
+                .extend(kept.filter(|s| !there.contains(&s.label())).cloned());
+        }
+    }
+
+    /// Why `new` can't replace this, if it changes what RepeaterBook says.
+    /// Corrections belong there, or the next list from there would undo them.
+    pub fn keeps_listing(&self, new: &Entry) -> Result<(), String> {
+        fn listed(e: &Entry) -> Option<RepeaterEntry> {
+            let Entry::Repeater(r) = e else { return None };
+            let own = r.sites.iter().filter(|s| !s.local).cloned();
+            let sites = own.map(|s| RepeaterSite {
+                repeaterbook: None,
+                ..s
+            });
+            Some(RepeaterEntry {
+                name: r.name.clone(),
+                output: r.output,
+                offset: r.offset,
+                tone: r.tone,
+                dcs: r.dcs.clone(),
+                sites: sites.collect(),
+                call: r.call.clone(),
+                location: r.location.clone(),
+                source: r.source.clone(),
+                modes: r.modes.clone(),
+                // The rest is the scanner's, or written here.
+                monitor_input: true,
+                bandwidth: None,
+                deviation: None,
+                mode: None,
+                priority: false,
+                record: None,
+                repeaterbook: None,
+                notes: None,
+            })
+        }
+        match self {
+            Entry::Repeater(r) if r.from_repeaterbook() => match (listed(self), listed(new)) {
+                (Some(a), Some(b))
+                    if Entry::Repeater(a.clone()).same(&Entry::Repeater(b.clone())) =>
+                {
+                    Ok(())
+                }
+                _ => Err(
+                    "this repeater comes from RepeaterBook: correct its listing there".to_string(),
+                ),
+            },
+            _ => Ok(()),
+        }
+    }
+
     /// Whether both can't be in one list: a channel or repeater output on
     /// the same frequency, or the same start of a lockout.
     pub fn clashes(&self, other: &Entry) -> bool {
@@ -253,6 +335,7 @@ impl Entry {
                 r.location = None;
                 r.source = None;
                 r.modes = Vec::new();
+                r.repeaterbook = None;
                 r.notes = None;
             }
             Entry::Lockout(l) => l.reason = None,
@@ -279,6 +362,7 @@ impl Entry {
                     &mut r.call,
                     &mut r.location,
                     &mut r.source,
+                    &mut r.repeaterbook,
                     &mut r.notes,
                 ] {
                     t(s);
@@ -290,6 +374,7 @@ impl Entry {
                         &mut s.location,
                         &mut s.dcs,
                         &mut s.dcs_out,
+                        &mut s.repeaterbook,
                     ] {
                         t(x);
                     }
@@ -362,6 +447,14 @@ impl Entry {
                     for t in [&s.name, &s.call, &s.location] {
                         text("site's name", t.as_deref(), NAME_MAX)?;
                     }
+                }
+                let ids = r.sites.iter().map(|s| &s.repeaterbook);
+                if ids
+                    .chain([&r.repeaterbook])
+                    .flatten()
+                    .any(|id| !is_listing(id))
+                {
+                    return Err("a RepeaterBook listing is written like 41-123".into());
                 }
                 for m in &r.modes {
                     text("mode", Some(m), 20)?;
@@ -461,6 +554,58 @@ reason = "CW"
         let back = ConfigFile::parse(&text).unwrap().profile("p").unwrap();
         assert_eq!(back, p, "{text}");
         assert!(text.contains("\"146.5200 MHz\"") && !text.contains("monitor_input"));
+    }
+
+    #[test]
+    fn what_repeaterbook_says_is_corrected_there() {
+        let text = FILE.replace("tone = 100.0", "tone = 100.0\nsource = \"RepeaterBook\"");
+        let old = entries(&text)[1].clone();
+        let with = |f: &dyn Fn(&mut RepeaterEntry)| {
+            let mut e = old.clone();
+            let Entry::Repeater(r) = &mut e else { panic!() };
+            f(r);
+            e
+        };
+        let refused = [
+            with(&|r| r.name = "W7XYZ Peak".into()),
+            with(&|r| r.tone = Some(103.5)),
+            with(&|r| r.source = None),
+        ];
+        assert!(refused.iter().all(|e| old.keeps_listing(e).is_err()));
+        let shared = with(&|r| {
+            r.notes = Some("Net on Mondays".into());
+            r.record = Some(false);
+            r.repeaterbook = Some("53-12".into());
+            r.sites = vec![RepeaterSite {
+                name: Some("K7ABC Far".into()),
+                tone: Some(82.5),
+                local: true,
+                ..Default::default()
+            }];
+        });
+        old.keeps_listing(&shared).unwrap();
+        shared.check().unwrap();
+        // One written by hand is anyone's to change.
+        entries(FILE)[1].keeps_listing(&refused[0]).unwrap();
+
+        // The list loaded again corrects the listing and keeps the rest.
+        let newer = text.replace("100.0", "123.0");
+        let (c, _) = Lists::import(&[shared], lists(&newer), ImportMode::Update);
+        let Some(Entry::Repeater(r)) = c
+            .iter()
+            .find_map(|c| c.after.clone().filter(|e| e.kind() == "repeater"))
+        else {
+            panic!("{c:?}")
+        };
+        assert_eq!(
+            (r.tone, r.repeaterbook.as_deref()),
+            (Some(123.0), Some("53-12"))
+        );
+        let names: Vec<_> = r.sharing().iter().filter_map(RepeaterSite::label).collect();
+        assert_eq!(names, ["W7XYZ Hill", "K7ABC Far"]);
+        assert_eq!(r.notes.as_deref(), Some("Net on Mondays"));
+        let bad = with(&|r| r.repeaterbook = Some("https://x".into()));
+        assert!(bad.check().is_err());
     }
 
     #[test]

@@ -3178,6 +3178,29 @@ async fn labels_dont_let_anyone_change_what_is_recorded() {
 }
 
 #[tokio::test]
+async fn a_repeater_from_repeaterbook_takes_only_additions() {
+    let (_dir, state, _, told) = with_a_list(CLOSED);
+    let ed = Me::new(&state, "ed", &[perm::CHANNELS_VIEW, perm::CHANNELS_EDIT]);
+    let lee = Me::new(&state, "lee", &[perm::CHANNELS_VIEW, perm::CHANNELS_LABEL]);
+    let new = serde_json::json!({"kind": "repeater", "output": "147.18 MHz", "offset": "600 kHz",
+        "name": "W7LT Clackamas", "tone": 103.5, "source": "RepeaterBook"});
+    assert_eq!(ed.ask("POST", "entries", new).await.status, StatusCode::OK);
+    let r = ed
+        .edit(147_180_000, serde_json::json!({"tone": 82.5}))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let more = serde_json::json!({"notes": "Net on Mondays",
+        "sites": [{"name": "NM7R Megler", "tone": 82.5, "local": true}]});
+    let r = lee.edit(147_180_000, more).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let plan = told.lock().unwrap().last().unwrap().clone();
+    let slot = plan.iter().find(|s| s.freq == 147.18e6).unwrap();
+    assert_eq!(slot.name.as_deref(), Some("W7LT Clackamas / NM7R Megler"));
+    let names: Vec<_> = slot.sites.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["W7LT Clackamas", "NM7R Megler"]);
+}
+
+#[tokio::test]
 async fn comments_are_their_authors_to_delete() {
     let (_dir, state, ..) = with_a_list(CLOSED);
     let may = [perm::CHANNELS_VIEW, perm::CHANNELS_COMMENT];

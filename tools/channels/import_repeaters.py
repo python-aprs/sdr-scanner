@@ -49,6 +49,8 @@ class Site:
     # What the repeater transmits on its output, where it differs.
     tone_out: float | None = None
     dcs_out: str | None = None
+    # RepeaterBook's id for it, `41-123` (state and number).
+    repeaterbook: str | None = None
 
     @property
     def label(self) -> str:
@@ -70,6 +72,7 @@ class Repeater:
     dcs_out: str | None = None
     modes: list[str] = field(default_factory=list)  # e.g. ["FM"], ["FM", "DMR"], ["NFM"]
     distance_km: float | None = None
+    repeaterbook: str | None = None  # RepeaterBook's id, as in Site
     notes: list[str] = field(default_factory=list)
     # For an output shared by several repeaters: one per call.
     sites: list[Site] = field(default_factory=list)
@@ -291,6 +294,12 @@ def _rb_web_record(rec: dict) -> dict:
     }
 
 
+def _rb_id(rec: dict) -> str | None:
+    """The listing's id, which the API gives and the website's export doesn't."""
+    state, number = (str(rec.get(k, "") or "").strip() for k in ("State ID", "Rptr ID"))
+    return f"{state}-{number}" if state and number else None
+
+
 def parse_repeaterbook(text: str) -> list[Repeater]:
     """Records from RepeaterBook: its export API (`{"results": [...]}`, or a
     bare list), or the website's JSON export (`{"records": [...]}`).
@@ -343,6 +352,7 @@ def parse_repeaterbook(text: str) -> list[Repeater]:
             tone_out=tone_out,
             dcs_out=dcs_out,
             modes=modes,
+            repeaterbook=_rb_id(rec),
         )
         lat, lon = _float(str(rec.get("Lat", ""))), _float(str(rec.get("Long", "")))
         r._latlon = (lat, lon) if lat is not None and lon is not None else None  # type: ignore[attr-defined]
@@ -479,7 +489,7 @@ def merge(reps: list[Repeater], log: list[str]) -> list[Repeater]:
                 k = r.call or r.location
                 s = sites.get(k)
                 if s is None:
-                    sites[k] = Site(r.call, r.location, r.tone, r.dcs, r.tone_out, r.dcs_out)
+                    sites[k] = Site(r.call, r.location, r.tone, r.dcs, r.tone_out, r.dcs_out, r.repeaterbook)
                 else:
                     if r.location and r.location not in s.location.split(" / "):
                         s.location = f"{s.location} / {r.location}" if s.location else r.location
@@ -487,6 +497,7 @@ def merge(reps: list[Repeater], log: list[str]) -> list[Repeater]:
                     s.tone_out = s.tone_out or r.tone_out
                     s.dcs_out = s.dcs_out or r.dcs_out
                     s.dcs = s.dcs or r.dcs
+                    s.repeaterbook = s.repeaterbook or r.repeaterbook
             offsets = {r.offset_khz for r in group}
             modes = []
             for r in group:
@@ -504,6 +515,7 @@ def merge(reps: list[Repeater], log: list[str]) -> list[Repeater]:
                 dcs=site_list[0].dcs if len(site_list) == 1 else None,
                 modes=modes,
                 distance_km=first.distance_km,
+                repeaterbook=site_list[0].repeaterbook if len(site_list) == 1 else None,
                 notes=[n for r in group for n in r.notes],
                 sites=site_list if len(site_list) > 1 else [],
             )
@@ -596,6 +608,8 @@ def to_toml(reps: list[Repeater], profile: str, digital_record: bool = False) ->
         if r.location:
             out.append(f"location = {_q(r.location)}")
         out.append(f"source   = {_q(r.source)}")
+        if r.repeaterbook:
+            out.append(f"repeaterbook = {_q(r.repeaterbook)}")
         out.append(f'output   = "{r.output_mhz:.4f} MHz"')
         out.append(f'offset   = "{r.offset_khz:g} kHz"')
         if r.tone:
@@ -618,6 +632,8 @@ def to_toml(reps: list[Repeater], profile: str, digital_record: bool = False) ->
                         fields.append(f"tone_out = {s.tone_out:g}")
                     else:
                         fields.append(f'dcs_out = "{s.dcs_out}"')
+                if s.repeaterbook:
+                    fields.append(f"repeaterbook = {_q(s.repeaterbook)}")
                 out.append("    { " + ", ".join(fields) + " },")
             out.append("]")
         if r.modes:

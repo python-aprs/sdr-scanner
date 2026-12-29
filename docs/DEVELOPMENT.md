@@ -98,6 +98,16 @@ but keeps their notes if the file has none, and `replace` makes the list the
 file's. `scanner config export`, or Download on the page, writes the list as a
 config file. `scanner run` has no database and uses the file as it is.
 
+A repeater whose `source` includes `RepeaterBook` can't have its name,
+frequencies, callsign, location or tones edited
+(`Entry::keeps_listing`): they are corrected at RepeaterBook, so the list
+doesn't drift from it, and the page links there. The link goes to the listing
+where the entry has its id (`repeaterbook = "41-123"`, state and number),
+which the importer fills in from the API's export, or someone pastes; without
+one it goes to the callsign's listings, since the website's export has no ids.
+Sites added here to such an entry are marked `local` and stay when a newer list
+is loaded.
+
 An entry is the config file's own struct (`scanner_core::channels::Entry`),
 kept as JSON, so a field added to `ChannelEntry` or `RepeaterEntry` needs no
 migration, only a place in the form (`entryForm` in `11-channels.js`) and, if
