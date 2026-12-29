@@ -340,14 +340,14 @@ function channelPage(root, asked) {
   function renderHead() {
     if (stopped) return;
     const { c, hz, e } = here();
-    const known = !!(e || c.name);
     const input = c.kind === 'repeater_input';
     const title = c.name || (e && e.entry.name) || 'Not identified';
-    fill(head, h('div', { class: 'page-title ch-title' }, h('h1', {}, h('span', { class: 'mono' }, MHZ(hz, 4)), ' ', title, input ? ' (input)' : ''), helpLink('channels'),
+    fill(head, h('div', { class: 'page-title ch-title' }, h('h1', {}, h('span', { class: 'mono' }, MHZ(hz, 4)), ' ', title, input ? ' (input)' : ''),
+      canLabel() && list.band && formBox.hidden ? h('button', { type: 'button', class: 'icon-btn ch-edit', title: 'Edit this channel', 'aria-label': 'Edit this channel', onclick: openForm }, pencilIcon()) : null,
+      helpLink('channels'),
       h('span', {}, channelBadges(c, activeChannels().has(c.freq_hz))),
       h('span', { class: 'spacer' }),
       can('recordings.view') ? h('a', { class: 'dl-btn', href: `#/recordings?freq=${MHZ(hz, 4)}` }, 'Recordings') : null,
-      canLabel() && list.band && formBox.hidden ? h('button', { type: 'button', class: known ? '' : 'primary', onclick: openForm }, known ? 'Edit' : 'Say what it is') : null,
       can('channels.edit') && !c.unwatched && c.kind !== 'none' ? channelButtons(c, renderHead) : null));
   }
 
@@ -365,13 +365,12 @@ function channelPage(root, asked) {
       h('p', { class: 'net-facts' }, facts, c.pair_hz ? [' · ', h('a', { href: channelHref(c.pair_hz) }, `${c.kind === 'repeater_output' ? 'input' : 'output'} ${MHZ(c.pair_hz, 4)}`)] : null),
       c.sites ? h('ul', { class: 'sites net-facts' }, c.sites.map((st) => h('li', {}, h('span', { class: 'mono' }, st.tone || 'no tone'), ' ', st.name))) : null,
       x.notes ? h('p', { class: 'ch-notes' }, x.notes) : null,
-      !e && list.band ? h('p', { class: 'muted net-facts' }, `Nobody has said yet what ${MHZ(hz, 4)} MHz is.${can('channels.comment') || canLabel() ? ' If you know from what you hear, write it down here.' : ''}`) : null,
       e && e.updated_by && signedIn() ? h('p', { class: 'muted net-facts' }, `Last changed by ${e.updated_by}, ${dateTimeFmt.format(new Date(e.updated_ms))}`) : null,
       list.error ? h('p', { class: 'error' }, list.error.message) : null);
   }
 
   // ---- comments ----
-  const box = h('textarea', { rows: 2, maxlength: 1000, 'aria-label': 'Comment', placeholder: 'What you heard: who, when, what about' });
+  const box = h('textarea', { rows: 2, maxlength: 1000, 'aria-label': 'Comment', placeholder: 'Add a comment' });
   const problem = h('span', { class: 'error', role: 'alert' });
   const said = h('ul', { class: 'comments' });
   const write = can('channels.comment') ? h('form', { class: 'comment-form' }, box, h('div', { class: 'net-form-foot' }, h('button', { type: 'submit' }, 'Comment'), problem)) : null;
@@ -411,7 +410,7 @@ function channelPage(root, asked) {
             await api(`/channels/history/${l.id}/undo`, { method: 'POST' });
             await loadChannels(); await list.load();
           }, 'mini')),
-        h('div', { class: 'comment-text' }, changeText(l)))) : h('li', { class: 'muted' }, 'None since the list was made.')),
+        h('div', { class: 'comment-text' }, changeText(l)))) : h('li', { class: 'muted' }, 'No changes to this channel yet.')),
       v.next_before ? h('button', { type: 'button', class: 'mini', onclick: () => loadHistory(v.next_before) }, 'Older') : null));
   }
 
@@ -442,14 +441,14 @@ function entryForm(list, old, hz, close, done) {
   const b = list.band;
 
   const f = {
-    name: text(e.name, { maxlength: 80, placeholder: 'Who or what it is' }),
+    name: text(e.name, { maxlength: 80 }),
     freq: mhz(e.freq || e.output || (hz ? `${hz} Hz` : ''), { required: true, disabled: !full && !!hz, placeholder: '146.52' }),
     offset: mhz(e.offset === undefined ? '-600 kHz' : e.offset, { placeholder: '-0.6' }),
     call: text(e.call, { maxlength: 80 }),
     location: text(e.location, { maxlength: 80 }),
     tone: text(e.tone, { inputmode: 'decimal', class: 'mono', placeholder: 'none' }),
     dcs: text(e.dcs, { class: 'mono', placeholder: 'none', maxlength: 4 }),
-    notes: h('textarea', { rows: 3, maxlength: 2000, placeholder: 'Anything worth knowing: who uses it, when, links' }),
+    notes: h('textarea', { rows: 3, maxlength: 2000 }),
     mode: h('select', {}, h('option', { value: '' }, 'The band’s usual'), ENTRY_MODES.map(([v, t]) => h('option', { value: v, selected: e.mode === v }, t)),
       e.mode && !ENTRY_MODES.some(([v]) => v === e.mode) ? h('option', { value: e.mode, selected: true }, e.mode.toUpperCase()) : null),
     bandwidth: khz(e.bandwidth, { placeholder: inUnit(b.bandwidth, 'khz') }),

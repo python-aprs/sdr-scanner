@@ -24,18 +24,21 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
-/** A download icon: an arrow down to a line. */
-function downloadIcon() {
+/** A 16 px line icon from an SVG path. */
+function lineIcon(d) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', 'dl-icon');
   const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10');
+  path.setAttribute('d', d);
   svg.append(path);
   return svg;
 }
+/** An arrow down to a line. */
+const downloadIcon = () => lineIcon('M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10');
+const pencilIcon = () => lineIcon('M3 13l.7-3L11 2.7l2.3 2.3L6 12.3zM9.5 4.2l2.3 2.3');
 /** A link that downloads a file, drawn as a button with the icon. */
 function downloadLink(href, label, title, onclick) {
   return h('a', { href, download: '', class: 'dl-btn', title, onclick: (e) => { e.stopPropagation(); if (onclick) onclick(e); } }, downloadIcon(), label);

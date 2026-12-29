@@ -319,13 +319,13 @@ const HELP = [
       { h: 'Say what you hear' },
       { dl: [
         ['Comments', 'Who or what you heard, on any frequency, listed or not. Everyone who sees Channels can read them; only people who are logged in see who wrote them.'],
-        ['Say what it is / Edit', 'Name a frequency nobody has identified, or correct a name, tone, callsign or notes. The new name shows on the recordings already made there too. This changes nothing about what is recorded.'],
+        ['The pencil', 'Name a frequency nobody has identified, or correct a name, tone, callsign or notes. The new name shows on the recordings already made there too. This changes nothing about what is recorded.'],
         ['Changes', 'Everything done to that entry, by whom, each with an **Undo**.'],
       ] },
       'Each takes a permission: ask an admin if you don’t see the buttons.',
       { h: 'Change what is recorded' },
       { dl: [
-        ['Add a channel, Edit', 'With permission to change channels the form also has the frequency, repeater offset, mode, bandwidth, and whether to record it. Changes work at once: the scanner keeps running, and calls on other channels aren’t interrupted.'],
+        ['Add a channel, the pencil', 'With permission to change channels the form also has the frequency, repeater offset, mode, bandwidth, and whether to record it. Changes work at once: the scanner keeps running, and calls on other channels aren’t interrupted.'],
         ['Never recorded', 'Ranges the scanner leaves alone, listed under the channels.'],
         ['Lock out', 'Stops the channel being decoded and recorded, for everyone. It asks once more first. To silence a channel only for yourself, use its Mute on the Live page instead.'],
         ['Priority', 'The channel always opens, even when the scanner is already recording as many channels as it allows at once.'],
