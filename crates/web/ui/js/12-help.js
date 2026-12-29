@@ -345,6 +345,7 @@ const HELP = [
         ['Lock out', 'Stops the channel being decoded and recorded, for everyone. It asks once more first. To silence a channel only for yourself, use its Mute on the Live page instead.'],
         ['Priority', 'The channel always opens, even when the scanner is already recording as many channels as it allows at once.'],
         ['Wide audio', 'Recorded up to 6.8 kHz instead of 3.4, for data modes that fill the channel. Set in the config file.'],
+        ['No decoding', 'Its recordings aren’t looked through for pictures and other data. Set in the config file.'],
         ['Reset / Remove', 'Undo a change made here and go back to the config file. **Remove** clears a lockout on a frequency that isn’t a listed channel, such as an automatic spur lockout.'],
       ] },
     ],

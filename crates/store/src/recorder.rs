@@ -458,8 +458,12 @@ impl Recorder {
                         }
                     }
                     if self.decode {
-                        self.index
-                            .queue_decode(o.row, scanner_core::clock::now_ns())?;
+                        let now = scanner_core::clock::now_ns();
+                        if o.start.slot.decode {
+                            self.index.queue_decode(o.row, now)?;
+                        } else {
+                            self.index.skip_decode(o.row, now)?;
+                        }
                     }
                     self.stats.files += 1;
                     self.stats.bytes += bytes;
@@ -519,6 +523,7 @@ mod tests {
             priority: false,
             record: true,
             wide_audio: false,
+            decode: true,
             name: Some("NM7R / W7LT".into()),
             origin: SlotOrigin::RepeaterOutput,
             pair: None,
@@ -582,6 +587,7 @@ mod tests {
                 priority: false,
                 record: true,
                 wide_audio: false,
+                decode: true,
                 name: None,
                 origin: SlotOrigin::Listed,
                 pair: None,
@@ -612,6 +618,58 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_without_decoding_is_not_queued() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Recorder::new(dir.path()).unwrap().with_decode_queue(true);
+        for (id, decode) in [(1, true), (2, false)] {
+            r.handle(Output::Open(TxStart {
+                id,
+                slot: Slot {
+                    freq: 144.96e6 + id as f64 * 20e3,
+                    bandwidth: 16e3,
+                    deviation: 5e3,
+                    mode: Mode::Nbfm,
+                    priority: false,
+                    record: true,
+                    wide_audio: false,
+                    decode,
+                    name: None,
+                    origin: SlotOrigin::Listed,
+                    pair: None,
+                    sites: Vec::new(),
+                },
+                start_sample: 0,
+                start_time: UNIX_EPOCH + Duration::from_secs(1_795_330_443),
+                audio_rate: 8000,
+            }))
+            .unwrap();
+            r.handle(Output::Audio {
+                id,
+                samples: vec![0.1; 40_000],
+            })
+            .unwrap();
+            r.handle(Output::Close(TxEnd {
+                id,
+                end_sample: 0,
+                signal_secs: 5.0,
+                peak_snr_db: 30.0,
+                mean_snr_db: 25.0,
+                tone: None,
+                digital: None,
+            }))
+            .unwrap();
+        }
+        let ix = r.index();
+        assert_eq!(ix.recent(5).unwrap().len(), 2);
+        assert_eq!(ix.decode_queue().unwrap().waiting, 1);
+        let job = ix.next_decode().unwrap().unwrap();
+        assert_eq!(job.freq_hz, 144.98e6);
+        ix.finish_decode(job.recording, 1, Ok(&[]), 30).unwrap();
+        // Nor does a later backfill take the other one.
+        assert_eq!(ix.queue_backfill(2, 40).unwrap(), 1);
+    }
+
+    #[test]
     fn writes_file_and_row() {
         let dir = tempfile::tempdir().unwrap();
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -629,6 +687,7 @@ mod tests {
                 priority: true,
                 record: true,
                 wide_audio: false,
+                decode: true,
                 name: Some("Calling".into()),
                 origin: SlotOrigin::Listed,
                 pair: None,
@@ -719,6 +778,7 @@ mod tests {
                 priority: false,
                 record: true,
                 wide_audio: false,
+                decode: true,
                 name: Some("DMR simplex".into()),
                 origin: SlotOrigin::Listed,
                 pair: None,
@@ -799,6 +859,7 @@ mod tests {
             priority: false,
             record: true,
             wide_audio: false,
+            decode: true,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,

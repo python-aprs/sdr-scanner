@@ -58,6 +58,7 @@ function viewChannels(root, params) {
     h('td', {}, active.has(c.freq_hz) ? h('span', { class: 'badge live' }, 'On air') : null,
       c.priority ? h('span', { class: 'badge prio' }, 'Priority') : null,
       c.wide_audio ? h('span', { class: 'badge', title: 'Recorded up to 6.8 kHz instead of 3.4, for data modes that need it' }, 'Wide audio') : null,
+      c.no_decode ? h('span', { class: 'badge', title: 'Its recordings aren’t looked through for pictures and other data' }, 'No decoding') : null,
       c.locked_out ? h('span', { class: 'badge lock' }, 'Locked out') : null,
       c.spur ? h('span', { class: 'badge', title: 'Locked out automatically: a carrier that stayed on with a steady level, like a birdie or a beacon. Reset or Remove to unlock.' }, 'Spur') : null,
       c.overridden && !c.spur ? h('span', { class: 'badge', title: 'Changed in the web UI; Reset goes back to the config file' }, 'Edited') : null),

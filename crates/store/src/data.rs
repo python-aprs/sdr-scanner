@@ -161,6 +161,17 @@ const DECODABLE: &str = "status = 'complete' AND mode IN ('nbfm', 'usb', 'lsb')"
 impl Index {
     // ---- the queue ----
 
+    /// Note that a recording is not to be looked through, as its channel is
+    /// set not to be (`decode = false`), so that a backfill leaves it alone.
+    pub fn skip_decode(&self, recording: i64, now_ns: i64) -> Result<(), IndexError> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO decode_jobs (transmission_id, status, backfill, queued_ns)
+             VALUES (?1, 'skipped', 0, ?2)",
+            params![recording, now_ns],
+        )?;
+        Ok(())
+    }
+
     /// Queue a recording for the decoder, if it may hold data.
     pub fn queue_decode(&self, recording: i64, now_ns: i64) -> Result<(), IndexError> {
         self.db.execute(

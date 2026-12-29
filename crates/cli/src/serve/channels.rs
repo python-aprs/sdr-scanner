@@ -146,6 +146,7 @@ fn channel_list(slots: &[WatchedSlot], overrides: &[Override]) -> Vec<ChannelInf
                 priority: s.priority,
                 locked_out: !s.record,
                 wide_audio: s.wide_audio,
+                no_decode: !s.decode,
                 pair_hz: s.pair.filter(|&f| watched(f)),
                 overridden: overridden(s.freq).is_some(),
                 spur: overrides
@@ -174,6 +175,7 @@ fn channel_list(slots: &[WatchedSlot], overrides: &[Override]) -> Vec<ChannelInf
                     priority: false,
                     locked_out: true,
                     wide_audio: false,
+                    no_decode: false,
                     pair_hz: None,
                     overridden: true,
                     spur: o.updated_by == SPUR_DETECTOR,

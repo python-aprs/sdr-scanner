@@ -228,6 +228,10 @@ with `wide_audio = true` in the config file is recorded up to 6.8 kHz (16 kHz
 sample rate), which data modes that fill the channel need, such as VARA FM
 wide. Its files are twice the size.
 
+With `decode = false` a channel's or repeater's recordings are not queued for
+the decoder, and `--backfill` leaves those made meanwhile alone too. Packets
+and FT8 are still decoded as they are heard.
+
 ### Accounts and permissions
 
 People log in with a password (browser session); scripts use an API token.

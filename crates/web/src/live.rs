@@ -69,6 +69,10 @@ pub struct ChannelInfo {
     /// Recorded with wide audio (`wide_audio` in the config file).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wide_audio: bool,
+    /// Its recordings are left out of the decode queue (`decode = false` in
+    /// the config file).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_decode: bool,
     /// For a repeater, the frequency of its other half (input or output)
     /// when that is watched too.
     pub pair_hz: Option<f64>,
