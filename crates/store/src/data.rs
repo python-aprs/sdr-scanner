@@ -462,7 +462,8 @@ impl Index {
         if let Ok((data, packets)) = found {
             for p in parts {
                 tx.execute(
-                    "DELETE FROM data WHERE transmission_id = ?1 AND kind = 'session'",
+                    "DELETE FROM data WHERE transmission_id = ?1
+                         AND kind IN ('session', 'unidentified')",
                     [p.job.recording],
                 )?;
             }

@@ -247,6 +247,14 @@ there, for when no new one waits, and `--once` ends when nothing does.
   Winlink mail is read from both (`scanner_core::winlink`).
   `crates/decode/src/session.rs` has an ignored test that runs both programs
   on audio.
+- **Unidentified data** (`crates/decode/src/unknown.rs`): what is as steady
+  but wasn't read by any of these is stored as the kind `unidentified`, one
+  row a session. Level and spectrum tell it from hiss, tones and speech; the
+  file has the measurements the limits come from, and an ignored test that
+  says what it makes of recordings, for when a limit has to move.
+- To add a mode: a function in `scanner_decode::decode` if one recording is
+  enough, else a reader in `session.rs`. What it finds is stored under a kind
+  the Data page knows, with the mode as its badge.
 - A recording the decoder ended on twice (a crash, or out of memory) is
   given up on. To change a decoder so that old recordings should be looked
   through again, raise `scanner_decode::VERSION`; `--backfill` then takes

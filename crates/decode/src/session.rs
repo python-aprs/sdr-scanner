@@ -5,6 +5,7 @@
 //! is quiet: a VARA link can only be read from its beginning.
 
 use crate::modem::{self, Programs, RATE};
+use crate::unknown;
 use scanner_core::afsk::Frame;
 use scanner_core::dsp::Resampler;
 use scanner_core::winlink::{Heard, Kind, Stream, sessions};
@@ -46,6 +47,19 @@ pub struct Session {
 pub struct Sessions {
     pub sessions: Vec<Session>,
     pub packets: Vec<PacketRow>,
+    /// Data nobody could read, stored as the kind `unidentified`.
+    pub unidentified: Option<Unidentified>,
+}
+
+/// Data-like signals on one frequency, a moment apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unidentified {
+    pub recording: i64,
+    pub start_ns: i64,
+    pub end_ns: i64,
+    /// `count` recordings of it, `secs` it was sent for in all, and
+    /// `low_hz` to `high_hz`, where most of its power was.
+    pub detail: Value,
 }
 
 /// The recordings of a session one after the other.
@@ -150,7 +164,50 @@ pub fn decode(
         let frames = modem::modem73(p, programs.modem73_speed, &play, stop)?;
         read_modem73(&tape, &frames, &mut found);
     }
+    if !is_vara && found.sessions.is_empty() {
+        found.unidentified = unidentified(dir, parts);
+    }
     Ok(found)
+}
+
+/// The recordings nobody could read that still sound like data.
+fn unidentified(dir: &Path, parts: &[Part]) -> Option<Unidentified> {
+    let mut found: Option<(Unidentified, unknown::Unknown, usize)> = None;
+    for p in parts {
+        let Some(u) = scanner_store::wav::read(&dir.join(&p.job.wav_path))
+            .ok()
+            .and_then(|(rate, x)| unknown::look(&x, rate))
+        else {
+            continue;
+        };
+        match &mut found {
+            Some((f, all, count)) => {
+                f.end_ns = p.job.end_ns;
+                all.secs += u.secs;
+                all.low_hz = all.low_hz.min(u.low_hz);
+                all.high_hz = all.high_hz.max(u.high_hz);
+                *count += 1;
+            }
+            None => {
+                let f = Unidentified {
+                    recording: p.job.recording,
+                    start_ns: p.job.start_ns,
+                    end_ns: p.job.end_ns,
+                    detail: Value::Null,
+                };
+                found = Some((f, u, 1));
+            }
+        }
+    }
+    found.map(|(mut f, u, count)| {
+        f.detail = json!({
+            "count": count,
+            "secs": (u.secs * 10.0).round() / 10.0,
+            "low_hz": u.low_hz.round(),
+            "high_hz": u.high_hz.round(),
+        });
+        f
+    })
 }
 
 fn gaps(lines: &[Value]) -> bool {

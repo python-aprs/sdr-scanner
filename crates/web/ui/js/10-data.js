@@ -11,16 +11,18 @@ const DATA_VIEWS = [
   ['pictures', 'Pictures', 'data.view', 'viewPictures', 'pictures'],
   ['ft8', 'FT8', 'ft8.view', 'viewFt8', 'ft8'],
   ['raw', 'Raw', 'packets.view', 'viewPackets', 'packets'],
+  ['unidentified', 'Unidentified', 'data.view', 'viewUnidentified', 'unidentified'],
 ];
 // Each kind of entry: its name on the chart, and the view it leads to.
 const DATA_KINDS = {
   aprs: ['APRS', 'aprs'], winlink: ['Winlink', 'winlink'], picture: ['Pictures', 'pictures'],
   ft8: ['FT8', 'ft8'], packets: ['Other packets', 'raw'], session: ['VARA, Modem73', 'raw'],
+  unidentified: ['Unidentified', 'unidentified'],
 };
 const kindDot = (kind) => h('i', { class: `kind-dot k-${kind}`, 'aria-hidden': 'true' });
 
 function viewData(root, params) {
-  const draw = { viewAllData, viewPackets, viewWinlink, viewPictures, viewFt8 };
+  const draw = { viewAllData, viewPackets, viewWinlink, viewPictures, viewFt8, viewUnidentified };
   const mine = DATA_VIEWS.filter(([, , perm]) => perm && can(perm));
   // With one kind to see, the list of all is that one.
   if (!params.get('view') && new Set(mine.map((v) => v[4])).size === 1) params.set('view', mine[0][0]);
@@ -49,6 +51,11 @@ function dataTag(r) {
     return h('div', { class: 'call' }, h('a', {
       class: 'data-tag', href: `#/data?${new URLSearchParams(p)}`, title: 'See what was sent', onclick: (e) => e.stopPropagation(),
     }, kindDot('session'), r.data.mode));
+  }
+  if (r.data.kind === 'unidentified') {
+    return h('div', { class: 'call' }, h('a', {
+      class: 'data-tag', href: `#/data?view=unidentified&id=${r.data.id}`, title: 'Sounds like data, but nothing here could read it', onclick: (e) => e.stopPropagation(),
+    }, kindDot('unidentified'), 'Unidentified data'));
   }
   return h('div', { class: 'call' }, h('a', {
     class: 'data-tag', href: `#/data?view=pictures&id=${r.data.id}`, title: 'See the picture in this recording', onclick: (e) => e.stopPropagation(),
@@ -87,19 +94,22 @@ function dataRow(kind, when, freqHz, head, body, side) {
     side ? h('div', { class: 'data-side' }, side) : null);
 }
 
+/** A button that plays the recording something was found in. */
+const playSound = (d, label, title) => (d.recording && canPlay() ? h('button', { type: 'button', class: 'mini', onclick: async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  try {
+    player.play([await api(`/recordings/${d.recording}`)], 0, { label, title });
+  } catch (_) { b.textContent = 'The sound is gone'; return; }
+  b.disabled = false;
+} }, 'Play sound') : null);
+
 /** A picture's own line or card. */
 function pictureParts(d) {
   const x = d.detail || {};
   const cut = x.lines && x.height && x.lines < x.height;
   const facts = [x.width ? `${x.width} × ${x.height}` : null, fmtSecs((d.end_ns - d.start_ns) / 1e9)].filter(Boolean).join(' · ');
-  const play = d.recording && canPlay() ? h('button', { type: 'button', class: 'mini', onclick: async (e) => {
-    const b = e.currentTarget;
-    b.disabled = true;
-    try {
-      player.play([await api(`/recordings/${d.recording}`)], 0, { label: 'Picture', title: 'The sound this picture was sent as' });
-    } catch (_) { b.textContent = 'The sound is gone'; return; }
-    b.disabled = false;
-  } }, 'Play sound') : null;
+  const play = playSound(d, 'Picture', 'The sound this picture was sent as');
   const alt = `Picture received on ${MHZ(d.freq_hz, 4)} MHz, ${dayLabel(nsDate(d.start_ns))} ${timeFmt.format(nsDate(d.start_ns))}`;
   return {
     head: [h('strong', {}, 'Picture'), d.mode ? h('span', { class: 'badge' }, d.mode) : null,
@@ -337,6 +347,7 @@ function viewAllData(root, params) {
       return folding(row, 'Read mail', () => sessionEl(x));
     }
     if (x.kind === 'session') return sessionRow(x, needle);
+    if (x.kind === 'unidentified') return unidentifiedRow(x);
     const p = pictureParts(x);
     return dataRow(x.kind, timeRange(x.start_ns, x.start_ns), x.freq_hz, p.head,
       [h('p', { class: 'muted data-facts' }, p.facts), p.buttons], p.image);
@@ -403,16 +414,39 @@ function viewAllData(root, params) {
   return () => { stops.forEach((f) => f()); clearTimeout(later); };
 }
 
-// ----- VARA links -----
+// ----- VARA links, unidentified data -----
 /** The Raw view of what VARA sent: one line a link, call or test. */
-function viewLinks(root, params) {
+const viewLinks = (root, params) => viewOneKind(root, params, {
+  only: { kind: 'session', modem: MODEMS.vara[1] },
+  hint: 'Matches callsigns and the text sent, any case',
+  row: (d) => sessionRow(d, params.get('q') || '', true),
+  none: 'No VARA heard yet.', noMatch: 'No VARA links match.', gone: 'That link is gone.',
+});
+/** What sounds like data, but nothing here could read. */
+const viewUnidentified = (root, params) => viewOneKind(root, params, {
+  only: { kind: 'unidentified' },
+  hint: 'Matches the channel’s name, any case',
+  row: (d) => unidentifiedRow(d, true),
+  none: 'Nothing yet. Steady signals that sound like data, but that nothing here can read, show up here.',
+  noMatch: 'Nothing matches.', gone: 'That is gone.',
+});
+function unidentifiedRow(x, day) {
+  const d = x.detail || {};
+  const facts = [d.count > 1 ? `${fmtCount(d.count)} recordings` : null, fmtSecs(d.secs), `${fmtCount(d.low_hz)} to ${fmtCount(d.high_hz)} Hz`];
+  return dataRow('unidentified', (day ? `${dayLabel(nsDate(x.start_ns))} ` : '') + timeRange(x.start_ns, x.end_ns), x.freq_hz, h('strong', {}, 'Unidentified data'),
+    [h('p', { class: 'muted data-facts' }, facts.filter(Boolean).join(' · ')),
+      h('div', { class: 'data-buttons' }, playSound(x, 'Unidentified data', 'What it sounded like'),
+        x.recording && can('recordings.view') ? h('a', { class: 'mini-link', href: `#/recordings?id=${x.recording}` }, 'Recording') : null)]);
+}
+
+/** A list of one kind of entry, newest first. */
+function viewOneKind(root, params, of) {
   const queue = decodeQueue();
-  const { form } = packetFilters(params, 'Matches callsigns and the text sent, any case', queue.el);
-  const needle = params.get('q') || '';
+  const { form } = packetFilters(params, of.hint, queue.el);
   const list = h('div', { class: 'data-list' });
   const status = h('div', { class: 'empty', hidden: true });
   const more = h('button', { type: 'button', hidden: true }, 'Load older');
-  // Opened from a recording or a session: that link first.
+  // Opened from a recording or a session: that entry first.
   const picked = Number(params.get('id')) || null;
   const bare = new URLSearchParams(params);
   bare.delete('id');
@@ -423,7 +457,7 @@ function viewLinks(root, params) {
   let next = null, loaded = false;
   async function load(older) {
     const q = packetQuery(params);
-    q.set('kind', 'session'); q.set('modem', MODEMS.vara[1]);
+    for (const [k, v] of Object.entries(of.only)) q.set(k, v);
     try {
       if (older) q.set('before', next);
       // A little room: numbers this long lose their last digits.
@@ -432,16 +466,16 @@ function viewLinks(root, params) {
       if (older || !loaded) next = res.next_before;
       const fresh = res.items.filter((d) => !shown.has(d.id));
       fresh.forEach((d) => shown.add(d.id));
-      const rows = fresh.map((d) => sessionRow(d, needle, true));
+      const rows = fresh.map(of.row);
       if (older) list.append(...rows); else list.prepend(...rows);
       if (picked && !loaded && fresh[0] && fresh[0].id === picked) { const b = rows[0].querySelector('.data-side button'); if (b) b.click(); }
       loaded = true;
       $('#pk-count').textContent = shown.size ? `${fmtCount(shown.size)}${next === null ? '' : '+'} shown` : '';
       status.hidden = shown.size > 0;
-      status.textContent = [...packetQuery(params).keys()].length ? 'No VARA links match.' : 'No VARA heard yet.';
+      status.textContent = [...packetQuery(params).keys()].length ? of.noMatch : of.none;
       more.hidden = next === null;
     } catch (e) {
-      status.hidden = false; status.textContent = e.status === 404 ? 'That link is gone.' : e.message;
+      status.hidden = false; status.textContent = e.status === 404 ? of.gone : e.message;
     }
   }
   more.onclick = async () => { more.disabled = true; await load(true); more.disabled = false; };
