@@ -22,6 +22,9 @@ pub struct Command {
     /// Names its permission, `node.run.<id>`.
     pub id: String,
     pub label: String,
+    /// The heading it is under on the Node page.
+    #[serde(default)]
+    pub group: String,
     #[serde(default)]
     pub detail: String,
     /// What to key after a code. A final `N` is one or more digits, a final
@@ -32,6 +35,10 @@ pub struct Command {
     pub open: bool,
     /// What the number is, for a command that takes one: "Node number".
     pub arg: Option<String>,
+    /// A program that lists what the number can be, one a line: the number, a
+    /// space, what it stands for. Shown to those who may give the command.
+    #[serde(default)]
+    pub choices: Vec<String>,
     /// An app_rpt function, as in rpt.conf: `ilink,3`. The number, if it
     /// takes one, goes to it.
     pub rpt: Option<String>,
@@ -99,7 +106,7 @@ impl Command {
         self.arg.is_some()
     }
 
-    fn arg_ok(&self, arg: &str) -> bool {
+    pub(super) fn arg_ok(&self, arg: &str) -> bool {
         let one = self.dtmf.as_ref().is_some_and(|d| d.ends_with('X'));
         if !self.takes_arg() {
             return arg.is_empty();
@@ -170,8 +177,14 @@ impl Command {
         if self.rpt.as_ref().is_some_and(|r| !is_function(r)) {
             return bad("rpt is a function and its number, such as ilink,3");
         }
-        if self.run.first().is_some_and(|p| !p.starts_with('/')) {
+        if [&self.run, &self.choices]
+            .iter()
+            .any(|p| p.first().is_some_and(|p| !p.starts_with('/')))
+        {
             return bad("give the program's whole path");
+        }
+        if !self.choices.is_empty() && !self.takes_arg() {
+            return bad("choices are for a command with arg");
         }
         if let Some(d) = &self.dtmf {
             let stem = d.strip_suffix(['N', 'X']).unwrap_or(d);
@@ -294,12 +307,22 @@ mod tests {
                 .find_map(|x| x.matches(digits).map(|a| (x.id.as_str(), a.to_string())))
         };
         assert_eq!(find("32560"), Some(("link", "2560".into())));
-        assert_eq!(find("84"), Some(("packet-on", String::new())));
-        assert_eq!(find("91"), Some(("vara-on", String::new())));
-        assert_eq!(find("92"), Some(("modem73-on", String::new())));
-        assert_eq!(find("75"), Some(("phone-patch", "5".into())));
+        assert_eq!(find("81"), Some(("packet-on", String::new())));
+        assert_eq!(find("82"), Some(("vara-on", String::new())));
+        assert_eq!(find("83"), Some(("modem73-on", String::new())));
+        assert_eq!(find("65"), Some(("phone-patch", "5".into())));
         assert_eq!(find("711"), Some(("identify", String::new())));
-        for no in ["", "3", "7", "719", "84x", "3;id", "312345678901"] {
+        for no in [
+            "",
+            "3",
+            "7",
+            "6",
+            "719",
+            "88",
+            "81x",
+            "3;id",
+            "312345678901",
+        ] {
             assert_eq!(find(no), None, "{no}");
         }
         let link = c.command("link").unwrap();
@@ -333,6 +356,7 @@ mod tests {
             "id = \"a\"\nrun = [\"/bin/true\", \"{N}\"]",
             "id = \"a\"\nrun = [\"/bin/true\"]\ndtmf = \"3N\"",
             "id = \"a\"\nrun = [\"/bin/true\"]\ndtmf = \"3*\"",
+            "id = \"a\"\nrun = [\"/bin/true\"]\nchoices = [\"/bin/true\"]",
             "id = \"a\"\nrun = [\"/bin/true\"]\ntypo = 1",
         ] {
             assert!(one(bad).is_err(), "{bad}");
@@ -366,7 +390,7 @@ mod tests {
 
         // An unknown command leaves the code alone.
         let code = totp(KEY, NOW);
-        for tail in ["", "3", "719", "84x", "٣"] {
+        for tail in ["", "3", "719", "81x", "٣"] {
             assert_eq!(go(format!("{code}{tail}")).0, "unknown", "{tail}");
         }
         let (word, run) = go(format!("{code}32560"));
@@ -377,9 +401,9 @@ mod tests {
         assert_eq!(argv.last().unwrap(), "rpt cmd 41759 ilink 3 2560");
         assert_eq!(go(format!("{code}32560")), ("bad".into(), None));
         // Not one of theirs; the code is spent all the same.
-        assert_eq!(go(format!("{}84", codes[0])), ("denied".into(), None));
+        assert_eq!(go(format!("{}81", codes[0])), ("denied".into(), None));
         assert_eq!(go(format!("{}32560", codes[0])).0, "bad");
-        assert_eq!(go(format!("{}75", codes[1])), ("patch 5".into(), None));
+        assert_eq!(go(format!("{}65", codes[1])), ("patch 5".into(), None));
         let log: Vec<String> = auth
             .recent_audit(9)
             .unwrap()

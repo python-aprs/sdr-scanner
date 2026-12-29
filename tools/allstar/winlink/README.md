@@ -5,11 +5,11 @@ behind it. One runs at a time:
 
 | Command | Mode | Modem | Stations use |
 |---|---|---|---|
-| 84 | `packet` | Dire Wolf | 1200 baud AX.25 packet |
-| 91 | `vara` | [xara](https://github.com/Tom-Neverwinter/xara-streisand) | VARA FM, narrow |
-| 92 | `modem73` | [Modem73](https://github.com/RFnexus/modem73) | Modem73, with AX.25 over its KISS port |
+| 81 | `packet` | Dire Wolf | 1200 baud AX.25 packet |
+| 82 | `vara` | [xara](https://github.com/Tom-Neverwinter/xara-streisand) | VARA FM, narrow |
+| 83 | `modem73` | [Modem73](https://github.com/RFnexus/modem73) | Modem73, with AX.25 over its KISS port |
 
-`*85` turns any of them off, and so do 30 minutes with no connections.
+`*80` turns any of them off, and so do 30 minutes with no connections.
 
 ```
 radio ── node 41759 ══ link ══ node 1998 (chan_usrp) ── UDP ── winlink-modem ── Dire Wolf, xara or Modem73

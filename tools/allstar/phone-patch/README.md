@@ -31,7 +31,8 @@ Runs on a Raspberry Pi 4's built-in Bluetooth with a Pixel 2.
 3. Put `"phone-patch"` in `with` in the node's file and run `scanner node
    install` (see [../README.md](../README.md)). Fill in the addresses in
    `chan_mobile.conf` and your speed dials in `custom/extensions/phone-patch.conf`;
-   the installer writes those only once.
+   the installer writes those only once. The Node page names each speed dial by
+   the comment on its line.
 4. On a simplex node (`duplex` 0 or 1), app_rpt keys the transmitter by VOX on
    the caller's audio, for at most `voxtimeout` and then listening for
    `voxrecover`, both in the node's file.

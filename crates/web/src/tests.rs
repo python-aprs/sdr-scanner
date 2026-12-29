@@ -2722,6 +2722,7 @@ async fn node_commands_need_their_own_permission() {
         [[command]]
         id = "say"
         label = "Say"
+        group = "Announce"
         arg = "Number"
         run = ["/bin/sh", "-c", "echo {{N}} >> {0}"]
         [[command]]
@@ -2731,8 +2732,9 @@ async fn node_commands_need_their_own_permission() {
         [[command]]
         id = "patch"
         label = "Patch"
-        dtmf = "7X"
+        dtmf = "6X"
         arg = "Speed dial"
+        choices = ["/bin/sh", "-c", "echo '1 Weather line'; echo '22 no'; echo 3"]
         dialplan = "patch {{N}}"
         "#,
         out.display()
@@ -2789,6 +2791,7 @@ async fn node_commands_need_their_own_permission() {
     };
     let mine = list(sam.clone().unwrap().0).await.json();
     assert_eq!(mine.as_array().unwrap().len(), 1);
+    assert_eq!(mine[0]["group"], "Announce");
     auth.edit_user(
         id,
         &accounts::UserEdit {
@@ -2797,14 +2800,12 @@ async fn node_commands_need_their_own_permission() {
         },
     )
     .unwrap();
+    let all = list(sam.clone().unwrap().0).await.json();
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    assert_eq!(all[0]["choices"], serde_json::Value::Null);
     assert_eq!(
-        list(sam.clone().unwrap().0)
-            .await
-            .json()
-            .as_array()
-            .unwrap()
-            .len(),
-        3
+        all[2]["choices"],
+        serde_json::json!([["1", "Weather line"]])
     );
     let r = send(&state, give(sam.clone(), "fail", n(""))).await;
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);

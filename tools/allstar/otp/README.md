@@ -6,12 +6,13 @@ protecting take a one-time code, from an authenticator app or a printed list:
 
 | Keys | Does |
 |---|---|
-| `*88 <code> 84` | packet mode on |
+| `*88 <code> 81` | packet mode on |
 | `*88 <code> 3 <node>` | link to a node (`2 <node>` to only listen) |
-| `*88 <code> 7 <n>` | phone patch, speed dial `n` (needs `[phone-patch]` in the dialplan; without it, leave `phone-patch` out with `without` in the node's file) |
+| `*88 <code> 6 <n>` | phone patch, speed dial `n` (needs `[phone-patch]` in the dialplan; without it, leave `phone-patch` out with `without` in the node's file) |
 
-`*3`, `*2`, `*4`, `*5` and `*84` stop working without one. Status reports, ID,
-extensions (`*6`), and everything that turns something off (`*1`, `*0`, `*85`)
+`*3`, `*2`, `*4`, `*5` and the data modes (81 to 83) stop working without one. Status reports, ID,
+extensions (`*6`), and everything that turns something off (`*1`, `*0`, `*80`,
+`*90`)
 stay open.
 
 The scanner keeps the codes with its accounts. People set up their own on the
