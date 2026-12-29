@@ -205,7 +205,7 @@ const HELP = [
       'The **Data** page has everything the scanner decoded that isn’t voice. **All** lists it together, newest first. There are far more APRS packets, other packets and FT8 messages than anything else, so those are counted in one line for each stretch between two other entries. **Show packets** lists them in place.',
       { ul: [
         'The chart on top has a row for each kind over the last 24 hours, or the time you filter by. A brighter mark means more was heard. Click a name to go to its view.',
-        '**APRS**, **Winlink**, **Pictures** and **FT8** each show one kind. **Raw** lists every packet, those that carry Winlink mail included, and with **Sent with** set to VARA FM, every VARA link.',
+        '**APRS**, **Winlink**, **Pictures** and **FT8** each show one kind. **Raw** lists every packet, those that carry Winlink mail included, and with **Sent with** set to VARA FM, every VARA link. **Unidentified** has what sounds like data but couldn’t be read.',
         'The filters stay as you go from one view to another.',
         'Pictures, VARA and Modem73 are decoded from the recordings a little after they were heard, when the scanner has time. While some are waiting, the page says how many and how far behind it is.',
       ] },
@@ -232,6 +232,17 @@ const HELP = [
         '**Show what was sent** opens a VARA link as a conversation. **[part missing]** stands for what was too damaged to read.',
         'A VARA link can only be read from its first call on. One whose start wasn’t heard is listed as **Not decoded**.',
         'VARA FM wide needs a channel recorded with wide audio, an option in the scanner’s config file.',
+      ] },
+    ],
+  },
+  {
+    id: 'unidentified', title: 'Unidentified data',
+    blocks: [
+      '[Unidentified](#/data?view=unidentified) lists signals that sound like data but that the scanner couldn’t read: at least 4 seconds at a steady level, and neither hiss, a plain tone, Morse nor touch tones. What was heard within half a minute on one frequency is one entry.',
+      { ul: [
+        '**Play sound** plays the first recording of it. The range in Hz says how low and how high it sounded, which helps to tell what it was.',
+        'It can be wrong. Music or a noisy signal may end up here, and very narrow modes such as PSK31 are missed.',
+        'A slow-scan TV picture whose start wasn’t heard shows up here too.',
       ] },
     ],
   },

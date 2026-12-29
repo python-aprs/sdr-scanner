@@ -1103,7 +1103,15 @@ async fn sessions_of_data_modems() {
         },
         channel: None,
     }];
+    let unknown = NewData {
+        kind: "unidentified",
+        start_ns: 10 * S,
+        end_ns: 20 * S,
+        detail: serde_json::json!({ "count": 1, "secs": 9.5, "low_hz": 500, "high_hz": 900 }),
+        ..Default::default()
+    };
     let found = [
+        (id, unknown),
         (id, link(1000 * S, false, plain)),
         (id, link(2000 * S, true, mail)),
         (id, link(3000 * S, true, login)),
@@ -1126,7 +1134,11 @@ async fn sessions_of_data_modems() {
             .collect()
     };
     let v = fetch(&all, "/data").await;
-    assert_eq!(types(&v), ["data", "winlink", "data"], "{v:#}");
+    assert_eq!(types(&v), ["data", "winlink", "data", "data"], "{v:#}");
+    let u = fetch(&all, "/data?kind=unidentified").await;
+    assert_eq!(u["items"][0], v["items"][3]);
+    assert_eq!(u["items"][0]["detail"]["secs"], 9.5);
+    assert_eq!(types(&u).len(), 1);
     assert_eq!(v["items"][1]["modem"], "VARA FM");
     assert_eq!(v["items"][1]["transfers"][0]["mid"], "AAAABBBBCCCC");
     assert!(

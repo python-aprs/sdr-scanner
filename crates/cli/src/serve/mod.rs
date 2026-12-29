@@ -402,7 +402,7 @@ pub fn serve(o: ServeOptions) -> Result<()> {
             }
         }
     }
-    feed.end_over(&mut out);
+    feed.finish(&mut out);
     scanner.finish(&mut out);
     let _ = outputs.send(&mut out);
     drop(outputs);

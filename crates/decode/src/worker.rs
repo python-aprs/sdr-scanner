@@ -146,7 +146,7 @@ fn read_session(
         return Ok(());
     }
     let found = r.as_ref().map_err(String::as_str);
-    let rows: Vec<(i64, NewData)> = found
+    let mut rows: Vec<(i64, NewData)> = found
         .map(|f| f.sessions.as_slice())
         .unwrap_or_default()
         .iter()
@@ -163,12 +163,34 @@ fn read_session(
             (s.recording, d)
         })
         .collect();
+    if let Ok(Sessions {
+        unidentified: Some(u),
+        ..
+    }) = &r
+    {
+        let d = NewData {
+            kind: "unidentified",
+            start_ns: u.start_ns,
+            end_ns: u.end_ns,
+            detail: u.detail.clone(),
+            ..Default::default()
+        };
+        rows.push((u.recording, d));
+    }
     let stored = found.map(|f| (rows.as_slice(), f.packets.as_slice()));
     ix.finish_session(parts, VERSION, stored, now_ns())?;
     let mhz = parts[0].job.freq_hz / 1e6;
     match r {
-        Ok(Sessions { sessions, .. }) => {
+        Ok(Sessions {
+            sessions,
+            unidentified,
+            ..
+        }) => {
             stats.found += sessions.len() as u64;
+            if let Some(u) = unidentified {
+                stats.found += 1;
+                eprintln!("{mhz:.4} MHz: unidentified data {}", u.detail);
+            }
             for s in &sessions {
                 eprintln!(
                     "{mhz:.4} MHz: {} {} in {} recordings ({:.1} s to decode)",
@@ -255,7 +277,7 @@ fn look(o: &Options, ix: &Index, job: &Job) -> Result<Result<Vec<Found>, String>
     let hold = match like {
         Sounds::Vara => true,
         // Packet radio is as steady, and the scanner read it already.
-        Sounds::Data if o.programs.modem73.is_some() => {
+        Sounds::Data { lasting } if lasting || o.programs.modem73.is_some() => {
             !ix.has_packets(job.freq_hz, job.start_ns, job.end_ns)?
         }
         _ => false,
@@ -371,5 +393,42 @@ mod tests {
         let s = run(&o, &stop).unwrap();
         assert_eq!((s.looked_at, s.found, s.failed), (1, 0, 1));
         let _ = gone;
+    }
+
+    #[test]
+    fn data_nobody_can_read_is_listed_once_a_session() {
+        const S: i64 = 1_000_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        let start = 1_798_400_000 * S;
+        let rtty = crate::unknown::tests::rtty(6);
+        // Two overs, a blip that isn't worth a line alone, and another
+        // time later.
+        let ids = [0, 16, 32, 3600].map(|at| {
+            let x = if at == 32 { &rtty[..20_000] } else { &rtty[..] };
+            let id = record(dir.path(), &ix, start + at * S, x);
+            ix.queue_decode(id, 1).unwrap();
+            id
+        });
+        let o = Options {
+            dir: dir.path().into(),
+            backfill: false,
+            once: true,
+            programs: Programs::default(),
+        };
+        let s = run(&o, &AtomicBool::new(false)).unwrap();
+        assert_eq!((s.looked_at, s.found, s.failed), (4, 2, 0));
+        let q = PacketQuery {
+            limit: 10,
+            ..Default::default()
+        };
+        let all = ix.data(&["unidentified"], &q).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].recording, Some(ids[3]));
+        let d = &all[1];
+        assert_eq!(d.recording, Some(ids[0]));
+        assert_eq!((d.start_ns, d.end_ns), (start, start + 22 * S));
+        assert_eq!((&d.detail["count"], d.mode.as_deref()), (&2.into(), None));
+        assert_eq!(d.detail["secs"], 12.0);
     }
 }

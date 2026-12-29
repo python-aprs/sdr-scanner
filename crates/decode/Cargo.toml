@@ -11,6 +11,7 @@ repository.workspace = true
 scanner-core.workspace = true
 scanner-store.workspace = true
 serde_json.workspace = true
+rustfft.workspace = true
 slowrx.workspace = true
 png.workspace = true
 

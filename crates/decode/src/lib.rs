@@ -14,11 +14,12 @@ pub mod modem;
 pub mod ofdm;
 pub mod session;
 pub mod sstv;
+pub mod unknown;
 pub mod worker;
 
 /// Goes up when the decoders find more than they used to, so that
 /// `scanner decode --backfill` looks through older recordings again.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// Something found in a recording. Times are seconds from its start.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,8 +53,11 @@ const STEADY_SECS: f64 = 0.5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sounds {
     Vara,
-    /// Some modem, perhaps Modem73.
-    Data,
+    /// Some modem, perhaps Modem73. `lasting` if there is enough of it to
+    /// be listed as unidentified when it isn't.
+    Data {
+        lasting: bool,
+    },
     Other,
 }
 
@@ -63,7 +67,9 @@ pub fn sounds(samples: &[f32], rate: u32) -> Sounds {
     if ofdm::is_vara(samples, rate) {
         Sounds::Vara
     } else if steady >= STEADY && secs >= STEADY_SECS {
-        Sounds::Data
+        Sounds::Data {
+            lasting: unknown::look(samples, rate).is_some(),
+        }
     } else {
         Sounds::Other
     }

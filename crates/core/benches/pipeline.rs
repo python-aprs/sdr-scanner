@@ -73,6 +73,10 @@ fn main() {
     let mut bank = FilterBank::new(p, 25_000.0);
     let slot = &plan[50];
     let cfg = ScannerConfig::default();
+    let live = ScannerConfig {
+        packets_apart: true,
+        ..Default::default()
+    };
     type Make<'a> = Box<dyn Fn(f64) -> Box<dyn Demod> + 'a>;
     let demods: Vec<(&str, Make)> = vec![
         (
@@ -82,6 +86,10 @@ fn main() {
         (
             "auto-detect",
             Box::new(|r| Box::new(AutoDetect::new(slot, r, &cfg))),
+        ),
+        (
+            "auto-detect, packets apart",
+            Box::new(|r| Box::new(AutoDetect::new(slot, r, &live))),
         ),
         ("DMR", Box::new(|r| Box::new(DmrVoice::new(r)))),
         ("System Fusion", Box::new(|r| Box::new(YsfVoice::new(r)))),
@@ -100,6 +108,7 @@ fn main() {
             d.process(&mut input, true, &mut audio);
             black_box(d.take_frames());
             black_box(d.take_calls());
+            black_box(d.take_packet_audio(2500));
             audio.clear();
         }
         chains.push((*name, t.elapsed().as_secs_f64()));

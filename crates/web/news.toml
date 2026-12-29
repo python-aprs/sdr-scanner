@@ -20,6 +20,13 @@ help = "channels"
 
 [[news]]
 date = "2026-12-29"
+title = "Unidentified data"
+text = "Signals that sound like data but that the scanner can't read are now listed on the Data tab, under Unidentified, with the sound to play back. That shows which modes are worth adding next."
+prs = [111]
+help = "unidentified"
+
+[[news]]
+date = "2026-12-29"
 title = "VARA FM and Modem73 on the Data tab"
 text = "The scanner reads what stations send each other with VARA FM and Modem73. Winlink mail passed that way is listed with the rest, and other links show what each station sent. This happens half a minute after a session ends."
 prs = [109]

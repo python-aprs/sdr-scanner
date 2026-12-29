@@ -215,6 +215,16 @@ lists them, through `GET /api/v1/packets`. `serve --kiss 127.0.0.1:8001`
 also serves them as KISS over TCP, so APRS software can treat the scanner
 as a receive-only TNC. No APRS field parsing happens here.
 
+`serve` reads packets on a thread of their own (`scanner/packets.rs`,
+`ScannerConfig::packets_apart`): the scanning loop copies the discriminator
+output of each channel that may carry packets to it, 0.1 s at a time, and
+gets the frames back a moment later. The audio waits in memory only. In the
+loop a `PreambleDetector` stays, so that bursts are muted for live listeners.
+It is the same decoder on the same samples, so it finds the same packets; a
+test compares the two. `serve --packets-in-loop` goes back to the old way.
+`scan` always reads in the loop, so that its output comes in the same order
+every time.
+
 `serve --feed 127.0.0.1:8002` lets a radio next to the scanner's antenna,
 such as an AllStarLink node, pause the scanner while it transmits and send
 its own channel's audio (`crates/cli/src/serve/feed.rs` has the wire format,
@@ -280,6 +290,14 @@ there, for when no new one waits, and `--once` ends when nothing does.
   Winlink mail is read from both (`scanner_core::winlink`).
   `crates/decode/src/session.rs` has an ignored test that runs both programs
   on audio.
+- **Unidentified data** (`crates/decode/src/unknown.rs`): what is as steady
+  but wasn't read by any of these is stored as the kind `unidentified`, one
+  row a session. Level and spectrum tell it from hiss, tones and speech; the
+  file has the measurements the limits come from, and an ignored test that
+  says what it makes of recordings, for when a limit has to move.
+- To add a mode: a function in `scanner_decode::decode` if one recording is
+  enough, else a reader in `session.rs`. What it finds is stored under a kind
+  the Data page knows, with the mode as its badge.
 - A recording the decoder ended on twice (a crash, or out of memory) is
   given up on. To change a decoder so that old recordings should be looked
   through again, raise `scanner_decode::VERSION`; `--backfill` then takes

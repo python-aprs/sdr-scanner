@@ -11,6 +11,7 @@
 //! and channel chains run in parallel with each other.
 
 mod channel;
+pub mod packets;
 
 use crate::afsk::Frame;
 use crate::channelizer::{Analyzer, BankParams, Block, FilterBank, ForwardFft};
@@ -24,13 +25,17 @@ use crate::ft8::monitor::Ft8Monitor;
 use crate::tone::Tone;
 use channel::{CallRec, Channel};
 use num_complex::Complex32;
+use packets::{Heard, PacketWorker};
 use rayon::prelude::*;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Chains at which `on_block` processes them on the rayon pool.
 const PARALLEL_CHAINS: usize = 2;
+
+/// Audio handed to the packet decoder at a time (s), where it runs apart.
+const PACKET_CHUNK_SECS: f64 = 0.1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScannerConfig {
@@ -79,6 +84,11 @@ pub struct ScannerConfig {
     /// decoders and switch to whichever finds its mode (see
     /// [`crate::demod::AutoDetect`]).
     pub auto_detect: bool,
+    /// Read packets on a thread of their own rather than in the scanning
+    /// loop (see [`packets`]): for a live radio, where the loop has to keep
+    /// up. Packets come out a moment later then, not at the same point in
+    /// every run.
+    pub packets_apart: bool,
 }
 
 impl Default for ScannerConfig {
@@ -104,6 +114,7 @@ impl Default for ScannerConfig {
             grid_tune_step: 2500.0,
             ssb_tune_step: 100.0,
             auto_detect: true,
+            packets_apart: false,
         }
     }
 }
@@ -236,6 +247,8 @@ pub struct ScannerStats {
     pub spurs: u64,
     /// AX.25 frames decoded on `afsk1200` slots.
     pub packets: u64,
+    /// Channel samples the packet decoder never got because it was behind.
+    pub packets_dropped: u64,
     /// FT8 messages decoded on `ft8` slots.
     pub ft8: u64,
     /// FT8 slots skipped because the decoder was behind.
@@ -285,6 +298,17 @@ pub struct Scanner {
     new_spurs: Vec<f64>,
     /// FT8 slots, demodulated all the time.
     ft8: Vec<Ft8Monitor>,
+    /// The packet decoder, if it runs apart from this loop.
+    packets: Option<PacketWorker>,
+    /// Channels it has audio of, open or just closed, by channel id.
+    tapped: HashMap<u64, Tapped>,
+}
+
+/// What it takes to say where and when a frame was heard.
+struct Tapped {
+    slot: Slot,
+    audio_t0: i64,
+    rate: f64,
 }
 
 /// A monitor for each FT8 slot: the one in `old` for that channel, else a
@@ -333,7 +357,10 @@ impl Scanner {
         let history_len = detector.preroll_blocks() as usize + 1;
         let mut bank = FilterBank::new(params, cfg.min_channel_rate);
         let ft8 = ft8_monitors(&detector, &mut bank, Vec::new());
+        let packets = cfg.packets_apart.then(PacketWorker::new);
         Scanner {
+            packets,
+            tapped: HashMap::new(),
             bank,
             analyzer: Analyzer::new(params),
             fft: Some(ForwardFft::new(params.n)),
@@ -586,6 +613,7 @@ impl Scanner {
         }
         for mut c in std::mem::take(&mut self.chains) {
             if c.records_audio() && !c.confirmed {
+                self.end_packets(&mut c);
                 end_live(&mut self.live, &mut c);
             } else {
                 self.chains.push(c);
@@ -665,6 +693,9 @@ impl Scanner {
             if c.tuned.name != s.name || c.tuned.sites != s.sites {
                 c.tuned.name = s.name.clone();
                 c.tuned.sites = s.sites.clone();
+                if let Some(t) = self.tapped.get_mut(&c.id) {
+                    t.slot = c.tuned.clone();
+                }
                 let calls = c.calls.iter().flatten().map(|r| r.id);
                 for id in calls.chain(c.confirmed.then_some(c.id)) {
                     out.push(Output::Relabel {
@@ -712,6 +743,13 @@ impl Scanner {
     /// End of stream: close all open transmissions.
     pub fn finish(&mut self, out: &mut Vec<Output>) {
         self.catch_up(out);
+        // What is still open closes knowing about its packets.
+        for mut c in std::mem::take(&mut self.chains) {
+            self.send_packets(&mut c, 0.0);
+            self.chains.push(c);
+        }
+        let heard = self.packets.as_mut().map(|w| w.finish());
+        self.packets_heard(heard.unwrap_or_default(), out);
         if let Some(last) = self.last_block {
             let mut events = std::mem::take(&mut self.events);
             events.clear();
@@ -724,6 +762,62 @@ impl Scanner {
         for i in 0..self.ft8.len() {
             let slots = self.ft8[i].finish();
             self.emit_ft8(i, slots, out);
+        }
+        let heard = self.packets.as_mut().map(|w| w.finish());
+        self.packets_heard(heard.unwrap_or_default(), out);
+    }
+
+    /// Hand the packet decoder a channel's audio, if it runs apart and there
+    /// are this many seconds of it.
+    fn send_packets(&mut self, c: &mut Channel, at_least: f64) {
+        let Some(w) = &mut self.packets else { return };
+        let audio = c.demod.take_packet_audio((at_least * c.rate) as usize);
+        if !audio.is_empty() {
+            self.tapped.entry(c.id).or_insert_with(|| Tapped {
+                slot: c.tuned.clone(),
+                audio_t0: c.audio_t0,
+                rate: c.rate,
+            });
+            w.push(c.id, c.rate, audio);
+            self.stats.packets_dropped = w.dropped;
+        }
+    }
+
+    /// The same for a channel about to close: the rest of its audio.
+    fn end_packets(&mut self, c: &mut Channel) {
+        self.send_packets(c, 0.0);
+        if let Some(w) = &mut self.packets
+            && self.tapped.contains_key(&c.id)
+        {
+            w.end(c.id);
+        }
+    }
+
+    /// Put out what the packet decoder found, and tell the channels.
+    fn packets_heard(&mut self, heard: Vec<(u64, Heard)>, out: &mut Vec<Output>) {
+        for (id, h) in heard {
+            if let Some(c) = self.chains.iter_mut().find(|c| c.id == id) {
+                c.demod.packet_heard(&h);
+            }
+            match h {
+                Heard::Preamble => {}
+                Heard::Frame { frame, at_sample } => {
+                    let Some(t) = self.tapped.get(&id) else {
+                        continue;
+                    };
+                    let per = self.bank.params().sample_rate / t.rate;
+                    let at = t.audio_t0 + (at_sample as f64 * per) as i64;
+                    self.stats.packets += 1;
+                    out.push(Output::Packet(Packet {
+                        slot: t.slot.clone(),
+                        time: self.clock.time_at(at.max(0) as u64),
+                        frame,
+                    }));
+                }
+                Heard::End => {
+                    self.tapped.remove(&id);
+                }
+            }
         }
     }
 
@@ -765,6 +859,10 @@ impl Scanner {
     fn on_block(&mut self, block: Block, out: &mut Vec<Output>) {
         self.stats.blocks += 1;
         self.last_block = Some(block.index);
+        if let Some(w) = &mut self.packets {
+            let heard = w.take();
+            self.packets_heard(heard, out);
+        }
         if self.paused {
             self.spare.push(block.bins);
             for m in &mut self.ft8 {
@@ -804,6 +902,14 @@ impl Scanner {
             for c in &mut self.chains {
                 c.process(&block, snrs[c.slot] >= close);
             }
+        }
+
+        if self.packets.is_some() {
+            let mut chains = std::mem::take(&mut self.chains);
+            for c in &mut chains {
+                self.send_packets(c, PACKET_CHUNK_SECS);
+            }
+            self.chains = chains;
         }
 
         for e in events.drain(..) {
@@ -874,6 +980,7 @@ impl Scanner {
             .collect();
         for i in found.into_iter().rev() {
             let mut c = self.chains.swap_remove(i);
+            self.end_packets(&mut c);
             end_live(&mut self.live, &mut c);
             if c.confirmed {
                 out.push(Output::Discard { id: c.id });
@@ -1011,6 +1118,7 @@ impl Scanner {
                     return;
                 };
                 let mut c = self.chains.swap_remove(pos);
+                self.end_packets(&mut c);
                 let p = *self.bank.params();
                 let snr = self.detector.snr_db(c.slot);
                 self.emitter().packets(&mut c, out);
@@ -2181,28 +2289,34 @@ mod tests {
                 s.mode = Mode::Afsk1200;
                 s.origin = SlotOrigin::Listed;
             }
-            let (out, stats) = collect(&x, &[s], ScannerConfig::default());
-            let packets: Vec<&Packet> = out
-                .iter()
-                .filter_map(|o| match o {
-                    Output::Packet(p) => Some(p),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(packets.len(), 1, "{stats:?}");
-            assert_eq!(
-                packets[0].frame.tnc2(),
-                "KF7HVM-9>APRS,WIDE2-1:>scanner test"
-            );
-            let t = packets[0]
-                .time
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_secs_f64();
-            let end = 0.3 + audio.len() as f64 / 31250.0;
-            assert!((t - end).abs() < 0.05, "{t} vs {end}");
-            assert_eq!(kept_opens(&out).len(), 0, "no audio files");
-            assert_eq!(stats.packets, 1);
+            for packets_apart in [false, true] {
+                let cfg = ScannerConfig {
+                    packets_apart,
+                    ..Default::default()
+                };
+                let (out, stats) = collect(&x, &[s.clone()], cfg);
+                let packets: Vec<&Packet> = out
+                    .iter()
+                    .filter_map(|o| match o {
+                        Output::Packet(p) => Some(p),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(packets.len(), 1, "{stats:?}");
+                assert_eq!(
+                    packets[0].frame.tnc2(),
+                    "KF7HVM-9>APRS,WIDE2-1:>scanner test"
+                );
+                let t = packets[0]
+                    .time
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs_f64();
+                let end = 0.3 + audio.len() as f64 / 31250.0;
+                assert!((t - end).abs() < 0.05, "{t} vs {end}");
+                assert_eq!(kept_opens(&out).len(), 0, "no audio files");
+                assert_eq!(stats.packets, 1);
+            }
         }
     }
 
@@ -2233,8 +2347,11 @@ mod tests {
 
     /// Live audio from `x` on one grid slot at 100 kHz: total seconds of
     /// samples sent that are not silence, and the outputs.
-    fn live_run(x: &[Complex32]) -> (f64, Vec<Output>) {
-        let cfg = ScannerConfig::default();
+    fn live_run(x: &[Complex32], packets_apart: bool) -> (f64, Vec<Output>) {
+        let cfg = ScannerConfig {
+            packets_apart,
+            ..Default::default()
+        };
         let rate = cfg.audio_rate as f64;
         let mut s =
             Scanner::with_params(cfg, params(), 0.0, SystemTime::UNIX_EPOCH, &[slot(100e3)]);
@@ -2257,6 +2374,53 @@ mod tests {
         (loud as f64 / rate, out)
     }
 
+    /// Reading packets on another thread finds the same ones, at the same
+    /// times, from strong to too weak to read, on a listed packet channel
+    /// and on one that is recorded.
+    #[test]
+    fn packets_read_apart_are_the_same_packets() {
+        use crate::afsk::tests::{afsk_audio, ui_frame};
+        let fs = params().sample_rate;
+        let mut x = scene(16.0, &[]);
+        for k in 0..20 {
+            let info = format!(">packet {k} of a row that gets weaker");
+            let frame = ui_frame("KF7HVM", "APRS", &[], info.as_bytes());
+            let audio = afsk_audio(&frame, 31250.0, 0.6, 0.6);
+            let on = ((0.3 + 0.75 * k as f64) * fs) as usize;
+            let level = 0.05 * 0.7f32.powi(k);
+            let mut ph = 0.0f64;
+            for i in 0..(audio.len() as f64 / 31250.0 * fs) as usize {
+                let a = audio[((i as f64 * 31250.0 / fs) as usize).min(audio.len() - 1)];
+                ph = (ph + 2.0 * PI * (100e3 + 5000.0 * a as f64) / fs).rem_euclid(2.0 * PI);
+                x[on + i] += Complex32::from_polar(level, ph as f32);
+            }
+        }
+        for mode in [Mode::Afsk1200, Mode::Nbfm] {
+            let mut found = [false, true].map(|packets_apart| {
+                let mut s = slot(100e3);
+                s.mode = mode;
+                let cfg = ScannerConfig {
+                    packets_apart,
+                    ..Default::default()
+                };
+                let (out, stats) = collect(&x, &[s], cfg);
+                assert_eq!(stats.packets_dropped, 0);
+                let packets: Vec<(SystemTime, String)> = out
+                    .iter()
+                    .filter_map(|o| match o {
+                        Output::Packet(p) => Some((p.time, p.frame.tnc2())),
+                        _ => None,
+                    })
+                    .collect();
+                (packets, kept_opens(&out).len())
+            });
+            found[1].0.sort();
+            assert_eq!(found[0], found[1], "{mode:?}");
+            let n = found[0].0.len();
+            assert!((5..20).contains(&n), "{mode:?}: {n} packets");
+        }
+    }
+
     #[test]
     fn packet_bursts_are_not_heard_live_decoded_or_not() {
         use crate::afsk::tests::{afsk_audio, ui_frame};
@@ -2274,18 +2438,20 @@ mod tests {
         bad[mid..mid + 200].fill(0.0);
         let burst = good.len() as f64 / 31250.0;
         for (name, audio) in [("decoded", &good), ("failed FCS", &bad)] {
-            let x = fm_audio_scene(audio, burst + 2.5, 0.3);
-            let (heard, out) = live_run(&x);
-            let packets = out
-                .iter()
-                .filter(|o| matches!(o, Output::Packet(_)))
-                .count();
-            assert_eq!(packets, (name == "decoded") as usize, "{name}");
-            assert!(
-                heard < 0.06,
-                "{name}: {heard:.3} s of a {burst:.3} s packet heard live"
-            );
-            assert_eq!(kept_opens(&out).len(), 0, "{name}: recorded");
+            for packets_apart in [false, true] {
+                let x = fm_audio_scene(audio, burst + 2.5, 0.3);
+                let (heard, out) = live_run(&x, packets_apart);
+                let packets = out
+                    .iter()
+                    .filter(|o| matches!(o, Output::Packet(_)))
+                    .count();
+                assert_eq!(packets, (name == "decoded") as usize, "{name}");
+                assert!(
+                    heard < 0.06,
+                    "{name}: {heard:.3} s of a {burst:.3} s packet heard live"
+                );
+                assert_eq!(kept_opens(&out).len(), 0, "{name}: recorded");
+            }
         }
     }
 
@@ -2311,7 +2477,7 @@ mod tests {
         add_fm_audio(&mut x, &first, 0.3);
         let again = 0.3 + 2.0 + burst + 0.1 + 0.4;
         add_fm_audio(&mut x, &voice(1.0), again);
-        let (heard, out) = live_run(&x);
+        let (heard, out) = live_run(&x, true);
         assert!(
             (2.7..3.1).contains(&heard),
             "{heard:.3} s heard of 3 s voice and a {burst:.3} s packet"
@@ -2335,7 +2501,7 @@ mod tests {
             .collect();
         for (name, audio) in [("tone", &tone), ("warble", &warble)] {
             let x = fm_audio_scene(audio, 3.0, 0.3);
-            let (heard, out) = live_run(&x);
+            let (heard, out) = live_run(&x, true);
             assert!(heard > 1.2, "{name}: only {heard:.3} s heard");
             assert_eq!(kept_opens(&out).len(), 1, "{name}");
         }

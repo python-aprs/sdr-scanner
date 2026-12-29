@@ -23,7 +23,7 @@ mod nbfm;
 mod ssb;
 mod ysf;
 
-pub use afsk::AfskPacket;
+pub use afsk::{AfskPacket, PacketTap};
 pub use audio::{Levels, SquelchGate};
 pub use auto::{AutoDetect, KEEP_FM_SECS};
 pub use dmr::DmrVoice;
@@ -37,6 +37,7 @@ use crate::config::{Mode, Slot};
 use crate::dmr::AmbeFrame;
 use crate::dsp::PhaseStep;
 use crate::scanner::ScannerConfig;
+use crate::scanner::packets::Heard;
 use crate::tone::Tone;
 use num_complex::Complex32;
 
@@ -233,6 +234,15 @@ pub trait Demod: Send {
         0
     }
 
+    /// Audio for the packet decoder, where that runs apart from the
+    /// scanning loop, once there are this many samples of it.
+    fn take_packet_audio(&mut self, _at_least: usize) -> Vec<f32> {
+        Vec::new()
+    }
+
+    /// The packet decoder heard something in that audio.
+    fn packet_heard(&mut self, _what: &Heard) {}
+
     /// The digital or packet mode this transmission has shown itself to be
     /// (syncs, a checked header or a frame that passed its FCS), if any.
     fn detected(&self) -> Option<Mode> {
@@ -254,6 +264,7 @@ pub fn build(slot: &Slot, rate: f64, cfg: &ScannerConfig) -> Option<Box<dyn Demo
     match slot.mode {
         Mode::Nbfm if cfg.auto_detect => Some(Box::new(AutoDetect::new(slot, rate, cfg))),
         Mode::Nbfm => Some(Box::new(NbfmVoice::new(slot, rate, cfg))),
+        Mode::Afsk1200 if cfg.packets_apart => Some(Box::new(PacketTap::new(slot, rate, false))),
         Mode::Afsk1200 => Some(Box::new(AfskPacket::new(slot, rate))),
         Mode::Dmr => Some(Box::new(DmrVoice::new(rate))),
         Mode::Ysf => Some(Box::new(YsfVoice::new(rate))),
