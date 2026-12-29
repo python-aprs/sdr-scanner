@@ -6,8 +6,11 @@
 //! `next_before` (`null` when nothing older is left). Its `items`, newest
 //! first, each have a `type`:
 //!
-//! - `data`: a picture or the like (see [`scanner_store::data::Data`]), with
-//!   `image_url`, `null` once the picture was deleted to make space;
+//! - `data`: a picture or a session of a data modem (see
+//!   [`scanner_store::data::Data`]), with `image_url`, `null` once the
+//!   picture was deleted to make space. What a session's stations sent is
+//!   left out here and comes with `GET /api/v1/data/{id}`. One that passed
+//!   Winlink mail is only listed as `winlink`, if the caller may see that;
 //! - `winlink`: a session as `GET /api/v1/winlink` gives it;
 //! - `aprs`, `packets`, `ft8`: `count` of them from `stations` stations,
 //!   heard from `start_ns` to `end_ns`, on `freq_hz` if all were on one
@@ -15,14 +18,14 @@
 
 use super::*;
 use scanner_core::winlink::{Mail, Session};
-use scanner_store::data::{Connected, Data, Many, Run};
+use scanner_store::data::{Connected, Data, Many, Run, unhex};
 use std::collections::BTreeSet;
 
 /// The most one answer covers, counted back from the newest thing in it.
 const DAYS: i64 = 3;
 
-/// The kinds of [`Data`] that are pictures.
-const PICTURE: &[&str] = &["picture"];
+/// The kinds of [`Data`] that can be asked for alone.
+const KINDS: &[&str] = &["picture", "session"];
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct DataParams {
@@ -31,8 +34,10 @@ pub(crate) struct DataParams {
     since: Option<f64>,
     until: Option<f64>,
     q: Option<String>,
-    /// `picture`: only those.
+    /// `picture` or `session`: only those.
     kind: Option<String>,
+    /// Only what was sent with a mode that starts with this.
+    modem: Option<String>,
     /// Only what is older than this (Unix ns).
     before: Option<i64>,
     limit: Option<usize>,
@@ -92,6 +97,7 @@ impl DataParams {
                 .as_deref()
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty()),
+            modem: self.modem.clone().filter(|m| !m.is_empty()),
             limit,
             ..Default::default()
         }
@@ -175,7 +181,50 @@ fn data_json(base: &str, d: &Data) -> serde_json::Value {
         .filter(|f| !f.is_empty())
         .map(|_| format!("{base}/data/{}/image", d.id))
         .into();
+    if let Some(x) = v["detail"].as_object_mut() {
+        x.remove("turns");
+        x.remove("other");
+    }
     v
+}
+
+/// The same with everything a session's stations sent, readable. That of
+/// one that passed mail is for those who may read mail; `private` says it
+/// was left out.
+fn data_json_whole(base: &str, d: &Data, may_read_mail: bool) -> serde_json::Value {
+    let mut v = data_json(base, d);
+    if d.kind != "session" {
+        return v;
+    }
+    if d.detail["winlink"] == true && !may_read_mail {
+        v["private"] = true.into();
+        return v;
+    }
+    for k in ["turns", "other"] {
+        if !d.detail[k].is_null() {
+            v["detail"][k] = d.detail[k].clone();
+        }
+    }
+    for t in v["detail"]["turns"].as_array_mut().into_iter().flatten() {
+        if let Some(hex) = t["hex"].as_str() {
+            t["text"] = scanner_store::data::plain(&unhex(hex)).into();
+        }
+    }
+    v
+}
+
+/// Whether a session's row says less than one of these Winlink sessions
+/// about the same.
+fn is_mail(d: &Data, sessions: &[&Session]) -> bool {
+    d.kind == "session"
+        && d.detail["winlink"] == true
+        && sessions.iter().any(|s| {
+            s.id == -d.id
+                || (s.modem == d.mode
+                    && (s.freq_hz - d.freq_hz).abs() < 1_000.0
+                    && s.start_ns <= d.end_ns
+                    && s.end_ns >= d.start_ns)
+        })
 }
 
 pub(crate) async fn list_data(
@@ -187,23 +236,23 @@ pub(crate) async fn list_data(
     let parts = Parts::of(&c)?;
     let limit = p.limit.unwrap_or(30).clamp(1, 200);
     let only = match p.kind.as_deref() {
-        None | Some("") => false,
-        Some("picture") => true,
-        Some(_) => {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "kind is picture, or left out".into(),
-            ));
+        None | Some("") => None,
+        Some(k) => {
+            let known = KINDS.iter().find(|x| **x == k);
+            Some(*known.ok_or_else(|| {
+                let m = "kind is picture or session, or left out";
+                ApiError(StatusCode::BAD_REQUEST, m.into())
+            })?)
         }
     };
-    if only {
+    if only.is_some() {
         c.require(perm::DATA_VIEW)?;
     }
     blocking(move || {
         let ix = s.index()?;
         let q = p.query(limit + 1);
-        if only {
-            let mut rows = ix.data(PICTURE, &q).map_err(db_err)?;
+        if let Some(kind) = only {
+            let mut rows = ix.data(&[kind], &q).map_err(db_err)?;
             let more = rows.len() > limit;
             rows.truncate(limit);
             return Ok(Json(serde_json::json!({
@@ -213,11 +262,8 @@ pub(crate) async fn list_data(
         }
 
         // What is listed one by one.
+        let mut looked = None;
         let mut items: Vec<(i64, serde_json::Value)> = Vec::new();
-        if parts.data {
-            let rows = ix.data(&[], &q).map_err(db_err)?;
-            items.extend(rows.iter().map(|d| (d.start_ns, data_json(&s.base, d))));
-        }
         let mail = if parts.winlink {
             winlink::mail(&ix)?
         } else {
@@ -228,6 +274,13 @@ pub(crate) async fn list_data(
             .iter()
             .filter(|x| !x.transfers.is_empty())
             .collect();
+        if parts.data {
+            let rows = ix.data(&[], &q).map_err(db_err)?;
+            // Some may be left out: no further back than was looked.
+            looked = rows.get(limit).map(|d| d.start_ns);
+            let rows = rows.iter().filter(|d| !is_mail(d, &sessions));
+            items.extend(rows.map(|d| (d.start_ns, data_json(&s.base, d))));
+        }
         items.extend(
             sessions
                 .iter()
@@ -253,7 +306,8 @@ pub(crate) async fn list_data(
                 return Ok(Vec::new());
             }
             let mut all = ix.connected(q).map_err(db_err)?;
-            all.retain(|p| !in_session(p, &sessions));
+            // Those a data modem carried are in its session.
+            all.retain(|p| !(parts.data && p.modem.is_some()) && !in_session(p, &sessions));
             Ok(all)
         };
         let one = PacketQuery {
@@ -270,6 +324,7 @@ pub(crate) async fn list_data(
         if items.len() > limit {
             lo = lo.max(items[limit - 1].0);
         }
+        lo = lo.max(looked.map_or(i64::MIN, |t| t + 1));
         lo = lo.max(q.since_ns.unwrap_or(i64::MIN));
         let hi = q.until_ns.unwrap_or(i64::MAX).min(newest + 1);
         items.retain(|x| x.0 >= lo);
@@ -387,13 +442,14 @@ pub(crate) async fn data_timeline(
             );
         }
         if parts.data {
-            let rows = ix.data(PICTURE, &q).map_err(db_err)?;
-            listed(
-                "picture",
-                rows.iter()
-                    .map(|d| [d.start_ns / MS, d.end_ns / MS])
-                    .collect(),
-            );
+            for kind in KINDS {
+                let rows = ix.data(&[kind], &q).map_err(db_err)?;
+                if rows.is_empty() && *kind == "session" {
+                    continue;
+                }
+                let spans = rows.iter().map(|d| [d.start_ns / MS, d.end_ns / MS]);
+                listed(kind, spans.collect());
+            }
         }
         Ok(Json(serde_json::json!({
             "since_ms": since / MS,
@@ -410,10 +466,12 @@ pub(crate) async fn get_data(
     headers: HeaderMap,
     UrlPath(id): UrlPath<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    s.caller(&headers).await?.require(perm::DATA_VIEW)?;
+    let c = s.caller(&headers).await?;
+    c.require(perm::DATA_VIEW)?;
+    let mail = c.has(perm::WINLINK_VIEW);
     blocking(move || {
         let d = s.index()?.data_by_id(id).map_err(db_err)?;
-        d.map(|d| Json(data_json(&s.base, &d)))
+        d.map(|d| Json(data_json_whole(&s.base, &d, mail)))
             .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such data".into()))
     })
     .await

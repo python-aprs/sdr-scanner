@@ -662,7 +662,7 @@ mod tests {
         let ix = r.index();
         assert_eq!(ix.recent(5).unwrap().len(), 2);
         assert_eq!(ix.decode_queue().unwrap().waiting, 1);
-        let job = ix.next_decode().unwrap().unwrap();
+        let job = ix.next_decode(false).unwrap().unwrap();
         assert_eq!(job.freq_hz, 144.98e6);
         ix.finish_decode(job.recording, 1, Ok(&[]), 30).unwrap();
         // Nor does a later backfill take the other one.

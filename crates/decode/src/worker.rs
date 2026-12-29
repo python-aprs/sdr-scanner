@@ -1,9 +1,11 @@
 //! Works through the queue of recordings.
 
-use crate::{Found, VERSION, decode};
+use crate::modem::Programs;
+use crate::session::{self, Sessions};
+use crate::{Found, Sounds, VERSION, decode, sounds};
 use scanner_core::clock::now_ns;
 use scanner_store::Index;
-use scanner_store::data::{Job, NewData, picture_path};
+use scanner_store::data::{Job, NewData, Part, picture_path};
 use scanner_store::index::IndexError;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +13,8 @@ use std::time::{Duration, Instant};
 
 /// How often to look for something new.
 const LOOK: Duration = Duration::from_secs(2);
+/// How often to see whether a session is over when nothing new comes.
+const LOOK_HELD: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -20,6 +24,7 @@ pub struct Options {
     pub backfill: bool,
     /// Stop once nothing waits.
     pub once: bool,
+    pub programs: Programs,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -56,23 +61,41 @@ pub fn run(o: &Options, stop: &AtomicBool) -> Result<Stats, IndexError> {
     }
     let mut stats = Stats::default();
     let mut seen = None;
+    let mut looked = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        // Nothing was written since the queue was empty: still empty.
+        // Nothing was written since the queue was empty: still empty, unless
+        // a session is over by now.
         let version = ix.data_version()?;
-        let job = if seen == Some(version) {
-            None
-        } else {
-            ix.next_decode()?
-        };
-        let Some(job) = job else {
+        let mut work = None;
+        if seen != Some(version) || looked.elapsed() >= LOOK_HELD {
+            looked = Instant::now();
+            for backfill in [false, true] {
+                if let Some(job) = ix.next_decode(backfill)? {
+                    work = Some(Work::Recording(job));
+                } else if let Some(parts) = ix.next_held(backfill, now_ns())? {
+                    work = Some(Work::Session(parts));
+                }
+                if work.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some(work) = work else {
             seen = Some(version);
             if o.once || pause(LOOK, stop) {
                 break;
             }
             continue;
         };
+        let job = match work {
+            Work::Recording(job) => job,
+            Work::Session(parts) => {
+                read_session(o, &ix, &parts, stop, &mut stats)?;
+                continue;
+            }
+        };
         let started = Instant::now();
-        let r = look(&o.dir, &ix, &job)?;
+        let r = look(o, &ix, &job)?;
         stats.looked_at += 1;
         match r {
             Ok(found) => {
@@ -94,6 +117,74 @@ pub fn run(o: &Options, stop: &AtomicBool) -> Result<Stats, IndexError> {
         }
     }
     Ok(stats)
+}
+
+enum Work {
+    Recording(Job),
+    Session(Vec<Part>),
+}
+
+/// Decode a session and store it.
+fn read_session(
+    o: &Options,
+    ix: &Index,
+    parts: &[Part],
+    stop: &AtomicBool,
+    stats: &mut Stats,
+) -> Result<(), IndexError> {
+    let started = Instant::now();
+    // Which kind it is was found when each part was looked through; cheaper
+    // to find again than to keep.
+    let is_vara = parts.iter().any(|p| {
+        scanner_store::wav::read(&o.dir.join(&p.job.wav_path))
+            .is_ok_and(|(rate, x)| crate::ofdm::is_vara(&x, rate))
+    });
+    let r = std::panic::catch_unwind(|| session::decode(&o.dir, parts, is_vara, &o.programs, stop))
+        .unwrap_or_else(|_| Err("the decoder broke on it".into()));
+    if stop.load(Ordering::Relaxed) && r.is_err() {
+        // Taken up again next time.
+        return Ok(());
+    }
+    let found = r.as_ref().map_err(String::as_str);
+    let rows: Vec<(i64, NewData)> = found
+        .map(|f| f.sessions.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|s| {
+            let d = NewData {
+                kind: "session",
+                mode: Some(&s.mode),
+                start_ns: s.start_ns,
+                end_ns: s.end_ns,
+                text: s.text.as_deref(),
+                detail: s.detail.clone(),
+                file: None,
+            };
+            (s.recording, d)
+        })
+        .collect();
+    let stored = found.map(|f| (rows.as_slice(), f.packets.as_slice()));
+    ix.finish_session(parts, VERSION, stored, now_ns())?;
+    let mhz = parts[0].job.freq_hz / 1e6;
+    match r {
+        Ok(Sessions { sessions, .. }) => {
+            stats.found += sessions.len() as u64;
+            for s in &sessions {
+                eprintln!(
+                    "{mhz:.4} MHz: {} {} in {} recordings ({:.1} s to decode)",
+                    s.mode,
+                    s.detail["type"].as_str().unwrap_or_default(),
+                    parts.len(),
+                    started.elapsed().as_secs_f64()
+                );
+            }
+        }
+        Err(e) => {
+            stats.failed += 1;
+            eprintln!("{mhz:.4} MHz, from {}: {e}", parts[0].job.wav_path);
+        }
+    }
+    Ok(())
 }
 
 /// Wait, unless stopped; says whether it was.
@@ -118,8 +209,11 @@ fn lowest_priority() {
 }
 
 /// Look through one recording and store what is in it.
-fn look(dir: &Path, ix: &Index, job: &Job) -> Result<Result<Vec<Found>, String>, IndexError> {
-    let r = found_in(dir, job).and_then(|found| {
+fn look(o: &Options, ix: &Index, job: &Job) -> Result<Result<Vec<Found>, String>, IndexError> {
+    let dir = &o.dir;
+    let mut like = Sounds::Other;
+    let r = found_in(dir, job).and_then(|(found, sounds)| {
+        like = sounds;
         let mut files = Vec::new();
         for f in &found {
             files.push(match &f.picture {
@@ -158,15 +252,34 @@ fn look(dir: &Path, ix: &Index, job: &Job) -> Result<Result<Vec<Found>, String>,
     for old in ix.finish_decode(job.recording, VERSION, stored, now_ns())? {
         let _ = std::fs::remove_file(dir.join(old));
     }
+    let hold = match like {
+        Sounds::Vara => true,
+        // Packet radio is as steady, and the scanner read it already.
+        Sounds::Data if o.programs.modem73.is_some() => {
+            !ix.has_packets(job.freq_hz, job.start_ns, job.end_ns)?
+        }
+        _ => false,
+    };
+    if hold && r.is_ok() {
+        ix.hold_decode(job.recording)?;
+    }
     Ok(r)
 }
 
-fn found_in(dir: &Path, job: &Job) -> Result<Vec<Found>, String> {
+fn found_in(dir: &Path, job: &Job) -> Result<(Vec<Found>, Sounds), String> {
     let (rate, samples) = scanner_store::wav::read(&dir.join(&job.wav_path))
         .map_err(|e| format!("reading it: {e}"))?;
     // A decoder that breaks on one recording must not stop the others.
-    std::panic::catch_unwind(|| decode(&samples, rate))
-        .unwrap_or_else(|_| Err("the decoder broke on it".into()))
+    std::panic::catch_unwind(|| {
+        let found = decode(&samples, rate)?;
+        let like = if found.is_empty() {
+            sounds(&samples, rate)
+        } else {
+            Sounds::Other
+        };
+        Ok((found, like))
+    })
+    .unwrap_or_else(|_| Err("the decoder broke on it".into()))
 }
 
 /// Written in full or not at all.
@@ -229,6 +342,7 @@ mod tests {
             dir: dir.path().into(),
             backfill: false,
             once: true,
+            programs: Programs::default(),
         };
         let stop = AtomicBool::new(false);
         let s = run(&o, &stop).unwrap();

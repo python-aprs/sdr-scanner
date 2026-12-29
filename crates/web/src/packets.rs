@@ -14,6 +14,9 @@ pub(crate) struct PacketParams {
     /// Only packets sent without a connection, such as APRS (`true`), or
     /// only the others (`false`).
     ui: Option<bool>,
+    /// Only those sent with this: `packet` (packet radio), `Modem73`,
+    /// `VARA FM`.
+    modem: Option<String>,
     before_id: Option<i64>,
     after_id: Option<i64>,
     limit: Option<usize>,
@@ -27,6 +30,7 @@ pub(crate) fn packet_query(p: PacketParams, default_limit: usize) -> PacketQuery
         until_ns: p.until.map(|t| (t * 1e9) as i64),
         text: p.q.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         ui: p.ui,
+        modem: p.modem,
         before_id: p.before_id,
         after_id: p.after_id,
         limit: p.limit.unwrap_or(default_limit),

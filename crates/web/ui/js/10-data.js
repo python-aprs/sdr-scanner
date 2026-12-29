@@ -15,7 +15,7 @@ const DATA_VIEWS = [
 // Each kind of entry: its name on the chart, and the view it leads to.
 const DATA_KINDS = {
   aprs: ['APRS', 'aprs'], winlink: ['Winlink', 'winlink'], picture: ['Pictures', 'pictures'],
-  ft8: ['FT8', 'ft8'], packets: ['Other packets', 'raw'],
+  ft8: ['FT8', 'ft8'], packets: ['Other packets', 'raw'], session: ['VARA, Modem73', 'raw'],
 };
 const kindDot = (kind) => h('i', { class: `kind-dot k-${kind}`, 'aria-hidden': 'true' });
 
@@ -42,6 +42,14 @@ function viewData(root, params) {
 /** What a recording holds, in its row of the Recordings page. */
 function dataTag(r) {
   if (!r.data || !can('data.view')) return null;
+  if (r.data.kind === 'session') {
+    const p = r.data.mode === 'Modem73'
+      ? { view: 'raw', with: 'modem73', since: localInput(r.start_ns / 1e6), freq: MHZ(r.freq_hz, 4) }
+      : { view: 'raw', with: 'vara', id: String(r.data.id) };
+    return h('div', { class: 'call' }, h('a', {
+      class: 'data-tag', href: `#/data?${new URLSearchParams(p)}`, title: 'See what was sent', onclick: (e) => e.stopPropagation(),
+    }, kindDot('session'), r.data.mode));
+  }
   return h('div', { class: 'call' }, h('a', {
     class: 'data-tag', href: `#/data?view=pictures&id=${r.data.id}`, title: 'See the picture in this recording', onclick: (e) => e.stopPropagation(),
   }, kindDot(r.data.kind), `Picture${r.data.mode ? ` (${r.data.mode})` : ''}`));
@@ -105,6 +113,91 @@ function pictureParts(d) {
   };
 }
 
+/** What one data modem session was: its line's headline and a few words. */
+function sessionParts(x, needle) {
+  const d = x.detail || {};
+  const badge = h('span', { class: 'badge' }, x.mode);
+  const one = (n, what) => `${fmtCount(n)} ${what}${n === 1 ? '' : 's'}`;
+  const secs = fmtSecs((x.end_ns - x.start_ns) / 1e9);
+  switch (d.type) {
+    case 'link': {
+      const [a, b] = d.sent || [0, 0];
+      const facts = !d.answered ? ['No answer heard']
+        : [`${fmtBytes(a)} sent, ${fmtBytes(b)} back`, secs, d.ended ? null : 'its end wasn’t heard'];
+      if (d.via && d.via.length) facts.push(`via ${d.via.join(', ')}`);
+      return {
+        head: [h('strong', {}, marked(d.from, needle), ' → ', marked(d.to, needle)), badge,
+          d.missing ? h('span', { class: 'badge prio', title: 'Parts of it were damaged on the way to the scanner' }, one(d.missing, 'gap')) : null],
+        facts: facts.filter(Boolean).join(' · '), opens: d.answered,
+      };
+    }
+    case 'call': return { head: [h('strong', {}, marked(d.from, needle)), ' called everyone', badge], facts: d.count > 1 ? `${fmtCount(d.count)} times` : '' };
+    case 'ping': return { head: [h('strong', {}, marked(d.from, needle)), ' tested whether ', h('strong', {}, marked(d.to, needle)), ' hears it', badge], facts: '' };
+    case 'packets': return {
+      head: [h('strong', {}, d.stations.length ? marked(d.stations.join(', '), needle) : 'Unknown stations'), badge],
+      facts: [one(d.count, 'packet'), d.other && d.other.length ? one(d.other.length, 'other frame') : null, secs].filter(Boolean).join(' · '),
+      packets: d.count > 0,
+    };
+    default: return {
+      head: [h('strong', {}, 'Not decoded'), badge],
+      facts: d.why === 'program' ? 'This scanner has no program to read it.' : 'The start of the link wasn’t heard, and nothing after it can be read without that.',
+    };
+  }
+}
+/** What the stations of a link sent each other, as a conversation. */
+async function conversation(x) {
+  const d = await api(`/data/${x.id}`);
+  if (d.private) return h('p', { class: 'muted' }, 'This link passed Winlink mail. Seeing it takes the permission to read mail.');
+  const { from, to, turns } = d.detail;
+  if (!turns || !turns.length) return h('p', { class: 'muted' }, 'Nothing was sent.');
+  // One station's transmissions in a row are one text.
+  const said = [];
+  for (const t of turns) {
+    let last = said[said.length - 1];
+    if (!last || last.from !== t.from) { last = { from: t.from, at: t.at, parts: [] }; said.push(last); }
+    last.parts.push(t.hex === undefined ? h('span', { class: 'gap' }, '[part missing]') : t.text);
+  }
+  return said.map((s) => h('div', { class: `said said-${s.from}` },
+    h('div', {}, h('strong', {}, s.from ? to : from), ' ', h('span', { class: 'muted mono' }, timeFmt.format(nsDate(d.start_ns + s.at * 1e9)))),
+    h('pre', {}, s.parts)));
+}
+const recordingLink = (x) => (x.recording && can('recordings.view')
+  ? h('div', { class: 'data-buttons' }, h('a', { class: 'mini-link', href: `#/recordings?id=${x.recording}` }, 'Recording')) : null);
+
+/** Gives a line a button that opens `make()` under it. */
+function folding(row, label, make) {
+  const b = h('button', { type: 'button', class: 'mini', 'aria-expanded': 'false' }, label);
+  const inside = h('div', { class: 'data-inside', hidden: true });
+  row.append(h('div', { class: 'data-side' }, b), inside);
+  b.onclick = async () => {
+    const open = inside.hidden;
+    if (open) {
+      b.disabled = true;
+      try { fill(inside, await make()); } catch (e) { fill(inside, h('p', { class: 'muted' }, e.message)); }
+      b.disabled = false;
+    }
+    inside.hidden = !open;
+    b.textContent = open ? 'Hide' : label;
+    b.setAttribute('aria-expanded', String(open));
+  };
+  return row;
+}
+
+/** A data modem session's line. */
+function sessionRow(x, needle, day) {
+  const p = sessionParts(x, needle);
+  const row = dataRow('session', (day ? `${dayLabel(nsDate(x.start_ns))} ` : '') + timeRange(x.start_ns, x.end_ns), x.freq_hz, p.head,
+    [p.facts ? h('p', { class: 'muted data-facts' }, p.facts) : null, recordingLink(x)]);
+  if (p.opens) return folding(row, 'Show what was sent', () => conversation(x));
+  if (p.packets && can('packets.view')) {
+    return folding(row, 'Show packets', async () => {
+      const q = new URLSearchParams({ modem: x.mode, freq_min: String(x.freq_hz - 500), freq_max: String(x.freq_hz + 500), since: String(x.start_ns / 1e9 - 0.001), until: String(x.end_ns / 1e9 + 0.001), limit: '1000' });
+      return (await api(`/packets?${q}`)).items.map((k) => h('p', { class: 'mono' }, h('span', { class: 'muted' }, timeFmt.format(nsDate(k.time_ns))), ' ', packetText(k, needle)));
+    });
+  }
+  return row;
+}
+
 /** The chart above the list: a lane for each kind, over the last day or the
  * filters' time. */
 function dataLanes(params) {
@@ -156,6 +249,7 @@ function dataLanes(params) {
       svg.setAttribute('aria-label', `${name}: ${total ? fmtCount(total) : 'none'}`);
       const p = new URLSearchParams(params);
       p.set('view', v);
+      if (l.kind === 'session') p.set('with', 'vara');
       return h('div', { class: 'lane' },
         h('a', { href: `#/data?${p}` }, kindDot(l.kind), name),
         svg,
@@ -200,25 +294,6 @@ function viewAllData(root, params) {
   const time = (x) => (x.count ? x.end_ns : x.start_ns);
   const keyOf = (x) => (x.count ? `${x.type} ${x.start_ns}` : `${x.type} ${x.id}`);
 
-  /** A line whose button opens `make()` under it. */
-  function folding(row, label, make) {
-    const b = h('button', { type: 'button', class: 'mini', 'aria-expanded': 'false' }, label);
-    const inside = h('div', { class: 'data-inside', hidden: true });
-    row.append(h('div', { class: 'data-side' }, b), inside);
-    b.onclick = async () => {
-      const open = inside.hidden;
-      if (open) {
-        b.disabled = true;
-        try { fill(inside, await make()); } catch (e) { fill(inside, h('p', { class: 'muted' }, e.message)); }
-        b.disabled = false;
-      }
-      inside.hidden = !open;
-      b.textContent = open ? 'Hide' : label;
-      b.setAttribute('aria-expanded', String(open));
-    };
-    return row;
-  }
-
   const MANY = 50;
   /** Whether a packet is one of a session listed here. */
   const inSession = (p) => shown.some(({ item: s }) => s.type === 'winlink'
@@ -233,7 +308,7 @@ function viewAllData(root, params) {
     if (g.type !== 'ft8') { q.set('ui', String(g.type === 'aprs')); if (needle) q.set('q', needle); }
     const res = await api(`/${g.type === 'ft8' ? 'ft8' : 'packets'}?${q}`);
     const text = (x) => (g.type === 'ft8' ? marked(x.message, needle) : packetText(x, needle));
-    const items = res.items.filter((x) => (g.type === 'ft8' ? x.message.toLowerCase().includes(needle.toLowerCase()) : g.type === 'aprs' || !inSession(x)));
+    const items = res.items.filter((x) => (g.type === 'ft8' ? x.message.toLowerCase().includes(needle.toLowerCase()) : g.type === 'aprs' || (!inSession(x) && !(x.modem && can('data.view')))));
     const p = new URLSearchParams(params);
     p.set('view', DATA_KINDS[g.type][1]);
     if (g.type !== 'ft8') { p.set('since', localInput(g.start_ns / 1e6)); p.set('until', localInput(g.end_ns / 1e6 + 1000)); }
@@ -254,13 +329,14 @@ function viewAllData(root, params) {
     }
     if (x.type === 'winlink') {
       const row = dataRow('winlink', timeRange(x.start_ns, x.end_ns), x.freq_hz,
-        [h('strong', {}, marked(x.caller, needle), ' → ', marked(x.called, needle)), h('span', { class: 'badge' }, 'Winlink')],
+        [h('strong', {}, marked(x.caller, needle), ' → ', marked(x.called, needle)), h('span', { class: 'badge' }, 'Winlink'), x.modem ? h('span', { class: 'badge', title: 'What it was sent with' }, x.modem) : null],
         x.transfers.map((t) => h('p', { class: 'data-mail' },
           marked(t.message.subject || t.message.title || 'No subject received', needle), ' ',
           h('span', { class: 'muted' }, t.message.to.length === 1 ? `to ${t.message.to[0]} ` : t.message.to.length ? `to ${t.message.to.length} people ` : ''),
           received(t, t.message).badge)));
       return folding(row, 'Read mail', () => sessionEl(x));
     }
+    if (x.kind === 'session') return sessionRow(x, needle);
     const p = pictureParts(x);
     return dataRow(x.kind, timeRange(x.start_ns, x.start_ns), x.freq_hz, p.head,
       [h('p', { class: 'muted data-facts' }, p.facts), p.buttons], p.image);
@@ -325,6 +401,53 @@ function viewAllData(root, params) {
   const soon = () => { if (!later) later = setTimeout(refresh, Math.max(0, 20000 - (Date.now() - last))); };
   const stops = [whenStored('data', refresh), whenStored('packets', soon), whenStored('ft8', soon), queue.stop];
   return () => { stops.forEach((f) => f()); clearTimeout(later); };
+}
+
+// ----- VARA links -----
+/** The Raw view of what VARA sent: one line a link, call or test. */
+function viewLinks(root, params) {
+  const queue = decodeQueue();
+  const { form } = packetFilters(params, 'Matches callsigns and the text sent, any case', queue.el);
+  const needle = params.get('q') || '';
+  const list = h('div', { class: 'data-list' });
+  const status = h('div', { class: 'empty', hidden: true });
+  const more = h('button', { type: 'button', hidden: true }, 'Load older');
+  // Opened from a recording or a session: that link first.
+  const picked = Number(params.get('id')) || null;
+  const bare = new URLSearchParams(params);
+  bare.delete('id');
+  root.append(h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form)),
+    h('p', { class: 'more', hidden: !picked }, h('a', { href: `#/data?${bare}` }, 'Show the newest')),
+    h('section', { class: 'panel data-panel' }, list, status, h('div', { class: 'more' }, more)));
+  const shown = new Set();
+  let next = null, loaded = false;
+  async function load(older) {
+    const q = packetQuery(params);
+    q.set('kind', 'session'); q.set('modem', MODEMS.vara[1]);
+    try {
+      if (older) q.set('before', next);
+      // A little room: numbers this long lose their last digits.
+      else if (picked) q.set('before', String((await api(`/data/${picked}`)).start_ns + 1000));
+      const res = await api(`/data?${q}`);
+      if (older || !loaded) next = res.next_before;
+      const fresh = res.items.filter((d) => !shown.has(d.id));
+      fresh.forEach((d) => shown.add(d.id));
+      const rows = fresh.map((d) => sessionRow(d, needle, true));
+      if (older) list.append(...rows); else list.prepend(...rows);
+      if (picked && !loaded && fresh[0] && fresh[0].id === picked) { const b = rows[0].querySelector('.data-side button'); if (b) b.click(); }
+      loaded = true;
+      $('#pk-count').textContent = shown.size ? `${fmtCount(shown.size)}${next === null ? '' : '+'} shown` : '';
+      status.hidden = shown.size > 0;
+      status.textContent = [...packetQuery(params).keys()].length ? 'No VARA links match.' : 'No VARA heard yet.';
+      more.hidden = next === null;
+    } catch (e) {
+      status.hidden = false; status.textContent = e.status === 404 ? 'That link is gone.' : e.message;
+    }
+  }
+  more.onclick = async () => { more.disabled = true; await load(true); more.disabled = false; };
+  load(false);
+  const stop = params.get('until') || picked ? null : whenStored('data', () => load(false));
+  return () => { queue.stop(); if (stop) stop(); };
 }
 
 // ----- Pictures -----

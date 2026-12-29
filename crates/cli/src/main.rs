@@ -249,6 +249,17 @@ struct DecodeArgs {
     /// Stop once nothing waits.
     #[arg(long)]
     once: bool,
+    /// The `vara-decode` program, to read VARA FM (built in
+    /// `tools/decode/vara-decode`). Without it, VARA is only recognized.
+    #[arg(long)]
+    vara: Option<PathBuf>,
+    /// The `modem73` program (github.com/RFnexus/modem73), to read Modem73.
+    #[arg(long)]
+    modem73: Option<PathBuf>,
+    /// How many times faster than it was sent Modem73 gets a recording. It
+    /// misses frames when that is more than the machine can do.
+    #[arg(long, default_value_t = 2.0)]
+    modem73_speed: f64,
 }
 
 #[derive(clap::Args)]
@@ -875,6 +886,11 @@ fn decode(a: DecodeArgs) -> Result<()> {
             dir: a.out,
             backfill: a.backfill,
             once: a.once,
+            programs: scanner_decode::modem::Programs {
+                vara: a.vara,
+                modem73: a.modem73,
+                modem73_speed: a.modem73_speed.max(0.1),
+            },
         },
         &stop,
     )?;
