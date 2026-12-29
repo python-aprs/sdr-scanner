@@ -92,7 +92,7 @@ function commandsPanel(node) {
       const keys = (c) => `${c.open ? '*' : '*88 + code + '}${c.dtmf.replace(/[NX]$/, ` + ${(c.arg || '').toLowerCase()}`)}`;
       body.append(h('details', {}, h('summary', {}, 'From a radio'),
         keyed.some((c) => !c.open) ? h('p', { class: 'muted' }, 'The code is a one-time code from ', h('a', { href: '#/account' }, 'your account'), '.') : null,
-        commandGroups(keyed).map(([name, list]) => [h('h3', {}, name || 'Other'),
+        commandGroups(keyed).flatMap(([name, list]) => [h('h3', {}, name || 'Other'),
           h('dl', { class: 'kv' }, list.flatMap((c) => [h('dt', { class: 'mono' }, keys(c)), h('dd', {}, c.label)]))])));
     }
     el.hidden = false;
