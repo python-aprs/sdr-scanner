@@ -5,10 +5,9 @@ description = "Winlink modems on an AllStarLink node, over chan_usrp, for the rm
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.24",
-    # The gateway itself. run_vara isn't in a release yet (python-aprs/rms3 PR 3).
-    "rms3 @ git+https://github.com/python-aprs/rms3@77da42035bc0f8e4590a4ac0f2b2050b1ede18d8",
+    # The gateway itself.
+    "rms3>=0.1.1",
 ]
-
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
@@ -19,9 +18,6 @@ winlink-modem = "winlink_gw.modem:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/winlink_gw"]

@@ -36,7 +36,7 @@ radio ── node 41759 ══ link ══ node 1998 (chan_usrp) ── UDP ─�
 ## Install (scanner3)
 
 ```sh
-sudo apt install direwolf git python3-numpy python3-venv
+sudo apt install direwolf python3-numpy python3-venv
 sudo useradd --system --home-dir /opt/winlink-gw --shell /usr/sbin/nologin winlink
 sudo python3 -m venv --system-site-packages /opt/winlink-gw/venv
 sudo /opt/winlink-gw/venv/bin/pip install .
