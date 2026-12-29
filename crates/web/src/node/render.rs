@@ -228,16 +228,16 @@ mod tests {
         assert_eq!(has("1"), Some("ilink,1"));
         assert_eq!(has("711"), Some("status,11"));
         assert_eq!(
-            has("81"),
+            has("731"),
             Some("cmd,/usr/local/bin/node-report 41759 network")
         );
-        assert_eq!(has("86"), Some("cmd,/usr/local/bin/node-ctl open 41759 86"));
+        assert_eq!(has("91"), Some("cmd,/usr/local/bin/node-ctl open 41759 91"));
         assert!(
             rpt.text
                 .contains("[1997](node-main)\nrxchannel = USRP/127.0.0.1:34003:32003\n")
         );
         assert_eq!(has("70"), Some("ilink,5"));
-        for coded in ["2", "3", "4", "5", "84", "91", "92", "7"] {
+        for coded in ["2", "3", "4", "5", "81", "82", "83", "95"] {
             assert_eq!(has(coded), None, "{coded}");
         }
         for line in [

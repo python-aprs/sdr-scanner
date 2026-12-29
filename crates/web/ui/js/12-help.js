@@ -256,9 +256,17 @@ const HELP = [
   {
     id: 'codes', title: 'Node commands and one-time codes',
     blocks: [
-      'If you have been given commands, the **Node** page has a button for each, such as linking to another node. Each command is its own permission.',
+      'If you have been given commands, the **Node** page has a button for each, such as linking to another node, grouped by what they are for. Each command is its own permission.',
       { h: 'From a radio' },
       'Anyone can hear the tones you key, so commands that need protecting take a code that works once. Set yours up on [Account](#/account) with an authenticator app, then key `*88`, the code, and the command: `*88 123456 32560` links to node 2560. **From a radio** on the Node page lists the commands you have.',
+      'The first digit is the kind of command:',
+      { dl: [
+        ['1, 2, 3', 'Unlink, listen to or link to a node: the digit, then the node number.'],
+        ['6', 'The phone.'],
+        ['7', 'Announcements and status, such as the ID, the time and the reports.'],
+        ['8', 'Data modes. `*80` turns any of them off.'],
+        ['9', 'The voice assistant and echo mode. `*90` turns the assistant off.'],
+      ] },
       { ul: [
         'The app shows a new code every 30 seconds. One just before or after still works, but not one older than the last you used.',
         'Backup codes are for when you don’t have the app, or the node says its clock isn’t set. Use them in order, each once.',

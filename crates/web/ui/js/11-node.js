@@ -69,30 +69,46 @@ function commandsPanel(node) {
   };
   api(`/node/commands${which}`).then((all) => {
     if (!all.length) return;
-    const withNumber = all.filter((c) => c.web && c.arg), plain = all.filter((c) => c.web && !c.arg);
-    // Commands that take the same kind of number share its box.
-    for (const name of new Set(withNumber.map((c) => c.arg))) {
-      const arg = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]+', maxlength: 10, 'aria-label': name, placeholder: name });
-      const press = (c) => {
-        const v = arg.value.trim();
-        if (/^[0-9]+$/.test(v)) give(c, v); else { say('error', `${name}: digits only.`); arg.focus(); }
-      };
-      body.append(h('div', { class: 'row' }, arg, withNumber.filter((c) => c.arg === name).map((c) => commandButton(c, () => press(c)))));
+    const row = (list) => {
+      const withNumber = list.filter((c) => c.arg), plain = list.filter((c) => !c.arg);
+      // Commands that take the same kind of number share its box.
+      const rows = [...new Set(withNumber.map((c) => c.arg))].map((name) => {
+        const arg = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]+', maxlength: 10, 'aria-label': name, placeholder: name });
+        const press = (c) => {
+          const v = arg.value.trim();
+          if (/^[0-9]+$/.test(v)) give(c, v); else { say('error', `${name}: digits only.`); arg.focus(); }
+        };
+        return h('div', { class: 'row' }, arg, withNumber.filter((c) => c.arg === name).map((c) => commandButton(c, () => press(c))));
+      });
+      if (plain.length) rows.push(h('div', { class: 'row' }, plain.map((c) => commandButton(c, () => give(c, '')))));
+      return rows;
+    };
+    for (const [name, list] of commandGroups(all.filter((c) => c.web))) {
+      body.append(h('div', { class: 'group', role: 'group', 'aria-label': name || 'Other' }, h('h3', {}, name || 'Other'), h('div', { class: 'rows' }, row(list))));
     }
-    if (plain.length) body.append(h('div', { class: 'row' }, plain.map((c) => commandButton(c, () => give(c, '')))));
-    const keyed = all.filter((c) => c.dtmf);
-    const keys = (list) => h('dl', { class: 'kv' }, list.flatMap((c) => [
-      h('dt', { class: 'mono' }, `${c.open ? '*' : ''}${c.dtmf.replace(/[NX]$/, ` + ${(c.arg || '').toLowerCase()}`)}`), h('dd', {}, c.label)]));
-    const open = keyed.filter((c) => c.open), coded = keyed.filter((c) => !c.open);
-    const codes = can('node.codes') && coded.length;
-    if (open.length || codes) {
+    const mayCode = can('node.codes');
+    const keyed = all.filter((c) => c.dtmf && (c.open || mayCode));
+    if (keyed.length) {
+      const keys = (c) => `${c.open ? '*' : '*88 + code + '}${c.dtmf.replace(/[NX]$/, ` + ${(c.arg || '').toLowerCase()}`)}`;
       body.append(h('details', {}, h('summary', {}, 'From a radio'),
-        codes ? [h('p', { class: 'muted' }, 'Key ', h('span', { class: 'mono' }, '*88'), ', a one-time code from ', h('a', { href: '#/account' }, 'your account'), ', then:'), keys(coded)] : null,
-        open.length ? [h('p', { class: 'muted' }, 'Without a code:'), keys(open)] : null));
+        keyed.some((c) => !c.open) ? h('p', { class: 'muted' }, 'The code is a one-time code from ', h('a', { href: '#/account' }, 'your account'), '.') : null,
+        commandGroups(keyed).map(([name, list]) => [h('h3', {}, name || 'Other'),
+          h('dl', { class: 'kv' }, list.flatMap((c) => [h('dt', { class: 'mono' }, keys(c)), h('dd', {}, c.label)]))])));
     }
     el.hidden = false;
   }).catch(() => { /* none on this scanner */ });
   return el;
+}
+
+/** [heading, commands] in the order the headings first come up. */
+function commandGroups(list) {
+  const groups = new Map();
+  for (const c of list) {
+    const name = c.group || '';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(c);
+  }
+  return [...groups];
 }
 
 function commandButton(c, act) {

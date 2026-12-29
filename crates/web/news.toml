@@ -12,6 +12,13 @@
 # admin  true if visitors usually can't use it (optional)
 
 [[news]]
+date = "2026-12-28"
+title = "New numbers for node commands"
+text = "The Node page groups the AllStar node’s commands, and many have new numbers over the air. Reports are *731 network, *732 scanner and *733 phone. After a one-time code, 81 is packet mode, 82 VARA FM and 83 Modem73, and *80 turns any of them off. The voice assistant is *91 on and *90 off. After a code, 95 is echo mode, and 6 and a digit is the phone patch."
+prs = [0]
+help = "codes"
+
+[[news]]
 date = "2026-12-24"
 title = "Winlink over VARA FM and Modem73"
 text = "The AllStar node’s Winlink gateway can also answer stations that use VARA FM (narrow) or Modem73. Turn a mode on from the Node page, or over the air with a one-time code and 91 for VARA or 92 for Modem73. *85 turns any of them off. The scanner doesn’t decode these modes, so their mail isn’t listed on the Packets page."

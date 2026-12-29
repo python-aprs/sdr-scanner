@@ -7,7 +7,7 @@
     node-ctl lock | unlock <node>    (root) require codes, or stop requiring them
     node-ctl status <node>
 
-On the air: *88, the code, the command: `*88 123456 84`. The scanner keeps the
+On the air: *88, the code, the command: `*88 123456 81`. The scanner keeps the
 codes and decides: who a code belongs to, whether they may give that command,
 and what it runs. `code` asks it over a socket (scanner-node.socket), which
 works while `scanner serve` is stopped, and prints one word for the dialplan

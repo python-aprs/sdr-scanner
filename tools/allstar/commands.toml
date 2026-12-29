@@ -5,6 +5,8 @@
 #
 # Each command has a permission, node.run.<id>, to give out on the Admin page.
 #
+#   group     the heading it is under on the Node page; groups come in the order
+#             they first appear here
 #   dtmf      what to key after the code: two digits, or one and N for a number
 #             of any length, or X for one digit
 #   open      the node also takes it without a code, as *<dtmf>
@@ -22,10 +24,22 @@
 #   assistant what the voice assistant does: on, off or echo
 #
 # `scanner node render` writes the Asterisk side from this.
+#
+# The numbers follow AllStarLink's stock rpt.conf where it has one (1, 2, 3, 6,
+# 7xx). The first digit is the kind of command:
+#
+#   1 2 3     unlink, listen, link
+#   6         the phone (*6 without a code: internal extensions)
+#   7         announcements and status: 70, 71x and 72x are the stock ones, 73x
+#             this site's reports
+#   8         data modes: 80 off, the modes from 81 up. Not 88, which starts a
+#             one-time code
+#   9         90 assistant off, 91 on; 95 and *955 play back what they hear
 
 [[command]]
 id = "link"
 label = "Link to a node"
+group = "Node"
 detail = "Both ways: this node transmits what the other hears, and the other way round"
 dtmf = "3N"
 arg = "Node number"
@@ -35,6 +49,7 @@ say = "Link to node {N}"
 [[command]]
 id = "monitor"
 label = "Listen to a node"
+group = "Node"
 detail = "Link one way: this node only transmits what the other hears"
 dtmf = "2N"
 arg = "Node number"
@@ -44,6 +59,7 @@ say = "Link to node {N}, listen only"
 [[command]]
 id = "unlink"
 label = "Unlink a node"
+group = "Node"
 dtmf = "1N"
 open = true
 arg = "Node number"
@@ -53,6 +69,7 @@ say = "Unlink node {N}"
 [[command]]
 id = "identify"
 label = "Say the ID"
+group = "Announce"
 dtmf = "711"
 open = true
 rpt = "status,11"
@@ -61,6 +78,7 @@ heard = true
 [[command]]
 id = "time"
 label = "Say the time"
+group = "Announce"
 dtmf = "712"
 open = true
 rpt = "status,12"
@@ -69,8 +87,9 @@ heard = true
 [[command]]
 id = "report-network"
 label = "Network report"
+group = "Announce"
 detail = "Says the site's addresses and whether the internet is up"
-dtmf = "81"
+dtmf = "731"
 open = true
 run = ["/usr/local/bin/node-report", "{node}", "network"]
 say = "Play the network report"
@@ -79,8 +98,9 @@ heard = true
 [[command]]
 id = "report-scanner"
 label = "Scanner report"
+group = "Announce"
 detail = "Says what the scanner heard in the last hours"
-dtmf = "82"
+dtmf = "732"
 open = true
 run = ["/usr/local/bin/node-report", "{node}", "scanner"]
 say = "Play the scanner report"
@@ -89,8 +109,9 @@ heard = true
 [[command]]
 id = "report-phone"
 label = "Phone report"
+group = "Announce"
 detail = "Says how the site's phone is doing"
-dtmf = "83"
+dtmf = "733"
 open = true
 run = ["/usr/local/bin/node-report", "{node}", "phone"]
 say = "Play the phone report"
@@ -99,8 +120,9 @@ heard = true
 [[command]]
 id = "packet-on"
 label = "Packet mode on"
+group = "Data"
 detail = "Restarts Asterisk, which drops the node's links"
-dtmf = "84"
+dtmf = "81"
 run = ["/usr/local/bin/packet-mode", "on"]
 confirm = true
 say = "Turn packet mode on, which ends this session"
@@ -110,8 +132,9 @@ say = "Turn packet mode on, which ends this session"
 [[command]]
 id = "vara-on"
 label = "VARA FM mode on"
+group = "Data"
 detail = "The Winlink gateway for VARA FM narrow. Restarts Asterisk, which drops the node's links"
-dtmf = "91"
+dtmf = "82"
 run = ["/usr/local/bin/packet-mode", "on", "vara"]
 confirm = true
 say = "Turn VARA mode on, which ends this session"
@@ -119,17 +142,19 @@ say = "Turn VARA mode on, which ends this session"
 [[command]]
 id = "modem73-on"
 label = "Modem73 mode on"
+group = "Data"
 detail = "The Winlink gateway for Modem73. Restarts Asterisk, which drops the node's links"
-dtmf = "92"
+dtmf = "83"
 run = ["/usr/local/bin/packet-mode", "on", "modem73"]
 confirm = true
 say = "Turn Modem73 mode on, which ends this session"
 
 [[command]]
 id = "packet-off"
-label = "Packet mode off"
-detail = "VARA and Modem73 too. Restarts Asterisk, which drops the node's links"
-dtmf = "85"
+label = "Data mode off"
+group = "Data"
+detail = "Packet, VARA FM or Modem73. Restarts Asterisk, which drops the node's links"
+dtmf = "80"
 open = true
 run = ["/usr/local/bin/packet-mode", "off"]
 confirm = true
@@ -139,23 +164,26 @@ confirm = true
 [[command]]
 id = "voice-on"
 label = "Voice assistant on"
+group = "Voice assistant"
 detail = "Answers spoken questions on the node until nobody has talked to it for a while"
-dtmf = "86"
+dtmf = "91"
 open = true
 assistant = "on"
 
 [[command]]
 id = "voice-off"
 label = "Voice assistant off"
-dtmf = "87"
+group = "Voice assistant"
+dtmf = "90"
 open = true
 assistant = "off"
 
 [[command]]
 id = "voice-echo"
 label = "Echo mode"
+group = "Misc"
 detail = "The voice assistant repeats each over, to hear how you sound"
-dtmf = "90"
+dtmf = "95"
 assistant = "echo"
 say = "Start echo mode"
 
@@ -163,7 +191,8 @@ say = "Start echo mode"
 [[command]]
 id = "phone-patch"
 label = "Phone patch"
+group = "Phone"
 detail = "Call a speed dial through the site's phone. Over the air only"
-dtmf = "7X"
+dtmf = "6X"
 arg = "Speed dial"
 dialplan = "patch {N}"

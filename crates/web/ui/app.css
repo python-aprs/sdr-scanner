@@ -858,6 +858,15 @@ tr.edit-row:hover td { background: none; }
 .account .form + button { margin-top: 8px; }
 .node-commands { display: grid; gap: 10px; padding: 14px 16px; }
 .node-commands .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.node-commands .group { display: grid; grid-template-columns: 120px 1fr; gap: 6px 14px; }
+.node-commands .rows { display: grid; gap: 8px; }
+.node-commands h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.node-commands .group h3 { line-height: 32px; }
+.node-commands details h3 { margin: 12px 0 4px; }
+@media (max-width: 720px) {
+  .node-commands .group { grid-template-columns: 1fr; }
+  .node-commands .group h3 { line-height: inherit; }
+}
 .node-commands input { width: 140px; }
 .node-commands summary { cursor: pointer; }
 .node-commands .kv { margin-top: 0; }

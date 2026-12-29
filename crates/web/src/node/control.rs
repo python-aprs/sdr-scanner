@@ -31,6 +31,7 @@ pub(crate) async fn list_commands(
                 serde_json::json!({
                     "id": x.id,
                     "label": x.label,
+                    "group": x.group,
                     "detail": x.detail,
                     "arg": x.arg,
                     "dtmf": x.dtmf,

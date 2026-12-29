@@ -22,6 +22,9 @@ pub struct Command {
     /// Names its permission, `node.run.<id>`.
     pub id: String,
     pub label: String,
+    /// The heading it is under on the Node page.
+    #[serde(default)]
+    pub group: String,
     #[serde(default)]
     pub detail: String,
     /// What to key after a code. A final `N` is one or more digits, a final
@@ -294,12 +297,22 @@ mod tests {
                 .find_map(|x| x.matches(digits).map(|a| (x.id.as_str(), a.to_string())))
         };
         assert_eq!(find("32560"), Some(("link", "2560".into())));
-        assert_eq!(find("84"), Some(("packet-on", String::new())));
-        assert_eq!(find("91"), Some(("vara-on", String::new())));
-        assert_eq!(find("92"), Some(("modem73-on", String::new())));
-        assert_eq!(find("75"), Some(("phone-patch", "5".into())));
+        assert_eq!(find("81"), Some(("packet-on", String::new())));
+        assert_eq!(find("82"), Some(("vara-on", String::new())));
+        assert_eq!(find("83"), Some(("modem73-on", String::new())));
+        assert_eq!(find("65"), Some(("phone-patch", "5".into())));
         assert_eq!(find("711"), Some(("identify", String::new())));
-        for no in ["", "3", "7", "719", "84x", "3;id", "312345678901"] {
+        for no in [
+            "",
+            "3",
+            "7",
+            "6",
+            "719",
+            "88",
+            "81x",
+            "3;id",
+            "312345678901",
+        ] {
             assert_eq!(find(no), None, "{no}");
         }
         let link = c.command("link").unwrap();
@@ -366,7 +379,7 @@ mod tests {
 
         // An unknown command leaves the code alone.
         let code = totp(KEY, NOW);
-        for tail in ["", "3", "719", "84x", "٣"] {
+        for tail in ["", "3", "719", "81x", "٣"] {
             assert_eq!(go(format!("{code}{tail}")).0, "unknown", "{tail}");
         }
         let (word, run) = go(format!("{code}32560"));
@@ -377,9 +390,9 @@ mod tests {
         assert_eq!(argv.last().unwrap(), "rpt cmd 41759 ilink 3 2560");
         assert_eq!(go(format!("{code}32560")), ("bad".into(), None));
         // Not one of theirs; the code is spent all the same.
-        assert_eq!(go(format!("{}84", codes[0])), ("denied".into(), None));
+        assert_eq!(go(format!("{}81", codes[0])), ("denied".into(), None));
         assert_eq!(go(format!("{}32560", codes[0])).0, "bad");
-        assert_eq!(go(format!("{}75", codes[1])), ("patch 5".into(), None));
+        assert_eq!(go(format!("{}65", codes[1])), ("patch 5".into(), None));
         let log: Vec<String> = auth
             .recent_audit(9)
             .unwrap()
