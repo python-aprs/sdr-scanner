@@ -7,6 +7,7 @@
     packet-mode status
     packet-mode select <mode>   (root) choose the modem, stopping another
     packet-mode switch on|off   (root) retune the radio, restart Asterisk, link
+    packet-mode restore  (root) after a crash or reboot: undo what is left of it
 
 Meant for DTMF functions in rpt.conf (`cmd`), so it runs as asterisk and
 starts the services with sudo (see sudoers). Node 1998 is the private node
@@ -30,10 +31,19 @@ In all of them the radio channel (chan_usbradio) also changes:
 - rxlpf, txlpf (VARA only): the driver's widest filters. VARA FM narrow goes
   up to 3140 Hz, where the usual ones take off 5.5 dB.
 
+And the node (app_rpt) keeps quiet, so it doesn't talk over the modem: no IDs
+(`idtime = 0`) and no announcements such as links (`telemdefault = 0`). It says
+"<mode> gateway active" and its ID once, when the mode starts. After that the
+gateway's own transmissions carry its callsign; VARA's don't all, so there
+winlink-modem adds a CW ID (--cw-id). Reports that somebody asks for, and the
+ID with *711, are still heard.
+
 chan_usbradio has no command that changes the transmit tone of a running
-channel, so these are written into the node's stanza in usbradio.conf and
-Asterisk is restarted (a few seconds off the air). The values they replace
-are saved in SAVED and written back on the way out. Asterisk runs this
+channel, nor app_rpt one for the IDs, so these are written into the node's
+stanzas in usbradio.conf and rpt.conf and Asterisk is restarted (a few seconds
+off the air). The values they replace are saved in SAVED and written back on
+the way out. If the machine goes down before that, Asterisk's next start does
+it (`packet-mode restore`, see asterisk.conf). Asterisk runs this
 script for a DTMF command, and restarting Asterisk would kill it, so the
 part that restarts Asterisk runs in its own systemd unit (`packet-mode
 switch on|off`, as root).
@@ -52,6 +62,7 @@ TARGET = "winlink-gw.target"
 UNITS = ["winlink-gw.service", "winlink-modem.service"]  # its parts
 ASTERISK = "/usr/sbin/asterisk"
 USBRADIO_CONF = os.environ.get("USBRADIO_CONF", "/etc/asterisk/usbradio.conf")
+RPT_CONF = os.environ.get("RPT_CONF", "/etc/asterisk/rpt.conf")
 RADIO = os.environ.get("RADIO_DEVICE", NODE)  # usbradio.conf stanza
 PACKET_TONE = os.environ.get("PACKET_TONE", "167.9")
 PACKET_TXOFFDELAY = os.environ.get("PACKET_TXOFFDELAY", "15")  # frames: 0.3 s
@@ -60,6 +71,7 @@ SWITCH_UNIT = "packet-mode-switch"
 CHOSEN = "/run/packet-mode/env"  # MODE=, and the units' MODEM_ARGS and GW_ARGS
 MODES_DIR = "/etc/winlink-gw"
 MODES = {"packet": "Packet", "vara": "Vara", "modem73": "Modem 73"}  # as spoken
+NEED_CW_ID = {"vara"}  # its bursts don't carry the callsign, only the greeting
 PACKET_SETTINGS = {
     "rxctcssoverride": "yes",
     "txctcssdefault": PACKET_TONE,
@@ -68,6 +80,7 @@ PACKET_SETTINGS = {
 }
 MODE_SETTINGS = {"vara": {"rxlpf": "1", "txlpf": "1"}}  # beside those
 RADIO_KEYS = [*PACKET_SETTINGS, "rxlpf", "txlpf"]  # all that any mode changes
+QUIET_SETTINGS = {"idtime": "0", "telemdefault": "0"}  # rpt.conf, in every mode
 
 
 def run(*cmd, check=False, timeout=30):
@@ -118,29 +131,34 @@ def set_stanza(text, stanza, settings):
             lines[i] = "" if value is None or key in done else kept
             done.add(key)
     if header is None:
-        raise ValueError(f"no [{stanza}] in usbradio.conf")
+        raise ValueError(f"no [{stanza}] in the configuration")
     new = [f"{k} = {v}\n" for k, v in settings.items() if k not in done and v is not None]
     lines[header + 1 : header + 1] = new
     return "".join(lines)
 
 
-def write_conf(text):
-    st = os.stat(USBRADIO_CONF)
-    tmp = USBRADIO_CONF + ".packet-mode"
+def write_conf(path, text):
+    st = os.stat(path)
+    tmp = path + ".packet-mode"
     with open(tmp, "w") as f:
         f.write(text)
     os.chown(tmp, st.st_uid, st.st_gid)
     os.chmod(tmp, st.st_mode & 0o7777)
-    os.replace(tmp, USBRADIO_CONF)
+    os.replace(tmp, path)
 
 
 def configure(mode):
-    """Write the radio settings of a mode, or with None the saved normal ones.
-    Returns whether anything changed."""
-    with open(USBRADIO_CONF) as f:
-        text = f.read()
+    """Write the radio's and the node's settings for a mode, or with None the
+    saved normal ones. Returns whether anything changed."""
+    confs = [(USBRADIO_CONF, RADIO, RADIO_KEYS), (RPT_CONF, NODE, list(QUIET_SETTINGS))]
+    texts = {}
+    for path, _, _ in confs:
+        with open(path) as f:
+            texts[path] = f.read()
     if mode and not os.path.exists(SAVED):
-        normal = stanza_settings(text, RADIO, RADIO_KEYS)
+        normal = {}
+        for path, stanza, keys in confs:
+            normal |= stanza_settings(texts[path], stanza, keys)
         os.makedirs(os.path.dirname(SAVED), exist_ok=True)
         with open(SAVED, "w") as f:
             f.writelines(f"{k}={'' if v is None else v}\n" for k, v in normal.items())
@@ -151,13 +169,17 @@ def configure(mode):
         return False
     settings = {k: (v or None) for k, v in pairs}
     if mode:
-        settings |= PACKET_SETTINGS | MODE_SETTINGS.get(mode, {})
-    new = set_stanza(text, RADIO, settings)
-    if new != text:
-        write_conf(new)
+        settings |= PACKET_SETTINGS | QUIET_SETTINGS | MODE_SETTINGS.get(mode, {})
+    changed = False
+    for path, stanza, keys in confs:
+        own = {k: v for k, v in settings.items() if k in keys}
+        new = set_stanza(texts[path], stanza, own)
+        if new != texts[path]:
+            write_conf(path, new)
+            changed = True
     if not mode:
         os.unlink(SAVED)
-    return new != text
+    return changed
 
 
 def restart_asterisk():
@@ -186,10 +208,21 @@ def switch(packet):
     if configure(chosen() if packet else None):
         restart_asterisk()
     if packet:
+        # Before the link, so the modem isn't heard under it.
+        speak(f"{MODES[chosen()]} gateway active.", [600, 900, 1200])
+        rpt("status 11")  # the node's ID
         rpt("cop 19")  # alternate tail: althangtime, 0 for packet (see winlink.conf)
         rpt(f"ilink 3 {PACKET_NODE}")
     else:
         speak("Gateway off.", [1200, 900, 600])
+    return 0
+
+
+def restore():
+    """As root, before Asterisk starts: the normal settings, unless a mode is
+    on. The machine went down in one if they aren't there."""
+    if not active() and configure(None):
+        print("packet-mode: put the normal settings back")
     return 0
 
 
@@ -230,6 +263,8 @@ def mode_env(mode):
         raise ValueError("no GW_CALL in the gateway's env")
     with open(f"{MODES_DIR}/{mode}.env") as f:
         text += f.read().replace("@call@", call.group(1))
+    if mode in NEED_CW_ID:
+        text = text.replace("MODEM_ARGS=", f"MODEM_ARGS=--cw-id {call.group(1)} ", 1)
     program = re.search(r"^MODEM_ARGS=.* -- (\S+)", text, re.M)
     if program is None or not os.access(program.group(1), os.X_OK):
         raise ValueError(f"{program.group(1) if program else 'the modem'} isn't installed")
@@ -307,8 +342,7 @@ def on(mode="packet"):
         print(r.stderr, file=sys.stderr)
         speak(f"{MODES[mode]} gateway failed to start.", [400, 400, 400])
         return 1
-    speak(f"{MODES[mode]} gateway on.", [600, 900, 1200])
-    return start_switch(True)
+    return start_switch(True)  # it says so once the radio is ready
 
 
 def off(from_service=False):
@@ -334,6 +368,8 @@ def main():
         return off("--from-service" in sys.argv)
     if what == "select" and sys.argv[2:3] and sys.argv[2] in MODES:
         return select(sys.argv[2])
+    if what == "restore":
+        return restore()
     if what == "switch" and len(sys.argv) > 2:
         return switch(sys.argv[2] == "on")
     print(f"on ({chosen()})" if active() else "off")

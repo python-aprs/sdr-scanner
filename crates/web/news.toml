@@ -12,6 +12,13 @@
 # admin  true if visitors usually can't use it (optional)
 
 [[news]]
+date = "2026-12-28"
+title = "A quiet node in gateway mode"
+text = "While the AllStar node is a Winlink gateway it no longer sends its ID or reads out links over the packets. It says which mode is active and its ID once, at the start. With VARA it also sends the gateway’s callsign in Morse after each session."
+prs = [106]
+help = "winlink"
+
+[[news]]
 date = "2026-12-24"
 title = "Winlink over VARA FM and Modem73"
 text = "The AllStar node’s Winlink gateway can also answer stations that use VARA FM (narrow) or Modem73. Turn a mode on from the Node page, or over the air with a one-time code and 91 for VARA or 92 for Modem73. *85 turns any of them off. The scanner doesn’t decode these modes, so their mail isn’t listed on the Packets page."

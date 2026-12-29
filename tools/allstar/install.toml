@@ -105,6 +105,7 @@ files = [
     ["winlink/deploy/winlink-gw.service", "/etc/systemd/system/", "644"],
     ["winlink/deploy/winlink-gw.target", "/etc/systemd/system/", "644"],
     ["winlink/deploy/packet-mode", "/usr/local/bin/", "755"],
+    ["winlink/deploy/asterisk.conf", "/etc/systemd/system/asterisk.service.d/packet-mode.conf", "644"],
     ["winlink/deploy/sudoers", "/etc/sudoers.d/winlink-gw", "440"],
 ]
 once = [

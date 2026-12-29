@@ -16,6 +16,10 @@ as much back.
   --tx-tail after it (app_rpt cuts the end of link audio at unkey).
 - These modems listen before they transmit and time their own replies, so
   there is no carrier sense here.
+- With --cw-id the callsign goes out in Morse, for a modem that doesn't send
+  it often enough by itself: once the modem has been quiet for ID_AFTER
+  seconds, and in a session that long every ID_EVERY seconds, right after a
+  burst. The other station then has to repeat its answer.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ import time
 
 import numpy as np
 
+from .cwid import cw_id
 from .modem import FRAME, NODE_RATE, TICK, Modem, Resampler, to_int16
 
 log = logging.getLogger("winlink_gw.modem")
@@ -40,6 +45,8 @@ BLOCK = FRAME * RATIO * 2  # bytes: 20 ms of the modem's audio
 FRAME_BYTES = FRAME * 2
 SILENCE = b"\0" * FRAME_BYTES
 SLACK = 0.1  # s the receive buffer may grow by before quiet audio is skipped
+ID_AFTER = 20.0  # s after the last transmission: the session is over
+ID_EVERY = 540.0  # s: the rules want 10 minutes at most
 
 
 class TcpModem(Modem):
@@ -53,6 +60,16 @@ class TcpModem(Modem):
         self.from_modem = bytearray()
         self.sending = False
         self.tail = 0
+        self.id_frames: list[bytes] = []
+        self.identifying = False
+        self.id_owed: float | None = None  # when we first sent something since the last ID
+        if args.cw_id:
+            pcm = to_int16(cw_id(args.cw_id, NODE_RATE)).tobytes()
+            frames = [pcm[i : i + FRAME_BYTES] for i in range(0, len(pcm), FRAME_BYTES)]
+            lead, tail = round(args.tx_lead / TICK), round(args.tx_tail / TICK)
+            self.id_frames = [SILENCE] * lead
+            self.id_frames += [f.ljust(FRAME_BYTES, b"\0") for f in frames]
+            self.id_frames += [SILENCE] * tail
 
     # ---- node to modem ----
 
@@ -124,7 +141,27 @@ class TcpModem(Modem):
     def send_node(self) -> None:
         if self.keyed and not self.tx and self.sending:
             return  # the modem's audio is a little late; it isn't over
+        if self.id_frames and not self.tx:
+            self.identify(time.monotonic())
         super().send_node()
+
+    def identify(self, now: float) -> None:
+        """Queue the ID if it is time for one. Nothing else is queued."""
+        if self.identifying:  # that was the ID
+            self.identifying = False
+            return
+        if self.keyed:  # a transmission ends here
+            if self.id_owed is None:
+                self.id_owed = now
+            due = now - self.id_owed >= ID_EVERY
+        else:
+            quiet = now - max(self.tx_end, self.last_heard)
+            due = self.id_owed is not None and quiet >= ID_AFTER
+        if due:
+            log.info("sending the CW ID")
+            self.tx.extend(self.id_frames)
+            self.id_owed = None
+            self.identifying = True
 
     # ---- main loop ----
 

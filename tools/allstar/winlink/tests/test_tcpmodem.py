@@ -9,7 +9,9 @@ import numpy as np
 import pytest
 from sim import free_port
 
-from winlink_gw.modem import HEADER
+from winlink_gw import tcpmodem
+from winlink_gw.cwid import cw_id
+from winlink_gw.modem import HEADER, parse_args
 
 # Takes 20 ms, gives 20 ms back, as modem73 and xara do: silence, but half a
 # second of a tone once it has heard one end. Says how long the one was.
@@ -80,6 +82,65 @@ def test_a_burst_each_way(bridge):
     out = p.stdout.read()
     assert "heard 30" in out or "heard 31" in out or "heard 32" in out, out
     assert p.wait(10) == 0
+
+
+def test_the_cw_id(monkeypatch):
+    """After a session, or within a long one, and not for the ID itself."""
+    args = parse_args(
+        ["--cw-id", "N7DEM-11", "--audio-listen", "x:1", "--listen", "127.0.0.1:0", "--", "m"]
+    )
+    modem = tcpmodem.TcpModem(args)
+    sent, clock = [], [1000.0]
+    monkeypatch.setattr(modem, "_send", lambda keyup, audio: sent.append((clock[0], audio)))
+    monkeypatch.setattr(tcpmodem.time, "monotonic", lambda: clock[0])
+
+    def wait(seconds):
+        for _ in range(round(seconds / 0.02)):
+            modem.send_node()
+            clock[0] += 0.02
+
+    def ids():
+        """When each unkey after an ID was, and forget them."""
+        out, loud = [], 0
+        for at, audio in sent:
+            loud += bool(audio and np.frombuffer(audio, "<i2").any())
+            if not audio:
+                out += [at] * (loud > 40)  # our bursts have 10 packets
+                loud = 0
+        sent.clear()
+        return out
+
+    def burst():
+        modem.tx.extend([b"\1\0" * 160] * 10)
+
+    wait(60)
+    assert not sent  # nothing to identify
+    burst()
+    wait(60)
+    (at,) = ids()
+    assert 1080 < at < 1090  # 20 s of quiet, then 3 s of CW
+    wait(1200)
+    assert not sent
+    started = clock[0]
+    for _ in range(80):  # 800 s
+        burst()
+        wait(10)
+    (at,) = ids()
+    assert 540 < at - started < 570
+    modem.last_heard = clock[0] + 30  # somebody else talks
+    wait(49)
+    assert not ids()
+    wait(10)
+    assert len(ids()) == 1
+
+
+def test_morse():
+    x = cw_id("N7DEM-11", 8000)
+    unit = 480
+    on = np.abs(x[: len(x) // unit * unit]).reshape(-1, unit).max(axis=1) > 2000
+    marks = "".join("#" if o else " " for o in on)
+    code = "".join("-" if len(m) == 3 else "." if m else " " for m in marks.split(" "))
+    assert " ".join(code.split()) == "-. --... -.. . --"
 
 
 def test_the_modem_ends(tmp_path):

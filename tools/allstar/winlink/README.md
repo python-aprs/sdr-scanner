@@ -145,6 +145,27 @@ in `/var/lib/packet-mode/usbradio-normal` until packet mode ends. The tones
 and the stanza come from `PACKET_TONE` and `NODE` (or `RADIO_DEVICE`) in the
 environment of `packet-mode`.
 
+## IDs and announcements
+
+Once a mode is on, the node says "Packet gateway active" (or VARA, Modem 73)
+and its ID, and is then quiet: `packet-mode` sets `idtime = 0` and
+`telemdefault = 0` in the node's stanza in `/etc/asterisk/rpt.conf`, in the
+same way as the tones. What somebody asks for, such as a report or `*711` for
+the ID, is still heard. People who talk on the node in these modes have to
+identify it themselves.
+
+The gateway identifies its own transmissions:
+
+- **Packet, Modem73:** every frame has its callsign.
+- **VARA:** only the greeting at the start of a session has it, and VARA FM has
+  no ID of its own. So `packet-mode` gives winlink-modem `--cw-id`, which sends
+  the callsign in Morse (3 s) 20 s after a session, and every 9 minutes in a
+  longer one. There it costs the session a repeat or two.
+
+If the machine goes down in one of these modes, the next start of Asterisk
+puts the normal settings back first (`packet-mode restore`, in
+`asterisk.service.d/packet-mode.conf`).
+
 ## Receive audio
 
 Audio that crosses the 41759 to 1998 link is cut off when 41759's squelch
