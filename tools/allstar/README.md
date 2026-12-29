@@ -195,8 +195,8 @@ report took 36 s of CPU and the scanner dropped samples.
 
 ## Winlink packet mode
 
-`*84` puts Dire Wolf and a Winlink RMS gateway on the node, and `*85` takes
-them off. Commands 91 and 92 do it for stations with VARA FM and Modem73. See [winlink/README.md](winlink/README.md).
+Command 81 puts Dire Wolf and a Winlink RMS gateway on the node, and `*80` takes
+them off. Commands 82 and 83 do it for stations with VARA FM and Modem73. See [winlink/README.md](winlink/README.md).
 
 ## Commands and one-time codes
 
@@ -207,6 +207,6 @@ people set up on their Account page. See [otp/README.md](otp/README.md).
 
 ## Voice assistant
 
-`*86` puts an assistant on the node that answers spoken questions about the
-scanner and the node, and `*87` takes it off. See
+`*91` puts an assistant on the node that answers spoken questions about the
+scanner and the node, and `*90` takes it off. See
 [assistant.md](assistant.md).

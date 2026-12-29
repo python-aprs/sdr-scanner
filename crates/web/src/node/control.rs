@@ -1,7 +1,8 @@
 //! Giving the node commands (see [`commands`]) from the web, and setting up
 //! one's codes for giving them over the air (see [`otp`]).
 
-use super::commands::Doing;
+use super::commands::{Command, Doing};
+use super::file::NodeFile;
 use super::*;
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -9,6 +10,8 @@ use std::time::Duration;
 
 /// How long to wait to say how a command went. It isn't stopped after that.
 const WAIT: Duration = Duration::from_secs(10);
+/// How long the list of commands waits for a command's choices.
+const CHOICES_WAIT: Duration = Duration::from_secs(5);
 /// A shown secret that nobody confirmed is forgotten after this long.
 const SETUP_NS: i64 = 15 * 60 * 1_000_000_000;
 
@@ -23,24 +26,63 @@ pub(crate) async fn list_commands(
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let c = s.caller(&headers).await?;
     let node = s.node(which.node.as_deref())?;
-    Ok(Json(
-        node.file
-            .commands()
-            .filter(|x| c.signed_in() && c.has(&x.permission()))
-            .map(|x| {
-                serde_json::json!({
-                    "id": x.id,
-                    "label": x.label,
-                    "detail": x.detail,
-                    "arg": x.arg,
-                    "dtmf": x.dtmf,
-                    "open": x.open,
-                    "confirm": x.confirm,
-                    "web": x.runs(),
-                })
-            })
+    let mut out = Vec::new();
+    for x in node.file.commands() {
+        if !c.signed_in() || !c.has(&x.permission()) {
+            continue;
+        }
+        out.push(serde_json::json!({
+            "id": x.id,
+            "label": x.label,
+            "group": x.group,
+            "detail": x.detail,
+            "arg": x.arg,
+            "choices": choices(&node.file, x).await,
+            "dtmf": x.dtmf,
+            "open": x.open,
+            "confirm": x.confirm,
+            "web": x.runs(),
+        }));
+    }
+    Ok(Json(out))
+}
+
+/// `[number, what it stands for]` for each number the command can take, or
+/// `None` if it doesn't say or can't be asked.
+async fn choices(node: &NodeFile, c: &Command) -> Option<Vec<(String, String)>> {
+    if c.choices.is_empty() {
+        return None;
+    }
+    let argv = node.as_user(c.choices.iter().cloned());
+    let run = tokio::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .output();
+    let out = match tokio::time::timeout(CHOICES_WAIT, run).await {
+        Ok(Ok(o)) if o.status.success() => o.stdout,
+        Ok(Ok(o)) => {
+            eprintln!("choices for {}: {}", c.id, o.status);
+            return None;
+        }
+        Ok(Err(e)) => {
+            eprintln!("choices for {}: {}: {e}", c.id, argv[0]);
+            return None;
+        }
+        Err(_) => {
+            eprintln!("choices for {}: no answer", c.id);
+            return None;
+        }
+    };
+    Some(
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(n, _)| c.arg_ok(n))
+            .map(|(n, what)| (n.into(), what.trim().into()))
             .collect(),
-    ))
+    )
 }
 
 #[derive(Deserialize)]

@@ -1,6 +1,6 @@
 # Voice assistant
 
-`*86` puts a voice assistant on the node, and `*87` takes it off. Give your
+`*91` puts a voice assistant on the node, and `*90` takes it off. Give your
 call sign and ask it something:
 
 - "What's been busy tonight?" "Any packets from W7ABC?" "What's on 146.52?"
@@ -59,7 +59,7 @@ the code, but it is used up at once, unless it was misheard: then read out a
 new one.
 
 Turning the assistant on takes no code, as its command has `open = true`. To
-require one, take that out: then `*88`, a code and `86` turns it on, for those
+require one, take that out: then `*88`, a code and `91` turns it on, for those
 with `node.run.voice-on`. It also has a button on the Node page.
 
 ## Memory
