@@ -34,6 +34,7 @@ def guard(tmp_path):
             (tmp_path / node[1:]).write_text("".join(f"{x}\n" for x in lines))
         path = f"{tmp_path}:{os.environ['PATH']}"
         env = {"PATH": path, "HERE": str(tmp_path), "NODE_GUARD_EVERY": "0.05"}
+        env["PACKET_MODE_ENV"] = str(tmp_path / "mode")
         p = subprocess.Popen([GUARD, *(n[1:] for n in nodes)], env=env, stdout=subprocess.DEVNULL)
         time.sleep(1)
         p.kill()
@@ -65,3 +66,19 @@ def test_what_was_before_the_guard_started_does_not_count(guard):
 def test_packets_key_often(guard):
     (guard.here / "packet").touch()
     assert guard(n1=["1 1", "50 20"]) == []
+
+
+@pytest.mark.parametrize("mode", ["vara", "modem73"])
+def test_other_modems_send_longer(guard, mode):
+    (guard.here / "mode").write_text(f"MODE={mode}\nGW_ARGS=\n")
+    assert guard(n1=["1 1", "9 56"]) == ["stop asterisk"]  # not running
+    (guard.here / "did").unlink()
+    (guard.here / "packet").touch()
+    assert guard(n1=["1 1", "9 56"]) == []
+    assert guard(n1=["1 0", "9 59"]) == ["stop asterisk"]
+
+
+def test_packet_mode_does_not(guard):
+    (guard.here / "mode").write_text("MODE=packet\n")
+    (guard.here / "packet").touch()
+    assert guard(n1=["1 1", "9 56"]) == ["stop asterisk"]

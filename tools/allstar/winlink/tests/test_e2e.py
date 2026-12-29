@@ -7,7 +7,6 @@ CMS echoes back. Needs direwolf on PATH; takes a minute or two.
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import logging
 import os
@@ -18,10 +17,8 @@ import sys
 
 import pytest
 from ax253.link import LinkConfig
-from sim import PASSWORD, AgwClient, FakeCms, Room
-
-from winlink_gw import cms
-from winlink_gw.gateway import Gateway, run_kiss
+from rms import RmsGateway
+from sim import PASSWORD, AgwClient, FakeCms, Room, free_port
 
 pytestmark = pytest.mark.skipif(shutil.which("direwolf") is None, reason="needs direwolf")
 
@@ -44,20 +41,6 @@ FRACK 4
 RETRY 15
 FULLDUP ON
 """
-
-
-def free_port() -> int:
-    """A free TCP port Dire Wolf accepts (1024-49151)."""
-    import socket
-
-    for port in random.sample(range(20000, 40000), 50):
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
-    raise RuntimeError("no free port")
 
 
 def start_modem(tmp, name, call, kiss, agw, node, listen):
@@ -118,7 +101,7 @@ def test_session_through_gateway(tmp_path):
     loss = float(os.environ.get("WINLINK_E2E_LOSS", "0.002"))
     handler = logging.FileHandler(tmp_path / "gateway.log")
     handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
-    for name in ("winlink_gw", "ax253.link"):
+    for name in ("rms", "ax253.link"):
         logging.getLogger(name).addHandler(handler)
         logging.getLogger(name).setLevel(logging.DEBUG)
     kiss, agw = free_port(), free_port()
@@ -135,18 +118,9 @@ def test_session_through_gateway(tmp_path):
     async def main():
         fake = FakeCms()
         port = await fake.start()
-        args = argparse.Namespace(
-            call=GW,
-            cms=[f"127.0.0.1:{port}"],
-            grid="CN87",
-            banner=None,
-            idle_exit=0,
-            post_office="off",
-        )
-        gw = Gateway(args, PASSWORD)
-        gw.servers = [cms.CmsServer("127.0.0.1", port)]
+        gw = RmsGateway(GW, PASSWORD, cms_servers=[f"127.0.0.1:{port}"], grid="CN87")
         config = LinkConfig(t1=6.0, n2=15)
-        kiss_task = asyncio.ensure_future(run_kiss(gw, "127.0.0.1", kiss, config, retry=0.5))
+        kiss_task = asyncio.ensure_future(gw.run_kiss("127.0.0.1", kiss, config=config, retry=0.5))
         try:
             banner, echoed = await call_gateway(agw, payload)
         finally:

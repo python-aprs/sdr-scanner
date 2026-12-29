@@ -1,23 +1,19 @@
 [project]
 name = "winlink-gw"
 version = "0.1.0"
-description = "Winlink RMS gateway for an AllStarLink node: Dire Wolf over chan_usrp, AX.25 connected mode on ax253"
+description = "Winlink modems on an AllStarLink node, over chan_usrp, for the rms3 gateway"
 requires-python = ">=3.11"
-# ax253.link (AX.25 connected mode) is new in ax253 0.3.0.
 dependencies = [
-    "ax253>=0.3.0",
-    "kiss3>=8.1",
     "numpy>=1.24",
+    # The gateway itself.
+    "rms3>=0.1.1",
 ]
-
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
 
 [project.scripts]
-winlink-gw = "winlink_gw.gateway:main"
 winlink-modem = "winlink_gw.modem:main"
-winlink-po = "winlink_gw.postoffice:cli"
 
 [build-system]
 requires = ["hatchling"]

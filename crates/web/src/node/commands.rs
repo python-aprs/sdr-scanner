@@ -295,6 +295,8 @@ mod tests {
         };
         assert_eq!(find("32560"), Some(("link", "2560".into())));
         assert_eq!(find("84"), Some(("packet-on", String::new())));
+        assert_eq!(find("91"), Some(("vara-on", String::new())));
+        assert_eq!(find("92"), Some(("modem73-on", String::new())));
         assert_eq!(find("75"), Some(("phone-patch", "5".into())));
         assert_eq!(find("711"), Some(("identify", String::new())));
         for no in ["", "3", "7", "719", "84x", "3;id", "312345678901"] {

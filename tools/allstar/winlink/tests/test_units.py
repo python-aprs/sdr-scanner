@@ -1,16 +1,6 @@
 import numpy as np
 
-from winlink_gw import cms
 from winlink_gw.modem import Resampler
-
-
-def test_challenge_response_byte_orders():
-    # wl2k-go's secureLoginResponse for these inputs.
-    # wl2k-go's fbb/secure_test.go vectors
-    assert cms.challenge_response("23753528", "FOOBAR", "wl2k") == "72768415"
-    assert cms.challenge_response("23753528", "FooBar", "wl2k") == "95074758"
-    rmsgw = cms.challenge_response("23753528", "FOOBAR", "rmsgw")
-    assert len(rmsgw) == 8 and rmsgw.isdigit() and rmsgw != "72768415"
 
 
 def test_resampler_round_trip():

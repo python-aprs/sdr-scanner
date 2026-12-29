@@ -409,14 +409,26 @@ wheels = [
 ]
 
 [[package]]
+name = "rms3"
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "ax253" },
+    { name = "kiss3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4f/54/a94c44b1e6bbe52c9fc919e5fd0d1b9f75b5f25f42cf2ebf6008ef245c73/rms3-0.1.1.tar.gz", hash = "sha256:383912f071511dedecdbd0771cc291892a8229c821a6e9e496447c311f50bd17", size = 78963, upload-time = "2026-12-29T04:27:40.494Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/24/77/7b0fab6646e9fcfa3b7247a7adf6804851ef8a71b71e3ccc47b125a494b7/rms3-0.1.1-py3-none-any.whl", hash = "sha256:4455eb0f2dc67f7e6ffb52ade9d136648885e3f68b0105783a925730f84a6aed", size = 33197, upload-time = "2026-12-29T04:27:39.778Z" },
+]
+
+[[package]]
 name = "winlink-gw"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "ax253" },
-    { name = "kiss3" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "rms3" },
 ]
 
 [package.optional-dependencies]
@@ -426,9 +438,8 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ax253", specifier = ">=0.3.0" },
-    { name = "kiss3", specifier = ">=8.1" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
+    { name = "rms3", specifier = ">=0.1.1" },
 ]
 provides-extras = ["test"]

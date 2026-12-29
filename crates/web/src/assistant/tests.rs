@@ -484,7 +484,7 @@ fn sees_only_what_its_group_may() {
 
 #[test]
 fn what_was_said_transcribes_within_its_budget() {
-    let w = World::new().transcribing();
+    let w = World::new();
     std::fs::write(
         w.dir.path().join("x.wav"),
         scanner_store::wav::bytes(8000, &[1000; 8000]),
@@ -495,6 +495,7 @@ fn what_was_said_transcribes_within_its_budget() {
     let new = w.rec(146.88, now - 130 * S, 20.0, Some("W7DG"));
     let had = w.rec(146.88, now - 100 * S, 10.0, Some("W7DG"));
     w.transcript(had, "already here");
+    let w = w.transcribing(); // now, or it could take that one too
     let mut a = w.agent();
     let said = look(&mut a, "what_was_said", json!({ "frequency_mhz": 146.88 })).unwrap();
     let words: Vec<_> = list(&said["said"])
@@ -647,7 +648,13 @@ fn remembers_people_and_older_conversations() {
     w.memory.age(3 * 86_400_000);
     let mut b = w.agent();
     assert_eq!(b.conversation(), None);
-    wait(|| w.memory.person("W7DG").unwrap().is_some());
+    // Not only the person: `a` sums up too, and if `age` comes between, its
+    // summary is dropped and `b` writes it.
+    wait(|| {
+        w.memory.find(Some("W7DG"), None, None, 1).unwrap()[0]
+            .summary
+            .is_some()
+    });
     assert!(w.ai.lock().unwrap().summed[0].contains("When is the net?"));
     assert!(w.memory.person("K7ZZZ").unwrap().is_none(), "wasn't in it");
     w.talk(&mut b, "Hello, anyone home?", "Hi, your call sign?");

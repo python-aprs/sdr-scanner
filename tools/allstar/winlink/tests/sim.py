@@ -11,11 +11,23 @@ import struct
 import threading
 
 import numpy as np
+from rms import cms
 
-from winlink_gw import cms
 from winlink_gw.modem import HEADER
 
 PASSWORD = "secret"
+
+
+def free_port() -> int:
+    """A free TCP port Dire Wolf accepts (1024-49151)."""
+    for port in random.sample(range(20000, 40000), 50):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("no free port")
 
 
 class Room(threading.Thread):
@@ -130,3 +142,117 @@ class AgwClient:
         _port, kind, _pid, _src, _dst, n, _user = self.HDR.unpack(hdr)
         data = await self.reader.readexactly(n) if n else b""
         return kind, data
+
+
+class RadioRoom(threading.Thread):
+    """Like Room, with what a real node does to a modem's audio:
+
+    - the driver's filters (3.3 kHz, as packet-mode sets) on both ends;
+    - keying: the first `key` seconds of a transmission aren't heard;
+    - app_rpt cuts the last `cut` seconds of a transmission;
+    - unkeying: a node hears nothing for `deaf` seconds after its own
+      transmission (txoffdelay), nor during it;
+    - the audio arrives `delay` seconds late, and there is noise under it.
+    """
+
+    def __init__(
+        self,
+        ports: list[tuple[int, int]],
+        noise: float = 100.0,
+        key: float = 0.08,
+        cut: float = 0.16,
+        deaf: float = 0.38,
+        delay: float = 0.1,
+    ):
+        super().__init__(daemon=True)
+        self.socks = []
+        for node_port, _listen in ports:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind(("127.0.0.1", node_port))
+            s.settimeout(0.2)
+            self.socks.append(s)
+        self.listen = [p[1] for p in ports]
+        self.noise, self.key, self.cut, self.deaf, self.delay = noise, key, cut, deaf, delay
+        self.stop = False
+        self.airtime = [0.0, 0.0]
+        self.keyups = [0, 0]
+        n = np.arange(41) - 20
+        self.h = np.sinc(2 * 3300 / 8000 * n) * np.hamming(41)
+        self.h /= self.h.sum()
+
+    def run(self) -> None:
+        import collections
+        import select
+        import time
+
+        rng = np.random.default_rng(1)
+        held: list[collections.deque] = [collections.deque(), collections.deque()]
+        keyed_at: list[float | None] = [None, None]
+        last_tx = [-9.0, -9.0]
+        state = [np.zeros(40), np.zeros(40)]
+        due: collections.deque = collections.deque()  # (time, to, packet)
+        cut = round(self.cut / 0.02)
+
+        def deliver(now):
+            while due and due[0][0] <= now:
+                _, j, pkt = due.popleft()
+                if now - last_tx[j] > self.deaf:
+                    self.socks[j].sendto(pkt, ("127.0.0.1", self.listen[j]))
+
+        while not self.stop:
+            ready, _, _ = select.select(self.socks, [], [], 0.01)
+            now = time.monotonic()
+            for i, s in enumerate(self.socks):
+                if s not in ready:
+                    if keyed_at[i] is not None and now - last_tx[i] > 0.1:
+                        keyed_at[i] = None  # chan_usrp unkeys by itself
+                        held[i].clear()
+                    continue
+                pkt = s.recv(2048)
+                audio = pkt[HEADER.size :]
+                if not audio:
+                    keyed_at[i] = None
+                    held[i].clear()
+                    continue
+                if keyed_at[i] is None:
+                    keyed_at[i] = now
+                    self.keyups[i] += 1
+                last_tx[i] = now
+                self.airtime[i] += 0.02
+                held[i].append((now, pkt))
+                if len(held[i]) <= cut:
+                    continue
+                at, pkt = held[i].popleft()
+                if at - keyed_at[i] < self.key:
+                    continue
+                x = np.frombuffer(pkt[HEADER.size :], "<i2").astype(float)
+                buf = np.concatenate([state[i], x])
+                state[i] = buf[-40:]
+                y = np.convolve(buf, self.h, "valid") + rng.normal(0, self.noise, len(x))
+                out = pkt[: HEADER.size] + np.clip(y, -32768, 32767).astype("<i2").tobytes()
+                # The held-back packets already cost `cut` seconds.
+                due.append((at + max(self.delay, self.cut), 1 - i, out))
+            deliver(now)
+
+
+class VaraClient:
+    """A station with a VARA modem, calling the gateway."""
+
+    def __init__(self, port: int, call: str):
+        self.port, self.call = port, call
+
+    async def open(self) -> None:
+        self.cmd_in, self.cmd = await asyncio.open_connection("127.0.0.1", self.port)
+        self.data_in, self.data = await asyncio.open_connection("127.0.0.1", self.port + 1)
+        self.lines: list[str] = []
+        self.command(f"MYCALL {self.call}")
+
+    def command(self, line: str) -> None:
+        self.cmd.write(line.encode() + b"\r")
+
+    async def wait_for(self, *starts: str) -> str:
+        while True:
+            line = (await self.cmd_in.readuntil(b"\r")).decode().strip()
+            self.lines.append(line)
+            if line.startswith(starts):
+                return line

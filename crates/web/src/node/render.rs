@@ -237,7 +237,7 @@ mod tests {
                 .contains("[1997](node-main)\nrxchannel = USRP/127.0.0.1:34003:32003\n")
         );
         assert_eq!(has("70"), Some("ilink,5"));
-        for coded in ["2", "3", "4", "5", "84", "7"] {
+        for coded in ["2", "3", "4", "5", "84", "91", "92", "7"] {
             assert_eq!(has(coded), None, "{coded}");
         }
         for line in [

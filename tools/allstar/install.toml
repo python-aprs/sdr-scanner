@@ -96,7 +96,7 @@ nodes = { 1999 = false, "@node@" = "radio@127.0.0.1/@node@,NONE" }
 node-main = { unlinkedct = false }
 morse = { idamplitude = 4096 }
 
-# Winlink packet mode (winlink/README.md, for its program).
+# Winlink packet mode (winlink/README.md, for its programs).
 [winlink]
 packages = ["direwolf"]
 files = [
@@ -109,6 +109,8 @@ files = [
 ]
 once = [
     ["winlink/deploy/direwolf.conf", "/etc/winlink-gw/", "644"],
+    ["winlink/deploy/vara.env", "/etc/winlink-gw/", "644"],
+    ["winlink/deploy/modem73.env", "/etc/winlink-gw/", "644"],
     ["winlink/deploy/env.example", "/etc/winlink-gw/env", "640", "root:winlink"],
 ]
 # Packet mode has rewritten the radio's settings until it ends.
