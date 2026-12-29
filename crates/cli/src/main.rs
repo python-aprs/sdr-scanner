@@ -350,6 +350,10 @@ struct ServeArgs {
     /// Mistral chat model for QSO summaries (the Summarize button).
     #[arg(long, default_value = scanner_web::transcribe::DEFAULT_SUMMARY_MODEL)]
     summary_model: String,
+    /// Read packets in the scanning loop, as before, instead of on a thread
+    /// of their own.
+    #[arg(long)]
+    packets_in_loop: bool,
     /// Queue the recordings for `scanner decode`, which looks for pictures
     /// and other data in them. Without that program running, the queue only
     /// grows.
@@ -739,7 +743,10 @@ fn main() -> Result<()> {
                     .time_zone
                     .clone()
                     .unwrap_or_else(jiff::tz::TimeZone::system),
-                scanner: a.tuning.scanner_config(&profile),
+                scanner: scanner_core::scanner::ScannerConfig {
+                    packets_apart: !a.packets_in_loop,
+                    ..a.tuning.scanner_config(&profile)
+                },
                 plan: &plan.slots,
                 span: (profile.span.start.0, profile.span.stop.0),
                 out: &a.tuning.out,
