@@ -213,6 +213,10 @@ pub static SCHEMA: Schema = Schema {
             description: "which packets are unconnected ones (APRS)",
             up: Up::Code(mark_ui),
         },
+        Migration {
+            description: "what a packet was sent with",
+            up: Up::Sql("ALTER TABLE packets ADD COLUMN modem TEXT;"),
+        },
     ],
 };
 
@@ -654,6 +658,9 @@ pub struct PacketQuery {
     /// Only packets sent without a connection, APRS most of all (`true`),
     /// or only those of a connection (`false`).
     pub ui: Option<bool>,
+    /// Only what was sent with this, `VARA FM` for its wide form too, and
+    /// `packet` for packet radio.
+    pub modem: Option<String>,
     pub limit: usize,
 }
 
@@ -661,9 +668,10 @@ pub struct PacketQuery {
 const PACKET_WHERE: &str = "(?1 IS NULL OR freq_hz >= ?1) AND (?2 IS NULL OR freq_hz <= ?2)
     AND (?3 IS NULL OR time_ns >= ?3) AND (?4 IS NULL OR time_ns < ?4)
     AND (?5 IS NULL OR instr(lower(text), lower(?5)) > 0)
-    AND (?6 IS NULL OR id < ?6) AND (?8 IS NULL OR id > ?8) AND (?9 IS NULL OR ui = ?9)";
+    AND (?6 IS NULL OR id < ?6) AND (?8 IS NULL OR id > ?8) AND (?9 IS NULL OR ui = ?9)
+    AND (?10 IS NULL OR substr(COALESCE(modem, 'packet'), 1, length(?10)) = ?10)";
 
-fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 9] {
+fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 10] {
     [
         &q.freq_min,
         &q.freq_max,
@@ -674,6 +682,7 @@ fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::T
         limit,
         &q.after_id,
         &q.ui,
+        &q.modem,
     ]
 }
 
@@ -728,6 +737,8 @@ pub struct PacketRow {
     pub text: String,
     /// What a frame without any info is for (connect, ack...).
     pub frame: Option<String>,
+    /// What it was sent with, when not a packet radio modem: `Modem73`.
+    pub modem: Option<String>,
     /// The frame without its FCS, as KISS carries it.
     #[serde(skip)]
     pub raw: Vec<u8>,
@@ -746,6 +757,7 @@ impl PacketRow {
             path: p.frame.path.join(","),
             text: p.frame.tnc2(),
             frame: Kind::of(p.frame.control).label(),
+            modem: None,
             raw: p.frame.raw.clone(),
         }
     }
@@ -894,8 +906,8 @@ impl Index {
 
     pub fn insert_packet(&self, p: &PacketRow) -> Result<i64, IndexError> {
         self.db.execute(
-            "INSERT INTO packets (time_ns, freq_hz, channel, source, dest, path, text, raw, ui)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO packets (time_ns, freq_hz, channel, source, dest, path, text, raw, ui, modem)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 p.time_ns,
                 p.freq_hz,
@@ -905,7 +917,8 @@ impl Index {
                 p.path,
                 p.text,
                 p.raw,
-                is_ui(&p.raw)
+                is_ui(&p.raw),
+                p.modem
             ],
         )?;
         Ok(self.db.last_insert_rowid())
@@ -932,6 +945,7 @@ impl Index {
                     path: r.get("path")?,
                     text: r.get("text")?,
                     frame: Frame::parse(&raw).and_then(|f| Kind::of(f.control).label()),
+                    modem: r.get("modem")?,
                     raw,
                 })
             })?
@@ -951,9 +965,9 @@ impl Index {
             "WITH pairs AS (
                  SELECT DISTINCT source AS a, dest AS b FROM packets
                  WHERE text LIKE '%[%-B2F%$]%')
-             SELECT id, time_ns, freq_hz, raw FROM packets
+             SELECT id, time_ns, freq_hz, raw, modem FROM packets
              WHERE (source, dest) IN (SELECT a, b FROM pairs UNION SELECT b, a FROM pairs)
-             ORDER BY id DESC LIMIT ?1",
+             ORDER BY time_ns DESC, id DESC LIMIT ?1",
         )?;
         let mut heard: Vec<Heard> = st
             .query_map([Self::WINLINK_MAX as i64], |r| {
@@ -962,6 +976,7 @@ impl Index {
                     time_ns: r.get(1)?,
                     freq_hz: r.get(2)?,
                     raw: r.get(3)?,
+                    modem: r.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -2186,6 +2201,7 @@ sites = [{ call = "NM7R", tone = 82.5 }, { call = "W7LT", tone = 103.5 }]
             path: String::new(),
             text: text.into(),
             frame: None,
+            modem: None,
             raw: vec![1, 2, 3],
         }
     }

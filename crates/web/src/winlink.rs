@@ -20,6 +20,8 @@ pub(crate) struct WinlinkParams {
     /// Also list sessions in which no mail was offered.
     #[serde(default)]
     empty: bool,
+    /// Only those sent with this, as in the packet list.
+    modem: Option<String>,
     before_id: Option<i64>,
     limit: Option<usize>,
 }
@@ -27,7 +29,10 @@ pub(crate) struct WinlinkParams {
 pub(crate) fn mail(ix: &Index) -> Result<Mail, ApiError> {
     // Everything, whatever the filters: a message can be spread over
     // sessions.
-    Ok(sessions(&ix.winlink_packets().map_err(db_err)?))
+    Ok(sessions(
+        &ix.winlink_packets().map_err(db_err)?,
+        &ix.winlink_streams().map_err(db_err)?,
+    ))
 }
 
 /// Whether a session or its mail contains `needle` (lower case).
@@ -35,6 +40,7 @@ pub(crate) fn matches(s: &Session, mail: &Mail, needle: &str) -> bool {
     let has = |t: &str| t.to_lowercase().contains(needle);
     has(&s.caller)
         || has(&s.called)
+        || s.modem.as_deref().is_some_and(has)
         || s.transfers
             .iter()
             .filter_map(|t| mail.messages.get(&t.mid))
@@ -87,9 +93,17 @@ pub(crate) async fn list_winlink(
         let mail = mail(&s.index()?)?;
         let needle = p.q.as_deref().unwrap_or_default().trim().to_lowercase();
         let secs = |ns: i64| ns as f64 / 1e9;
-        let mut found = mail.sessions.iter().rev().filter(|x| {
+        // Ids aren't in order of time: a page starts after its session.
+        let from = p.before_id.map_or(0, |b| {
+            let at = mail.sessions.iter().rev().position(|x| x.id == b);
+            at.map_or(mail.sessions.len(), |i| i + 1)
+        });
+        let mut found = mail.sessions.iter().rev().skip(from).filter(|x| {
+            let modem = x.modem.as_deref().unwrap_or("packet");
             (p.empty || !x.transfers.is_empty())
-                && p.before_id.is_none_or(|b| x.id < b)
+                && p.modem
+                    .as_ref()
+                    .is_none_or(|m| modem.starts_with(m.as_str()))
                 && p.freq_min.is_none_or(|f| x.freq_hz >= f)
                 && p.freq_max.is_none_or(|f| x.freq_hz <= f)
                 && p.since.is_none_or(|t| secs(x.end_ns) >= t)

@@ -24,14 +24,14 @@
 //! | `PATCH /api/v1/recordings/{id}` | `recordings.star` (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | `recordings.delete` (+ CSRF): delete the recording's files and its row |
 //! | `GET /api/v1/recordings/{id}/audio` | `recordings.play`: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
-//! | `GET /api/v1/data` | `data.view`, `packets.view`, `winlink.view` or `ft8.view`, each for its own part: everything decoded, newest first, with APRS packets, other packets and FT8 messages counted together between the rest (see [`data`]; `freq_min`, `freq_max`, `since`, `until`, `q` text, `kind=picture` for those alone, `before` Unix ns from the last answer's `next_before`, `limit`) |
+//! | `GET /api/v1/data` | `data.view`, `packets.view`, `winlink.view` or `ft8.view`, each for its own part: everything decoded, newest first, with APRS packets, other packets and FT8 messages counted together between the rest (see [`data`]; `freq_min`, `freq_max`, `since`, `until`, `q` text, `kind=picture` or `session` for those alone, `modem` the start of a mode's name, `before` Unix ns from the last answer's `next_before`, `limit`) |
 //! | `GET /api/v1/data/timeline` | same: what was heard when, by kind (`since`, `until` Unix seconds, default the last day) |
-//! | `GET /api/v1/data/{id}` | `data.view`: one picture's entry |
+//! | `GET /api/v1/data/{id}` | `data.view`: one entry, with all a session's stations sent (of one that passed mail, with `winlink.view`) |
 //! | `GET /api/v1/data/{id}/image` | `data.view`: a picture, as PNG |
 //! | `GET /api/v1/data/queue` | `data.view`: how far the decoder is behind |
-//! | `GET /api/v1/packets` | `packets.view`: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `ui=true` for those sent without a connection (APRS) or `false` for the others, `before_id`, `after_id`, `limit`) |
+//! | `GET /api/v1/packets` | `packets.view`: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `ui=true` for those sent without a connection (APRS) or `false` for the others, `modem` for those sent with `packet`, `Modem73` or `VARA FM`, `before_id`, `after_id`, `limit`) |
 //! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
-//! | `GET /api/v1/winlink` | `winlink.view`: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
+//! | `GET /api/v1/winlink` | `winlink.view`: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `modem` as for packets, `before_id`, `limit`) |
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
 //! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `since`, `until`, `call`: from or to this callsign) |
 //! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view`, `ft8.view` or `data.view` for the list without lockouts |

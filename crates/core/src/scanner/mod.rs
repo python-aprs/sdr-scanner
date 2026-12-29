@@ -661,6 +661,7 @@ impl Scanner {
             c.tuned.priority = s.priority;
             c.tuned.pair = s.pair;
             c.tuned.transcribe = s.transcribe;
+            c.tuned.decode = s.decode;
             if c.tuned.name != s.name || c.tuned.sites != s.sites {
                 c.tuned.name = s.name.clone();
                 c.tuned.sites = s.sites.clone();
@@ -1231,6 +1232,7 @@ mod tests {
             record: true,
             transcribe: false,
             wide_audio: false,
+            decode: true,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
@@ -1468,6 +1470,7 @@ mod tests {
         );
         let wide = Slot {
             wide_audio: true,
+            decode: true,
             ..slot(-200e3)
         };
         let (out, _) = collect(&x, &[wide, slot(300e3)], ScannerConfig::default());

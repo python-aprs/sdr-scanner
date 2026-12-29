@@ -147,6 +147,7 @@ fn plan() -> Vec<Slot> {
                 record: true,
                 transcribe: false,
                 wide_audio: false,
+                decode: true,
                 name: None,
                 origin: if afsk {
                     SlotOrigin::Listed
@@ -169,6 +170,7 @@ fn plan() -> Vec<Slot> {
             record: true,
             transcribe: false,
             wide_audio: false,
+            decode: true,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,

@@ -403,6 +403,7 @@ fn every_lookup_answers() {
         path: String::new(),
         text: "K7X>N7Y-10".into(),
         frame: Some("connect".into()),
+        modem: None,
         raw: connect,
     })
     .unwrap();

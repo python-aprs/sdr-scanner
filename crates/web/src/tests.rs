@@ -3,6 +3,7 @@
 use super::*;
 use axum::body::Body;
 use axum::http::Request;
+use scanner_store::data::NewData;
 use scanner_store::index::NewRow;
 use tower::ServiceExt;
 
@@ -694,6 +695,7 @@ async fn qsos_group_the_list_a_window_at_a_time() {
         record: true,
         transcribe: false,
         wide_audio: false,
+        no_decode: false,
         pair_hz: Some(146.52e6),
         overridden: false,
         spur: false,
@@ -818,6 +820,7 @@ async fn packets_filter_and_chart() {
             path: String::new(),
             text: text.into(),
             frame: None,
+            modem: None,
             raw: vec![0],
         };
         ids.push(ix.insert_packet(&p).unwrap());
@@ -882,6 +885,7 @@ fn insert_winlink(ix: &Index, after_ns: i64) {
             path: String::new(),
             text: f.tnc2(),
             frame: None,
+            modem: None,
             raw,
         })
         .unwrap();
@@ -916,6 +920,7 @@ async fn everything_decoded_in_one_list() {
             path: String::new(),
             text: format!("{from}>APRS:>hello"),
             frame: None,
+            modem: None,
             raw,
         })
         .unwrap();
@@ -932,7 +937,7 @@ async fn everything_decoded_in_one_list() {
         aprs(noon + t * S, from);
     }
     std::fs::write(dir.path().join("2026/11/22/a.png"), b"a picture").unwrap();
-    let picture = scanner_store::data::NewData {
+    let picture = NewData {
         kind: "picture",
         mode: Some("SSTV Robot 36"),
         start_ns: noon,
@@ -1057,6 +1062,97 @@ async fn everything_decoded_in_one_list() {
     assert_eq!(v["data"]["mode"], "SSTV Robot 36");
     let v = fetch(&rec, &format!("/recordings/{id}")).await.json();
     assert!(v["data"].is_null());
+}
+
+#[tokio::test]
+async fn sessions_of_data_modems() {
+    let (dir, state, id, _) = setup(CLOSED);
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    const S: i64 = 1_000_000_000;
+    let hex = |b: &[u8]| -> String { b.iter().map(|b| format!("{b:02x}")).collect() };
+    let link = |start_ns: i64, winlink: bool, turns: serde_json::Value| NewData {
+        kind: "session",
+        mode: Some("VARA FM"),
+        start_ns,
+        end_ns: start_ns + 20 * S,
+        text: Some("N0CALL W1AW"),
+        detail: serde_json::json!({
+            "type": "link", "from": "N0CALL", "to": "W1AW", "winlink": winlink, "turns": turns,
+        }),
+        ..Default::default()
+    };
+    let plain = serde_json::json!([
+        { "at": 1.0, "from": 1, "hex": hex(b"Hi\r\n") }, { "at": 2.0, "from": 0 }
+    ]);
+    let mail = serde_json::json!([
+        { "at": 1.0, "from": 1, "hex": hex(b"[WL2K-5.0-B2FWIHJM$]\rCMS >\r") },
+        { "at": 2.0, "from": 0, "hex": hex(b"FC EM AAAABBBBCCCC 90 60 0\rF> 00\r") },
+    ]);
+    // A login without mail, which the list of mail leaves out.
+    let login = serde_json::json!([
+        { "at": 1.0, "from": 1, "hex": hex(b"[WL2K-5.0-B2FWIHJM$]\rCMS >\r") },
+    ]);
+    let parts = [scanner_store::data::Part {
+        job: scanner_store::data::Job {
+            recording: id,
+            wav_path: String::new(),
+            start_ns: 1000 * S,
+            end_ns: 3020 * S,
+            freq_hz: 144.96e6,
+            audio_rate: 8000,
+        },
+        channel: None,
+    }];
+    let found = [
+        (id, link(1000 * S, false, plain)),
+        (id, link(2000 * S, true, mail)),
+        (id, link(3000 * S, true, login)),
+    ];
+    ix.finish_session(&parts, 1, Ok((&found, &[])), 2).unwrap();
+
+    let (_, all, _) = account(&state, "all", &[perm::DATA_VIEW, perm::WINLINK_VIEW]);
+    let (_, some, _) = account(&state, "some", &[perm::DATA_VIEW]);
+    let fetch = async |who: &str, path: &str| {
+        let req = Request::get(format!("/api/v1{path}"))
+            .header(header::COOKIE, format!("{SESSION_COOKIE}={who}"))
+            .body(Body::empty())
+            .unwrap();
+        send(&state, req).await.json()
+    };
+    let types = |v: &serde_json::Value| -> Vec<String> {
+        let all = v["items"].as_array().unwrap();
+        all.iter()
+            .map(|x| x["type"].as_str().unwrap().into())
+            .collect()
+    };
+    let v = fetch(&all, "/data").await;
+    assert_eq!(types(&v), ["data", "winlink", "data"], "{v:#}");
+    assert_eq!(v["items"][1]["modem"], "VARA FM");
+    assert_eq!(v["items"][1]["transfers"][0]["mid"], "AAAABBBBCCCC");
+    assert!(
+        v["items"][2]["detail"]["turns"].is_null(),
+        "asked for apart"
+    );
+    let v = fetch(&all, "/winlink?modem=VARA%20FM").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    let v = fetch(&all, "/winlink?modem=packet").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+
+    // Without the right to read mail, a session that passed some is one of
+    // the others, and says nothing of what was sent.
+    let v = fetch(&some, "/data?kind=session&modem=VARA").await;
+    assert_eq!(types(&v).len(), 3);
+    let ids: Vec<i64> = [2, 1]
+        .map(|i| v["items"][i]["id"].as_i64().unwrap())
+        .to_vec();
+    let v = fetch(&some, &format!("/data/{}", ids[0])).await;
+    assert_eq!(v["detail"]["turns"][0]["text"], "Hi\n");
+    assert_eq!(v["detail"]["turns"][1]["hex"], serde_json::Value::Null);
+    let v = fetch(&some, &format!("/data/{}", ids[1])).await;
+    assert_eq!(v["private"], true);
+    assert!(v["detail"]["turns"].is_null());
+    let v = fetch(&all, &format!("/data/{}", ids[1])).await;
+    assert_eq!(v["detail"]["turns"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -1490,6 +1586,7 @@ async fn channels_and_session_report_what_the_ui_needs() {
         record: true,
         transcribe: false,
         wide_audio: false,
+        no_decode: false,
         pair_hz: None,
         overridden: false,
         spur: false,
@@ -1548,6 +1645,7 @@ async fn channel_edits_need_admin_persist_and_reach_the_scanner() {
         record: true,
         transcribe: false,
         wide_audio: false,
+        no_decode: false,
         pair_hz: None,
         overridden: false,
         spur: false,

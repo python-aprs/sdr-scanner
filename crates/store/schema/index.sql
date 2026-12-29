@@ -78,7 +78,7 @@ CREATE TABLE packets (
     path    TEXT    NOT NULL,
     text    TEXT    NOT NULL,
     raw     BLOB    NOT NULL
-, ui INTEGER NOT NULL DEFAULT 1);
+, ui INTEGER NOT NULL DEFAULT 1, modem TEXT);
 CREATE TABLE qso_summaries (
     qso_id     INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
     overs      INTEGER NOT NULL,

@@ -24,8 +24,12 @@ function packetQuery(params) {
 function packetViewQuery(params) {
   const q = packetQuery(params);
   if (params.get('view') === 'aprs') q.set('ui', 'true');
+  else if (MODEMS[params.get('with')]) q.set('modem', MODEMS[params.get('with')][1]);
   return q;
 }
+/** What packets, mail and links are sent with: the address's word for it,
+ * then its name and the server's. */
+const MODEMS = { packet: ['Packet radio', 'packet'], modem73: ['Modem73', 'Modem73'], vara: ['VARA FM', 'VARA FM'] };
 
 /** `text` with each match of `needle` (any case) in a <mark>. */
 function marked(text, needle) {
@@ -60,8 +64,14 @@ function packetFilters(params, hint, ...extra) {
   const until = h('input', { type: 'datetime-local', step: '1', value: params.get('until') || '' });
   const text = h('input', { type: 'search', placeholder: 'callsign or any text', value: params.get('q') || '', style: 'width:200px' });
   const copy = copyLinkControl('data', params);
+  const modem = ['raw', 'winlink'].includes(params.get('view'))
+    ? h('select', { onchange: apply }, h('option', { value: '' }, 'Anything'), Object.entries(MODEMS)
+      .filter(([k]) => k !== 'vara' || params.get('view') === 'winlink' || can('data.view'))
+      .map(([k, [name]]) => h('option', { value: k, selected: params.get('with') === k }, name)))
+    : null;
   const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
     packetChans.length ? h('label', {}, 'Channel', chan) : null,
+    modem ? h('label', {}, 'Sent with', modem) : null,
     h('label', {}, 'Frequency (MHz)', freq),
     h('label', {}, 'Within', tol),
     h('label', {}, 'Since', since),
@@ -83,12 +93,14 @@ function packetFilters(params, hint, ...extra) {
     if (since.value) p.set('since', since.value);
     if (until.value) p.set('until', until.value);
     if (text.value.trim()) p.set('q', text.value.trim());
+    if (modem && modem.value) p.set('with', modem.value);
     location.hash = `#/data?${p}`;
   }
   return { form, copy };
 }
 
 function viewPackets(root, params) {
+  if (params.get('view') === 'raw' && params.get('with') === 'vara') return viewLinks(root, params);
   const { form, copy } = packetFilters(params, 'Matches anywhere in SRC>DEST,PATH:info, any case');
 
   const needle = params.get('q') || '';
@@ -137,9 +149,9 @@ function viewPackets(root, params) {
     return h('tr', { dataset: { pk: p.id }, class: `clickable${p.id === picked ? ' selected' : ''}`, onclick: () => pickPacket(p.id) },
       h('td', { class: 'mono' }, `${dayLabel(when)} ${timeFmt.format(when)}`),
       h('td', { class: 'mono' }, MHZ(p.freq_hz, 4)),
-      h('td', { class: 'grow mono packet' }, packetText(p, needle)));
+      h('td', { class: 'grow mono packet' }, packetText(p, needle), p.modem ? [' ', h('span', { class: 'badge' }, p.modem)] : null));
   };
-  const filtered = [...packetQuery(params).keys()].length > 0;
+  const filtered = [...packetQuery(params).keys()].length > 0 || params.get('with');
   async function load(older) {
     const q = packetViewQuery(params);
     q.set('limit', '100');
@@ -268,10 +280,11 @@ function viewPackets(root, params) {
   tlReady = timeline.load();
   // New packets show up on top, and on the chart, as they're stored,
   // unless the page ends at an Until.
-  const stopLive = params.get('until') ? null : whenStored('packets', async () => {
+  // Those of data modems come with what else a recording held.
+  const stopLive = params.get('until') ? [] : ['packets', 'data'].map((k) => whenStored(k, async () => {
     if (!atPresent || await load(false)) timeline.load();
-  });
-  return () => { if (stopLive) stopLive(); timeline.dispose(); };
+  }));
+  return () => { stopLive.forEach((f) => f()); timeline.dispose(); };
 }
 
 // ----- Winlink -----
@@ -333,20 +346,22 @@ function winlinkEls(needle, whole) {
   function sessionEl(s) {
     const start = nsDate(s.start_ns), end = nsDate(s.end_ns);
     const name = channelName(s.freq_hz);
+    const stream = s.id < 0;   // a VARA link, which has no packets
     const facts = [
-      `${fmtCount(s.packets)} data packet${s.packets === 1 ? '' : 's'}`,
+      `${fmtCount(s.packets)} ${stream ? 'transmission' : 'data packet'}${s.packets === 1 ? '' : 's'}`,
       s.missed ? `${fmtCount(s.missed)} missed` : null,
       fmtSecs((s.end_ns - s.start_ns) / 1e9),
     ].filter(Boolean).join(' · ');
-    const q = new URLSearchParams({ freq: MHZ(s.freq_hz, 4), tol: '0.005', view: 'raw', id: String(s.id) });
+    const q = new URLSearchParams(stream ? { view: 'raw', with: 'vara', id: String(-s.id) } : { freq: MHZ(s.freq_hz, 4), tol: '0.005', view: 'raw', id: String(s.id) });
     return h('section', { class: 'panel wl-session', dataset: { wl: s.id } },
       h('div', { class: 'panel-head' },
         h('h2', {}, marked(s.caller, needle), ' → ', marked(s.called, needle)),
+        s.modem ? h('span', { class: 'badge', title: 'What it was sent with' }, s.modem) : null,
         h('span', { class: 'mono' }, `${dayLabel(start)} ${hmFmt.format(start)}${hmFmt.format(end) === hmFmt.format(start) ? '' : `–${hmFmt.format(end)}`}`),
         h('span', { class: 'muted' }, `${MHZ(s.freq_hz, 4)}${name ? ` ${name}` : ''}`),
         h('span', { class: 'spacer' }),
         h('span', { class: 'muted' }, facts),
-        can('packets.view') ? h('a', { href: `#/data?${q}`, title: 'Where this session starts in the packet list' }, 'Packets') : null),
+        can(stream ? 'data.view' : 'packets.view') ? h('a', { href: `#/data?${q}`, title: stream ? 'All that was sent' : 'Where this session starts in the packet list' }, stream ? 'Raw' : 'Packets') : null),
       s.transfers.length
         ? s.transfers.map(messageEl)
         : h('p', { class: 'muted wl-none' }, s.refused ? 'The gateway turned the call away.' : 'No mail passed.'));
@@ -387,14 +402,14 @@ function viewWinlink(root, params) {
       // More of a message may have come in since it was opened.
       if (old) s.transfers.forEach((t) => whole.delete(t.mid));
       const el = sessionEl(s);
-      shown.set(s.id, { json, el });
+      shown.set(s.id, { json, el, t: s.start_ns });
       if (old) { old.el.replaceWith(el); continue; }
-      const after = [...shown].filter(([id, x]) => id < s.id && x.el.isConnected).sort((a, b) => b[0] - a[0])[0];
-      list.insertBefore(el, after ? after[1].el : null);
+      const after = [...shown.values()].filter((x) => x.t < s.start_ns && x.el.isConnected).sort((a, b) => b.t - a.t)[0];
+      list.insertBefore(el, after ? after.el : null);
     }
     $('#pk-count').textContent = shown.size ? `${fmtCount(shown.size)}${next === null ? '' : '+'} session${shown.size === 1 ? '' : 's'}` : '';
     status.hidden = shown.size > 0;
-    status.textContent = [...packetQuery(params).keys()].length
+    status.textContent = [...packetQuery(params).keys()].length || params.get('with')
       ? 'No Winlink sessions match.'
       : 'No Winlink mail heard yet. Sessions show up here when stations pass mail on a packet channel.';
     more.hidden = next === null;
@@ -403,6 +418,7 @@ function viewWinlink(root, params) {
     const q = packetQuery(params);
     q.set('limit', '30');
     if (params.get('empty') === '1') q.set('empty', 'true');
+    if (MODEMS[params.get('with')]) q.set('modem', MODEMS[params.get('with')][1]);
     if (older && next !== null) q.set('before_id', String(next));
     try {
       const res = await api(`/winlink?${q}`);
@@ -415,7 +431,9 @@ function viewWinlink(root, params) {
   }
   more.onclick = async () => { more.disabled = true; await load(true); more.disabled = false; };
   load(false);
-  return params.get('until') ? null : whenStored('packets', () => load(false));
+  if (params.get('until')) return null;
+  const stops = ['packets', 'data'].map((k) => whenStored(k, () => load(false)));
+  return () => stops.forEach((f) => f());
 }
 
 // ----- FT8 -----

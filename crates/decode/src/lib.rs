@@ -6,15 +6,19 @@
 //! or broken a decoder is, the scanner never waits for it.
 //!
 //! A mode is a function from a recording's audio to what it holds (see
-//! [`decode`]).
+//! [`decode`]), or, where stations take turns, from all the recordings of a
+//! session (see [`session`]).
 
 pub mod level;
+pub mod modem;
+pub mod ofdm;
+pub mod session;
 pub mod sstv;
 pub mod worker;
 
 /// Goes up when the decoders find more than they used to, so that
 /// `scanner decode --backfill` looks through older recordings again.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// Something found in a recording. Times are seconds from its start.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,4 +40,31 @@ pub fn decode(samples: &[f32], rate: u32) -> Result<Vec<Found>, String> {
     let mut found = sstv::decode(samples, rate)?;
     found.sort_by(|a, b| a.start.total_cmp(&b.start));
     Ok(found)
+}
+
+/// Steadier than this, pauses aside, may be a data modem: voice reached
+/// 0.85, Modem73 and VARA were at 0.98.
+const STEADY: f64 = 0.95;
+/// For as long as this at least (s).
+const STEADY_SECS: f64 = 0.5;
+
+/// Which session decoder a recording is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sounds {
+    Vara,
+    /// Some modem, perhaps Modem73.
+    Data,
+    Other,
+}
+
+/// What a recording without pictures sounds like.
+pub fn sounds(samples: &[f32], rate: u32) -> Sounds {
+    let (steady, secs) = level::steadiness_between_pauses(samples, rate);
+    if ofdm::is_vara(samples, rate) {
+        Sounds::Vara
+    } else if steady >= STEADY && secs >= STEADY_SECS {
+        Sounds::Data
+    } else {
+        Sounds::Other
+    }
 }

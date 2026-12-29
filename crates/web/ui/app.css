@@ -16,7 +16,7 @@
   --active-edge: rgba(56, 189, 248, 0.75);
   --spec-fill: rgba(56, 189, 248, 0.16);
   --spec-line: #7dd3fc;
-  --k-aprs: #38bdf8; --k-winlink: #34d399; --k-picture: #f0abfc; --k-ft8: #fbbf24; --k-packets: #94a3b8;
+  --k-aprs: #38bdf8; --k-winlink: #34d399; --k-picture: #f0abfc; --k-ft8: #fbbf24; --k-packets: #94a3b8; --k-session: #fb923c;
   --grid: rgba(140, 155, 176, 0.16);
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.25);
   --radius: 10px;
@@ -41,7 +41,7 @@
     --active-edge: rgba(2, 132, 199, 0.7);
     --spec-fill: rgba(2, 132, 199, 0.12);
     --spec-line: #0369a1;
-    --k-aprs: #0284c7; --k-winlink: #059669; --k-picture: #c026d3; --k-ft8: #b45309; --k-packets: #64748b;
+    --k-aprs: #0284c7; --k-winlink: #059669; --k-picture: #c026d3; --k-ft8: #b45309; --k-packets: #64748b; --k-session: #c2410c;
     --grid: rgba(93, 107, 126, 0.18);
     --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 16px rgba(15, 23, 42, 0.05);
     color-scheme: light;
@@ -53,7 +53,7 @@
   --good: #059669; --warn: #b45309; --bad: #dc2626;
   --active: rgba(2, 132, 199, 0.12); --active-edge: rgba(2, 132, 199, 0.7);
   --spec-fill: rgba(2, 132, 199, 0.12); --spec-line: #0369a1;
-  --k-aprs: #0284c7; --k-winlink: #059669; --k-picture: #c026d3; --k-ft8: #b45309; --k-packets: #64748b; --grid: rgba(93, 107, 126, 0.18);
+  --k-aprs: #0284c7; --k-winlink: #059669; --k-picture: #c026d3; --k-ft8: #b45309; --k-packets: #64748b; --k-session: #c2410c; --grid: rgba(93, 107, 126, 0.18);
   color-scheme: light;
 }
 
@@ -826,6 +826,10 @@ textarea { width: 100%; font: inherit; color: var(--text); background: var(--pan
 .site-row input { flex: 0 0 6rem; min-width: 0; }
 .site-row input:first-child { flex: 1 1 0; }
 .site-move { display: flex; gap: 2px; }
+@media (max-width: 640px) {
+  .site-row { flex-wrap: wrap; }
+  .site-row input:first-child { flex-basis: 100%; }
+}
 
 /* Tables marked .stack (Packets, Channels, Node, API tokens) turn each
    row into a block on a phone: the short cells side by side and
@@ -863,7 +867,7 @@ textarea { width: 100%; font: inherit; color: var(--text); background: var(--pan
 
 /* ---- Data ---- */
 .k-aprs { --k: var(--k-aprs); } .k-winlink { --k: var(--k-winlink); } .k-picture { --k: var(--k-picture); }
-.k-ft8 { --k: var(--k-ft8); } .k-packets { --k: var(--k-packets); }
+.k-ft8 { --k: var(--k-ft8); } .k-packets { --k: var(--k-packets); } .k-session { --k: var(--k-session); }
 .kind-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; background: var(--k, var(--muted)); flex: none; }
 .data-title { align-items: center; }
 .decode-queue { font-size: 13px; }
@@ -898,6 +902,10 @@ textarea { width: 100%; font: inherit; color: var(--text); background: var(--pan
 .data-inside { flex: 1 1 100%; min-width: 0; }
 .data-inside > p { margin: 4px 0; font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
 .data-inside .wl-session { margin: 6px 0; }
+.said { border-left: 3px solid var(--k-session); padding: 2px 0 2px 12px; margin: 8px 0; font-size: 13px; }
+.said-1 { border-color: var(--accent); }
+.said pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; font-size: 12.5px; }
+.said .gap { color: var(--muted); }
 .pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; margin-top: 16px; align-items: start; }
 .picture { overflow: hidden; }
 .picture.selected { border-color: var(--accent); }

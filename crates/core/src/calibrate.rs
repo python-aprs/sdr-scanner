@@ -382,6 +382,7 @@ mod tests {
                 record: true,
                 transcribe: false,
                 wide_audio: false,
+                decode: true,
                 name: None,
                 origin: SlotOrigin::Grid,
                 pair: None,

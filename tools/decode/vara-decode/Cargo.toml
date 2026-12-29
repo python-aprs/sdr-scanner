@@ -1,0 +1,22 @@
+[package]
+name = "vara-decode"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Reads recorded VARA FM audio and prints what was sent, for `scanner decode`"
+
+# On its own rather than in the scanner's workspace: the modem comes from
+# another project's repository, and the scanner has to build without it.
+[workspace]
+
+[dependencies]
+xara-phy = { git = "https://github.com/Tom-Neverwinter/xara-streisand", rev = "b0b8a65" }
+xara-arq = { git = "https://github.com/Tom-Neverwinter/xara-streisand", rev = "b0b8a65" }
+
+[profile.release]
+debug = false
+strip = true
+
+[profile.test]
+opt-level = 2

@@ -112,11 +112,12 @@ it changes nothing about what is recorded, in `clear_labels`. An edit reaches
 the running scanner as `Control::Plan`: `Scanner::replan` leaves alone the
 channels, and the recordings being made on them, that the edit doesn't touch.
 
-What happens to a signal on a channel is up to four settings of its entry, in
+What happens to a signal on a channel is up to five settings of its entry, in
 this order: `locked_out` (never opened), `priority` (opened even over the
-limit), `record` (false only plays it live) and `transcribe` (speech to text
+limit), `record` (false only plays it live), `transcribe` (speech to text
 of each recording, see `transcribe.rs`; switching it on takes
-`transcripts.request` too). The Lock out and Priority buttons override the
+`transcripts.request` too) and `decode` (false keeps its recordings from the
+offline decoder). The Lock out and Priority buttons override the
 first two; changing them in the form saves them to the entry and takes the
 override off.
 
@@ -256,6 +257,29 @@ there, for when no new one waits, and `--once` ends when nothing does.
   code and draws the picture, kept as a PNG next to the recording's WAV. A
   picture cut short is kept if at least 15 % of it came. Pictures count
   towards the disk budget and go with their recording.
+- **VARA FM and Modem73** (`crates/decode/src/session.rs`): a session is many
+  short transmissions, so a recording that sounds like one is only marked
+  `held`. Once its frequency has been quiet for 30 s, all the recordings
+  around it, up to 30 s apart, are decoded joined together, and stored as
+  `data` rows of the kind `session`. VARA is told by the repeats inside its
+  symbols (`ofdm.rs`); anything else as steady, that isn't packet radio, is
+  tried as Modem73. Two programs do the reading, each only if `scanner
+  decode` is given its path:
+  - `--vara`: `vara-decode`, built with `cargo build --release` in
+    `tools/decode/vara-decode`. It is apart from the workspace because it
+    builds on another project's modem,
+    [xara-streisand](https://github.com/Tom-Neverwinter/xara-streisand)
+    (MIT), from its repository. VARA is decoded with a key made from the
+    calls in the first transmission, so without that nothing can be read.
+  - `--modem73`: the stock [modem73](https://github.com/RFnexus/modem73),
+    which is given the audio over TCP and gives back KISS frames. It takes
+    audio as it would from a sound card, and drops what it has no time for:
+    `--modem73-speed` (2) is how much faster than on the air it gets it.
+  Modem73's frames are stored as `packets` with a `modem`; the time on them
+  is within a second or two. What a VARA link carried stays with its row.
+  Winlink mail is read from both (`scanner_core::winlink`).
+  `crates/decode/src/session.rs` has an ignored test that runs both programs
+  on audio.
 - A recording the decoder ended on twice (a crash, or out of memory) is
   given up on. To change a decoder so that old recordings should be looked
   through again, raise `scanner_decode::VERSION`; `--backfill` then takes
@@ -269,6 +293,10 @@ FM audio is recorded up to 3.4 kHz (8 kHz sample rate). A channel or repeater
 with `wide_audio = true` (Wide audio in its form) is recorded up to 6.8 kHz (16 kHz
 sample rate), which data modes that fill the channel need, such as VARA FM
 wide. Its files are twice the size.
+
+With `decode = false` a channel's or repeater's recordings are not queued for
+the decoder, and `--backfill` leaves those made meanwhile alone too. Packets
+and FT8 are still decoded as they are heard.
 
 ### Accounts and permissions
 

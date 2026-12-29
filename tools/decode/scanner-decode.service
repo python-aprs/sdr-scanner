@@ -4,6 +4,8 @@
 #
 # Set User and the two paths to those of the scanner's own unit, copy this to
 # /etc/systemd/system, and give the scanner's `serve` the option --decode.
+# To read VARA FM and Modem73, add --vara and --modem73 with the paths of
+# their programs (see the same section).
 [Unit]
 Description=Decode data from the scanner's recordings
 After=sdr-scanner.service
