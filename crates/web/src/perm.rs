@@ -32,6 +32,8 @@ pub const PACKETS_VIEW: &str = "packets.view";
 pub const WINLINK_VIEW: &str = "winlink.view";
 pub const FT8_VIEW: &str = "ft8.view";
 pub const CHANNELS_VIEW: &str = "channels.view";
+pub const CHANNELS_COMMENT: &str = "channels.comment";
+pub const CHANNELS_LABEL: &str = "channels.label";
 pub const CHANNELS_EDIT: &str = "channels.edit";
 pub const NODE_VIEW: &str = "node.view";
 pub const NODE_CODES: &str = "node.codes";
@@ -150,13 +152,25 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
         CHANNELS_VIEW,
         "Channels",
         "See the Channels tab",
-        "Every watched channel, lockouts and priorities",
+        "Every watched channel, its notes and comments, lockouts and priorities",
+    ),
+    (
+        CHANNELS_COMMENT,
+        "Channels",
+        "Comment on channels",
+        "And delete their own comments",
+    ),
+    (
+        CHANNELS_LABEL,
+        "Channels",
+        "Name and describe channels",
+        "Names, callsigns, tones and notes, on unlisted frequencies too. Changes nothing about what is recorded, and can be undone",
     ),
     (
         CHANNELS_EDIT,
         "Channels",
         "Change channels",
-        "Lock out and prioritize, for everyone",
+        "Everything about them: add, remove, lock out and prioritize, load a list from a file, delete anyone's comments",
     ),
     (
         NODE_VIEW,

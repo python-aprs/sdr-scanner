@@ -1,7 +1,8 @@
 //! Settings changed while the scanner runs (from the web UI or API), kept in
 //! `settings.sqlite` next to the recordings so they survive a restart. For
-//! now: per-frequency lockout and priority overrides on top of the config
-//! file, the bytes the web interface sent each month, and the known nets.
+//! now: the channel list ([`crate::channels`]), per-frequency lockout and
+//! priority overrides on top of it, the bytes the web interface sent each
+//! month, and the known nets.
 
 use crate::migrate::{self, MigrateError, Migration, Schema, Up};
 use crate::nets::Schedule;
@@ -15,6 +16,8 @@ pub enum SettingsError {
     Db(#[from] rusqlite::Error),
     #[error(transparent)]
     Schema(#[from] MigrateError),
+    #[error("someone else has changed {0} since")]
+    Conflict(String),
 }
 
 /// The settings database's migrations; see [`crate::migrate`] for the rules.
@@ -64,6 +67,45 @@ pub static SCHEMA: Schema = Schema {
             );",
             ),
         },
+        Migration {
+            description: "channel list, its history and comments",
+            // `entry`, `before` and `after` are a `scanner_core::channels`
+            // entry as JSON, so a new setting needs no new column.
+            up: Up::Sql(
+                "CREATE TABLE channel_profiles (
+                profile   TEXT PRIMARY KEY,
+                loaded_ns INTEGER NOT NULL
+            );
+            CREATE TABLE channel_entries (
+                id         INTEGER PRIMARY KEY,
+                profile    TEXT    NOT NULL,
+                kind       TEXT    NOT NULL,
+                freq_hz    INTEGER NOT NULL,
+                entry      TEXT    NOT NULL,
+                updated_ns INTEGER NOT NULL,
+                updated_by TEXT    NOT NULL,
+                UNIQUE (profile, kind, freq_hz)
+            );
+            CREATE TABLE channel_log (
+                id      INTEGER PRIMARY KEY,
+                profile TEXT    NOT NULL,
+                freq_hz INTEGER NOT NULL,
+                was_hz  INTEGER NOT NULL,
+                before  TEXT,
+                after   TEXT,
+                at_ns   INTEGER NOT NULL,
+                by      TEXT    NOT NULL
+            );
+            CREATE TABLE channel_comments (
+                id      INTEGER PRIMARY KEY,
+                freq_hz INTEGER NOT NULL,
+                text    TEXT    NOT NULL,
+                at_ns   INTEGER NOT NULL,
+                by      TEXT    NOT NULL
+            );
+            CREATE INDEX channel_comments_freq ON channel_comments(freq_hz);",
+            ),
+        },
     ],
 };
 
@@ -75,8 +117,8 @@ pub struct EgressMonth {
     pub bytes: u64,
 }
 
-/// A lockout or priority setting for one frequency. `None` leaves the config
-/// file's value in force.
+/// A lockout or priority setting for one frequency. `None` leaves the channel
+/// list's value in force.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Override {
     pub freq_hz: i64,
@@ -163,7 +205,7 @@ impl Settings {
         Ok(Settings { db: Mutex::new(db) })
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -324,7 +366,7 @@ impl Settings {
         Ok(self.db().execute("DELETE FROM nets WHERE id = ?1", [id])? > 0)
     }
 
-    /// Back to the config file for this frequency. False if there was no
+    /// Back to the channel list for this frequency. False if there was no
     /// override.
     pub fn clear(&self, freq_hz: i64) -> Result<bool, SettingsError> {
         Ok(self.db().execute(

@@ -349,6 +349,12 @@ impl Recorder {
                     }
                 }
             }
+            Output::Relabel { id, slot } => {
+                if let Some(o) = self.open.get_mut(&id) {
+                    self.index.set_channel(o.row, slot.name.as_deref())?;
+                    o.start.slot = slot;
+                }
+            }
             Output::Packet(p) => {
                 let id = self
                     .index

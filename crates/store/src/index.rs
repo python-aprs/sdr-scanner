@@ -2,8 +2,10 @@
 //! transmission; the web API (Phase 3) queries it.
 
 use crate::migrate::{self, MigrateError, Migration, Schema, Up};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use scanner_core::afsk::Frame;
+use scanner_core::config::Slot;
+use scanner_core::tone::Tone;
 use scanner_core::winlink::{Heard, Kind};
 use std::path::Path;
 
@@ -1052,6 +1054,56 @@ impl Index {
         Ok(())
     }
 
+    /// Give everything recorded and decoded on `freq` the name the channel
+    /// list has for it now: that of `slot`, or none. Where several repeaters
+    /// share it, a recording gets the one whose tone it carried. Returns how
+    /// many recordings changed.
+    pub fn rename_channel(&mut self, freq: f64, slot: Option<&Slot>) -> Result<usize, IndexError> {
+        let (lo, hi) = (freq - 1.0, freq + 1.0);
+        let name = slot.and_then(|s| s.name.as_deref());
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut renamed = 0;
+        match slot.filter(|s| !s.sites.is_empty()) {
+            None => {
+                renamed += tx.execute(
+                    "UPDATE transmissions SET channel = ?3
+                     WHERE freq_hz > ?1 AND freq_hz < ?2 AND channel IS NOT ?3",
+                    params![lo, hi, name],
+                )?;
+            }
+            Some(shared) => {
+                let rows: Vec<(i64, Option<String>, Option<String>)> = tx
+                    .prepare(
+                        "SELECT t.id, t.channel, n.tone FROM transmissions t
+                     LEFT JOIN tones n ON n.transmission_id = t.id
+                     WHERE t.freq_hz > ?1 AND t.freq_hz < ?2",
+                    )?
+                    .query_map([lo, hi], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut set = tx.prepare("UPDATE transmissions SET channel = ?2 WHERE id = ?1")?;
+                for (id, was, tone) in rows {
+                    let name = shared.name_for(tone.as_deref().and_then(Tone::parse).as_ref());
+                    if name != was {
+                        renamed += set.execute(params![id, name])?;
+                    }
+                }
+            }
+        }
+        for table in ["packets", "ft8"] {
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET channel = ?3
+                     WHERE freq_hz > ?1 AND freq_hz < ?2 AND channel IS NOT ?3"
+                ),
+                params![lo, hi, name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(renamed)
+    }
+
     /// Record the DTMF digits heard in a transmission (`None` clears them).
     pub fn set_dtmf(&self, id: i64, digits: Option<&str>) -> Result<(), IndexError> {
         match digits {
@@ -1884,6 +1936,72 @@ mod tests {
             .unwrap();
         let r = Index::open_reader(&p).unwrap();
         assert_eq!(r.get(id).unwrap().unwrap().status, "recording");
+    }
+
+    #[test]
+    fn a_renamed_channel_takes_its_recordings_along() {
+        use scanner_core::config::ConfigFile;
+        let mut ix = Index::in_memory().unwrap();
+        let add = |freq_hz: f64, tone: Option<&str>| {
+            let id = ix
+                .insert(&NewRow {
+                    freq_hz,
+                    channel: None,
+                    origin: "grid",
+                    mode: "nbfm",
+                    start_ns: 1,
+                    audio_rate: 8000,
+                    wav_path: "a.wav",
+                })
+                .unwrap();
+            if let Some(t) = tone {
+                ix.set_tone(id, t).unwrap();
+            }
+            id
+        };
+        let ids = [
+            add(147.18e6, Some("82.5")),
+            add(147.18e6, Some("103.5")),
+            add(147.18e6, None),
+            add(147.1825e6, None),
+        ];
+        ix.insert_packet(&packet(5, 147.18e6, "hi")).unwrap();
+        let plan = ConfigFile::parse(
+            r#"
+[profiles.p]
+span = { start = "144 MHz", stop = "148 MHz" }
+spacing = "25 kHz"
+bandwidth = "16 kHz"
+deviation = "5 kHz"
+[[profiles.p.repeaters]]
+name = "NM7R / W7LT"
+output = "147.18 MHz"
+offset = "600 kHz"
+sites = [{ call = "NM7R", tone = 82.5 }, { call = "W7LT", tone = 103.5 }]
+"#,
+        )
+        .unwrap()
+        .profile("p")
+        .unwrap()
+        .channel_plan();
+        let slot = plan.slots.iter().find(|s| s.freq == 147.18e6).unwrap();
+        let names = |ix: &Index| -> Vec<Option<String>> {
+            let rows = ix.rows(&ids).unwrap();
+            let name = |id| rows.iter().find(|r| r.id == id).unwrap().channel.clone();
+            ids.iter().map(|&id| name(id)).collect()
+        };
+        assert_eq!(ix.rename_channel(147.18e6, Some(slot)).unwrap(), 3);
+        assert_eq!(ix.rename_channel(147.18e6, Some(slot)).unwrap(), 0);
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            names(&ix),
+            [some("NM7R"), some("W7LT"), some("NM7R / W7LT"), None]
+        );
+        let p = &ix.packets(&PacketQuery::default()).unwrap()[0];
+        assert_eq!(p.channel.as_deref(), Some("NM7R / W7LT"));
+        // Off the list again.
+        assert_eq!(ix.rename_channel(147.18e6, None).unwrap(), 3);
+        assert_eq!(names(&ix), [None, None, None, None]);
     }
 
     #[test]

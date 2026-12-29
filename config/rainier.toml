@@ -7,6 +7,10 @@
 # local additions (repeaters RepeaterBook lacks, odd simplex frequencies) in
 # rainier-custom.toml, which is merged in by the include below.
 #
+# The channels, repeaters and lockouts here only fill a new scanner's channel
+# list. After that it is edited on the Channels page, and this file can be
+# loaded into it there (see "The channel list" in docs/DEVELOPMENT.md).
+#
 # Check with:  scanner config check config/rainier.toml --slots
 
 include = ["rainier-custom.toml"]

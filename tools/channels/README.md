@@ -42,6 +42,13 @@ python3 tools/channels/import_repeaters.py --wwara WWARA-rptrlist.csv --orrc ORR
 then replace the generated sections at the bottom of `config/rainier.toml` and
 run `scanner config check config/rainier.toml`.
 
+A scanner that has run before keeps its own channel list and doesn't read the
+file's any more, so load the new file into it: on the Channels page ("Load or
+download the list"), or with `scanner config import config/rainier.toml
+<recordings folder>` and a restart. Updating replaces names and tones people
+have corrected there with the file's, so look through the changes it shows,
+or choose to only add new ones.
+
 Frequencies the lists miss (N7DEM 145.13, 146.415) live in
 `config/rainier-custom.toml`, which `rainier.toml` pulls in with
 `include = ["rainier-custom.toml"]`. A regeneration doesn't touch it. Its
@@ -74,9 +81,9 @@ Rules:
   and it transmits the same 103.5 as W7LT Mt Scott, so 147.18 is W7LT alone.
   (From the coordinator lists, add `--tone W7LT@147.18=103.5`, since ORRC
   lists no tone for W7LT.)
-- After regenerating, `scanner config retag config/rainier.toml <recordings
-  folder>` renames recordings already made to the new names (`-n` to
-  preview).
+- After `scanner config import`, `scanner config retag config/rainier.toml
+  <recordings folder>` renames recordings already made to the new names (`-n`
+  to preview). Loading the file on the Channels page does that by itself.
 - Repeaters with FM are `mode = "nbfm"` (narrow FM gets 11 kHz / 2.5 kHz);
   digital-only ones get their digital mode, and `record = false` unless the
   scanner decodes it (DMR does; `--record-digital` records the rest too).

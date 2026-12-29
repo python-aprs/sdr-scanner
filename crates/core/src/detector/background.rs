@@ -84,6 +84,19 @@ impl SteadyBackground {
         self.hist.clone_from(&old.hist);
         self.db.clone_from(&old.db);
     }
+
+    /// Go on from `old` in the middle of a session, for other slots: slot
+    /// `j` here was `from[j]` there, if any.
+    pub fn carry_slots(&mut self, old: &mut SteadyBackground, from: &[Option<usize>]) {
+        self.n = old.n;
+        for (j, i) in from.iter().enumerate() {
+            if let Some(i) = *i {
+                self.hist[j] = std::mem::take(&mut old.hist[i]);
+                self.acc[j] = old.acc[i];
+                self.db[j] = old.db[i];
+            }
+        }
+    }
 }
 
 /// Pulsed comb guard (see `DetectorParams::comb_teeth`).
@@ -163,6 +176,22 @@ impl PulsedComb {
             self.seen[i] = 0;
         }
         self.events = old.events;
+    }
+
+    /// Go on from `old` in the middle of a session, for other slots: slot
+    /// `j` here was `from[j]` there, if any.
+    pub fn carry_slots(&mut self, old: &PulsedComb, from: &[Option<usize>]) {
+        self.events = old.events;
+        for (j, i) in from.iter().enumerate() {
+            let Some(i) = *i else { continue };
+            self.level[j] = old.level[i];
+            self.seen[j] = old.seen[i];
+            self.run[j] = old.run[i];
+            let rises = old.rises.iter().filter(|r| r.0 == i);
+            self.rises.extend(rises.map(|r| (j, r.1, r.2)));
+        }
+        // Oldest first, as they are dropped from the front.
+        self.rises.make_contiguous().sort_by_key(|r| r.1);
     }
 
     /// Expire old lines and rises, then look for a comb among the slots

@@ -535,8 +535,8 @@ function viewLive(root) {
     e.dot.className = `air-dot ${r.active ? 'on' : hanging ? 'hang' : 'idle'}`;
     e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
     e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
-    e.name.textContent = c && c.name ? c.name : (c ? kindLabel[c.kind] : '');
-    e.name.title = e.name.textContent ? `${e.name.textContent}: show in Channels${can('channels.edit') ? ' (lock out there)' : ''}` : '';
+    e.name.textContent = c && c.name ? c.name : 'Not identified';
+    e.name.title = c && c.name ? `${c.name}: notes and comments${can('channels.edit') ? ', lock out' : ''}` : 'What is this? Comments, and naming it';
     e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
       : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';
     const m = r.mode || (c && c.mode);

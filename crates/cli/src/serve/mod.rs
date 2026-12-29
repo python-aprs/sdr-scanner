@@ -7,13 +7,13 @@
 //! KISS, recorder thread). Ctrl-C stops cleanly: open transmissions are
 //! closed and written.
 //!
-//! - `channels`: config flags plus lockout/priority overrides, spurs.
+//! - `channels`: the channel list, lockout/priority overrides, spurs.
 //! - `feed`: a nearby transmitter (an AllStarLink node) pausing the scanner
 //!   and sending its own channel's audio.
 //! - `web`: the web server and the handles it reads.
 //! - `telemetry`: the status line and status snapshot.
 
-mod channels;
+pub mod channels;
 mod feed;
 mod telemetry;
 mod web;
@@ -23,6 +23,7 @@ use crate::outputs::Outputs;
 use anyhow::{Context, Result, bail};
 use channels::Channels;
 use num_complex::Complex32;
+use scanner_core::config::Slot;
 use scanner_core::scanner::{Output, Scanner, ScannerConfig};
 use scanner_core::units::Hz;
 use scanner_sources::Source;
@@ -140,6 +141,9 @@ impl SourceSpec {
 
 pub struct ServeOptions<'a> {
     pub source: SourceSpec,
+    /// The band profile. Its channels, repeaters and lockouts only fill the
+    /// list in the settings database the first time.
+    pub profile: scanner_core::config::Profile,
     /// The scanner this one is a site of.
     pub hub: Option<scanner_web::hub::site::HubAddress>,
     /// What this one is called among its sites.
@@ -149,7 +153,6 @@ pub struct ServeOptions<'a> {
     pub sdrplay: scanner_sources::sdrplay::SdrplayConfig,
     /// Radio settings for `SourceSpec::Airspy` (likewise).
     pub airspy: scanner_sources::airspy::AirspyConfig,
-    pub profile_name: String,
     /// Serve the HTTP API here.
     pub http: Option<std::net::SocketAddr>,
     pub public: scanner_web::Public,
@@ -166,9 +169,6 @@ pub struct ServeOptions<'a> {
     /// Where the scanner is, for the times of nets.
     pub time_zone: jiff::tz::TimeZone,
     pub scanner: ScannerConfig,
-    pub plan: &'a [scanner_core::config::Slot],
-    /// The profile's span (Hz), which the web spectrum shows.
-    pub span: (f64, f64),
     pub out: &'a Path,
     /// Also write Opus copies for the web UI.
     pub opus: bool,
@@ -189,6 +189,13 @@ pub struct ServeOptions<'a> {
     pub nodes: Vec<scanner_web::node::file::NodeFile>,
 }
 
+impl ServeOptions<'_> {
+    /// The profile's span (Hz), which the web spectrum shows.
+    fn span(&self) -> (f64, f64) {
+        (self.profile.span.start.0, self.profile.span.stop.0)
+    }
+}
+
 pub fn serve(o: ServeOptions) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -202,11 +209,12 @@ pub fn serve(o: ServeOptions) -> Result<()> {
         .context("installing Ctrl-C handler")?;
     }
 
-    let radio = o.source.radio(&o.sdrplay, &o.airspy, o.span);
+    let mut channels = Channels::open(o.out, o.profile.clone())?;
+    let radio = o.source.radio(&o.sdrplay, &o.airspy, o.span());
     let mut session = radio
         .open(&stop, &note)
         .with_context(|| o.source.describe())?;
-    let mut scanner = new_scanner(&o, &session);
+    let mut scanner = new_scanner(&o, channels.plan(), &session);
     let (info, p) = (&session.info, *scanner.params());
     let has_radio = !matches!(o.source, SourceSpec::None);
     if !has_radio {
@@ -240,12 +248,12 @@ pub fn serve(o: ServeOptions) -> Result<()> {
     let disk_usage = recorder.disk_usage();
     let (tx, writer) = recorder.spawn(256);
     let kiss = o.kiss.map(Kiss::start).transpose()?;
-    // Lockout and priority edits made in the web UI, on top of the config.
-    let mut channels = Channels::open(o.out, &mut scanner)?;
+    // Lockouts and priorities set with a button, on top of the list.
+    channels.start(&mut scanner);
     let web = web::Web::start(&o, &session.info, &channels, disk_usage, stored)?;
     let outputs = Outputs::new(tx, kiss, true).with_packets(web.packets.clone());
 
-    let mut feed = feed::Feed::start(o.feed, o.plan)?;
+    let mut feed = feed::Feed::start(o.feed, channels.plan())?;
 
     let mut tel = telemetry::Telemetry::new();
     let mut next_publish = Instant::now();
@@ -292,7 +300,7 @@ pub fn serve(o: ServeOptions) -> Result<()> {
             };
             session = new;
             tel.session_started();
-            let old = std::mem::replace(&mut scanner, new_scanner(&o, &session));
+            let old = std::mem::replace(&mut scanner, new_scanner(&o, channels.plan(), &session));
             scanner.set_next_id(old.next_id());
             // Keep the learned comb and background, or comb lines that open
             // before they are learned again record until the comb stops.
@@ -310,6 +318,13 @@ pub fn serve(o: ServeOptions) -> Result<()> {
             match cmd {
                 scanner_web::Control::Overrides { list, done } => {
                     channels.replace(list, &mut scanner, &mut out);
+                    let _ = done.send(());
+                }
+                scanner_web::Control::Plan { plan, done } => {
+                    feed.set_plan(&plan);
+                    if has_radio {
+                        channels.replan(plan, &mut scanner, &mut out);
+                    }
                     let _ = done.send(());
                 }
             }
@@ -332,7 +347,7 @@ pub fn serve(o: ServeOptions) -> Result<()> {
         outputs.send(&mut out)?;
         let now = Instant::now();
         if now >= next_publish {
-            let mut status = tel.live_status(&scanner, &session, &o.profile_name, feed.active());
+            let mut status = tel.live_status(&scanner, &session, &o.profile.name, feed.active());
             status.no_radio = !has_radio;
             status.recorded += feed.recorded;
             web.publish_status(status);
@@ -381,7 +396,7 @@ fn max_lag(session: &Session) -> Duration {
 }
 
 /// A scanner for a radio session (a new one after each reopen).
-fn new_scanner(o: &ServeOptions, session: &Session) -> Scanner {
+fn new_scanner(o: &ServeOptions, plan: &[Slot], session: &Session) -> Scanner {
     let info = &session.info;
     Scanner::new(
         o.scanner.clone(),
@@ -390,7 +405,7 @@ fn new_scanner(o: &ServeOptions, session: &Session) -> Scanner {
         info.start_time.unwrap_or_else(SystemTime::now),
         match o.source {
             SourceSpec::None => &[],
-            _ => o.plan,
+            _ => plan,
         },
     )
 }

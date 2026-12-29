@@ -12,6 +12,13 @@
 # admin  true if visitors usually can't use it (optional)
 
 [[news]]
+date = "2026-12-29"
+title = "Channels you can edit"
+text = "Each channel now has a page, with notes and comments about who is heard there. With permission you can name an unidentified frequency, fix a name or tone, and add, change or remove channels, without a restart. Every change can be undone, and the list can be downloaded or loaded as a file."
+prs = [107]
+help = "channels"
+
+[[news]]
 date = "2026-12-28"
 title = "A quiet node in gateway mode"
 text = "While the AllStar node is a Winlink gateway it no longer sends its ID or reads out links over the packets. It says which mode is active and its ID once, at the start."

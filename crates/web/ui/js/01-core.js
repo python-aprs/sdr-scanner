@@ -225,6 +225,13 @@ function channelName(hz) {
   return '';
 }
 
+/** Whose channel a recording is on, linking to the page about it. */
+function channelLink(r) {
+  const name = r.channel || channelName(r.freq_hz);
+  if (!can('channels.view')) return h('span', { class: name ? 'ch-name' : 'ch-name muted' }, name || kindLabel[r.origin] || r.origin);
+  return h('a', { class: `ch-name ch-link${name ? '' : ' muted'}`, href: channelHref(r.freq_hz), title: name ? 'About this channel' : 'What is this? Comments, and naming it', onclick: (e) => e.stopPropagation() }, name || 'Not identified');
+}
+
 function renderWho() {
   renderHelpDot();   // logged in, What's new seen is the account's
   const who = $('#who');

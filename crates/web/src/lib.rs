@@ -36,7 +36,18 @@
 //! | `GET /api/v1/storage` | `admin.storage`: disk usage, budget, free space and what retention deleted |
 //! | `GET /api/v1/egress` | `admin.traffic`: bytes sent per class this month and earlier ones (see [`egress`]) |
 //! | `PATCH /api/v1/channels/{freq_hz}` | `channels.edit` (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
-//! | `DELETE /api/v1/channels/{freq_hz}/override` | `channels.edit` (+ CSRF): back to the config file |
+//! | `DELETE /api/v1/channels/{freq_hz}/override` | `channels.edit` (+ CSRF): back to the channel list |
+//! | `GET /api/v1/channels/entries` | `channels.view`: the channel list itself (see [`channel_list`]): `entries`, each with its `id`, `version` and `entry` as config files write it plus a `kind` (`channel`, `repeater`, `lockout`); how many `comments` each frequency has |
+//! | `POST /api/v1/channels/entries` | `channels.label` for a plain named channel, `channels.edit` for any (+ CSRF): add an entry |
+//! | `PUT /api/v1/channels/entries/{id}` | `channels.label` to change names, tones and notes, `channels.edit` for the rest (+ CSRF): `{"entry": {..}, "version": ".."}`; 409 if it was changed since that version |
+//! | `DELETE /api/v1/channels/entries/{id}` | `channels.edit` (+ CSRF) |
+//! | `GET /api/v1/channels/history` | `channels.label` or `channels.edit`: changes to the list, newest first (`freqs` in Hz, `before` a change's id, `limit`) |
+//! | `POST /api/v1/channels/history/{id}/undo` | what the opposite change takes (+ CSRF) |
+//! | `GET /api/v1/channels/comments?freqs=` | `channels.view` |
+//! | `POST /api/v1/channels/comments` | `channels.comment` (+ CSRF): `{"freq_hz", "text"}` |
+//! | `DELETE /api/v1/channels/comments/{id}` | `channels.comment` for your own, `channels.edit` for anyone's (+ CSRF) |
+//! | `GET /api/v1/channels/export` | `channels.view`: the list as a config file (TOML) |
+//! | `POST /api/v1/channels/import` | `channels.edit` (+ CSRF): load one (`mode` `add`, `update` or `replace`; `dry_run=true` says what would change) |
 //! | `GET /api/v1/live` (WebSocket) | `live.view`, `recordings.view`, `packets.view` or `ft8.view`, each for its own part; see [`live`] |
 //! | `GET /api/v1/audio` (WebSocket) | `live.listen`; see [`audio`] |
 //! | `GET /`, `/assets/*` | anyone: the browser UI (see [`ui`]) |
@@ -95,6 +106,7 @@ pub mod transcribe;
 pub mod turnstile;
 pub mod ui;
 
+pub mod channel_list;
 mod channels;
 pub mod hub;
 mod nets;
@@ -126,6 +138,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use access::*;
+use channel_list::*;
 use channels::*;
 pub use nets::NetCache;
 use nets::*;
@@ -259,6 +272,14 @@ pub struct AppState {
     pub settings: Option<Arc<Settings>>,
     /// Commands to the DSP thread.
     pub control: Option<ControlSender>,
+    /// The band profile, whose channels, repeaters and lockouts are the ones
+    /// in `settings`; `None` means the list can't be edited.
+    pub band: Option<Arc<scanner_core::config::Profile>>,
+    /// Held while the channel list is changed, so that changes reach the
+    /// scanner in the order they were saved.
+    pub list_edits: Arc<tokio::sync::Mutex<()>>,
+    /// Goes up when the channels change, so that open pages fetch them again.
+    pub channels_rev: Arc<std::sync::atomic::AtomicU64>,
     /// Live listening; `None` when the scanner offers none.
     pub audio: Option<Arc<audio::AudioHub>>,
     /// Disk budget and usage; `None` when retention is off.
@@ -322,6 +343,11 @@ pub fn packet_feed() -> PacketFeed {
 /// A command for the running scanner.
 #[derive(Debug)]
 pub enum Control {
+    /// The channel list changed: watch these slots, then reply.
+    Plan {
+        plan: Vec<scanner_core::config::Slot>,
+        done: tokio::sync::oneshot::Sender<()>,
+    },
     /// The channel overrides changed: apply this full set, then reply.
     Overrides {
         list: Vec<Override>,
@@ -365,6 +391,10 @@ impl AppState {
             channels: Default::default(),
             settings: None,
             control: None,
+            band: None,
+            list_edits: Default::default(),
+            // Another number after each start.
+            channels_rev: Arc::new((now_ns() as u64 / 1_000_000).into()),
             audio: None,
             storage: None,
             egress: None,
@@ -722,6 +752,26 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(edit_channel),
         )
         .route("/api/v1/channels/{freq_hz}/override", delete(reset_channel))
+        .route(
+            "/api/v1/channels/entries",
+            get(list_entries).post(add_entry),
+        )
+        .route(
+            "/api/v1/channels/entries/{id}",
+            put(edit_entry).delete(delete_entry),
+        )
+        .route("/api/v1/channels/history", get(channel_history))
+        .route("/api/v1/channels/history/{id}/undo", post(undo_change))
+        .route(
+            "/api/v1/channels/comments",
+            get(list_comments).post(add_comment),
+        )
+        .route("/api/v1/channels/comments/{id}", delete(delete_comment))
+        .route("/api/v1/channels/export", get(export_channels))
+        .route(
+            "/api/v1/channels/import",
+            post(import_channels).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
         .route("/api/v1/live", get(live::live_ws))
         .route("/api/v1/audio", get(audio::audio_ws))
         .route("/api/v1/recordings", get(list_recordings))

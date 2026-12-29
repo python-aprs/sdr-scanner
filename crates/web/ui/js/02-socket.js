@@ -78,6 +78,12 @@ function decodeSpectrum(buf) {
 }
 
 function onStatus(st) {
+  // Someone changed the channel list: names, or what is watched.
+  if (st.channels_rev !== state.channelsRev) {
+    const first = state.channelsRev === undefined;
+    state.channelsRev = st.channels_rev;
+    if (!first) loadChannels().then(() => live.emit('channels'));
+  }
   onAir.update(st.active || []);
   const n = st.active ? st.active.length : 0;
   if (live.ws && live.ws.readyState === WebSocket.OPEN) setLink('up', st.paused ? 'Node transmitting' : n ? `${n} active` : 'Live');

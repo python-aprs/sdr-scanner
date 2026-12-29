@@ -34,6 +34,8 @@ cargo build --release
 scanner info  <recording>            # SigMF metadata, level, peak
 scanner peaks <recording> [--json]   # averaged spectrum peaks, RF frequencies
 scanner config check config/example-2m.toml [--profile 2m-25k] [--slots]
+scanner config export config/rainier.toml out/ > list.toml   # the channel list, see below
+scanner config import list.toml out/ [--mode update] [-n]
 scanner run <recording> --config config/rainier.toml --profile rainier-2m \
     --out out/ [--open-db 6 --close-db 3 --hang 1.5 --min-len 0.3] [--json]
 ```
@@ -67,8 +69,9 @@ tone, or one no site lists, leaves the combined name: the recording could
 be any of them. The channel list (`/api/v1/channels`) carries `sites` and
 the Channels page shows each with its tone. `scanner config retag <config>
 <recordings folder>` (`-n` to preview) renames recordings already in the
-index to the config's current names, by the same rule, after a name, a site
-or a tone changes.
+index to the current names, by the same rule, from the recordings folder's
+channel list or, where it has none, the file's. The Channels page does this
+by itself for each channel edited there.
 
 A config file can pull in others with a top-level `include = ["file.toml"]`
 (relative to the including file, resolved by `ConfigFile::load`). Their
@@ -76,6 +79,31 @@ profiles' channels, repeaters and lockouts add to the same-named profile;
 a setting such as `span` may come from only one of the files. `rainier.toml`
 uses it for `rainier-custom.toml`, the hand-kept entries that survive a
 regeneration of the generated repeater lists.
+
+### The channel list
+
+The channels, repeaters and lockout ranges in a config file are where `serve`
+starts from. The first time it runs with a profile it copies them into
+`<out>/settings.sqlite`, and from then on it uses that list, which people edit
+on the Channels page, and ignores the file's (it says so at startup). The
+band's settings (`span`, `spacing`, `bandwidth`, `segments`,
+`overload_sources` and the like) still come from the file every time.
+
+To bring later edits of a file in, such as a regenerated repeater list, load
+it on the Channels page, which shows what it would change first and needs no
+restart, or run `scanner config import <file> <recordings folder>` and restart
+the scanner. `--mode add` only adds what is on frequencies the list lacks,
+`update` (the default) also replaces entries the file has another version of,
+but keeps their notes if the file has none, and `replace` makes the list the
+file's. `scanner config export`, or Download on the page, writes the list as a
+config file. `scanner run` has no database and uses the file as it is.
+
+An entry is the config file's own struct (`scanner_core::channels::Entry`),
+kept as JSON, so a field added to `ChannelEntry` or `RepeaterEntry` needs no
+migration, only a place in the form (`entryForm` in `11-channels.js`) and, if
+it changes nothing about what is recorded, in `clear_labels`. An edit reaches
+the running scanner as `Control::Plan`: `Scanner::replan` leaves alone the
+channels, and the recordings being made on them, that the edit doesn't touch.
 
 `overload_sources` (a profile list of `freq` and optional `name`) names
 transmitters close enough to overload the radio, such as a repeater on the
@@ -337,13 +365,27 @@ load can only use what earlier files declare.
 
 A tab shows only to those with its permission.
 
-With `channels.edit`, the Channels page can lock out a channel, unlock it, or
+The Channels page has a page for each frequency, with its notes, comments and
+history. What someone may do there:
+
+- `channels.comment`: comment on any frequency, and delete their own.
+- `channels.label`: names, callsigns, tones and notes, also on a frequency
+  nobody has listed. It changes nothing about what is recorded.
+- `channels.edit`: everything else, such as adding and removing channels,
+  their mode and bandwidth, loading a list, and deleting anyone's comment.
+
+Only the admins group has the first two to begin with; add them to other
+groups on the Admin page. An edit renames the recordings already made on that
+frequency, is refused if someone else changed the entry meanwhile, and can be
+undone from the history. The routes are at the top of `crates/web/src/lib.rs`.
+
+With `channels.edit`, the Channels page can also lock out a channel, unlock it, or
 make it a priority channel. A lockout stops decoding and recording for
 everyone, so Lock out asks to be clicked twice; the Live page has no Lock out
 button (its Mute only silences a channel in your own tab), but a row's
 channel name links to that channel on the Channels page. Changes take effect at once: a recording on a
 channel that gets locked out ends there. They are saved in
-`<out>/settings.sqlite` and override the config file until you press Reset
+`<out>/settings.sqlite` and override the channel list until you press Reset
 (`DELETE /api/v1/channels/{freq_hz}/override`). A lockout on a frequency
 that isn't a watched channel, such as an off-grid signal or a birdie that a
 grid slot retunes onto, covers ±5 kHz. Every change goes in the audit log

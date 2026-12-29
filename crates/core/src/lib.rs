@@ -6,6 +6,7 @@
 pub mod afsk;
 pub mod calibrate;
 pub mod channelizer;
+pub mod channels;
 pub mod clock;
 pub mod config;
 pub mod cw;

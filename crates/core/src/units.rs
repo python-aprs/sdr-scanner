@@ -3,7 +3,7 @@
 //! Config files use strings with units so they read like a band plan. Bare
 //! numbers (TOML integers or floats) are taken as Hz.
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
 
 /// A frequency (or frequency offset/bandwidth) in Hz.
@@ -64,6 +64,36 @@ pub fn parse_freq(s: &str) -> Result<Hz, ParseFreqError> {
     Ok(Hz(value * mult))
 }
 
+impl Hz {
+    /// As config files write it: exact to the Hz, in the unit it reads best
+    /// in (`146.5200 MHz`, `-600 kHz`, `12.5 kHz`).
+    pub fn to_config(self) -> String {
+        let v = self.0.round();
+        if (v - self.0).abs() > 1e-3 {
+            return format!("{} Hz", self.0);
+        }
+        // Drop trailing zeros, but keep `least` decimals.
+        let short = |x: f64, digits: usize, least: usize| {
+            let mut s = format!("{x:.digits$}");
+            while s.ends_with('0') && s.len() - s.find('.').unwrap_or(0) - 1 > least {
+                s.pop();
+            }
+            s.trim_end_matches('.').to_string()
+        };
+        match v.abs() {
+            a if a >= 1e6 => format!("{} MHz", short(v / 1e6, 6, 4)),
+            a if a >= 1e3 => format!("{} kHz", short(v / 1e3, 3, 0)),
+            _ => format!("{} Hz", v + 0.0),
+        }
+    }
+}
+
+impl Serialize for Hz {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_config())
+    }
+}
+
 impl<'de> Deserialize<'de> for Hz {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
@@ -92,6 +122,26 @@ impl<'de> Deserialize<'de> for Hz {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn written_frequencies_read_back_the_same() {
+        for (hz, text) in [
+            (146_520_000.0, "146.5200 MHz"),
+            (146_442_500.0, "146.4425 MHz"),
+            (145_131_250.0, "145.13125 MHz"),
+            (-600_000.0, "-600 kHz"),
+            (12_500.0, "12.5 kHz"),
+            (5_000_000.0, "5.0000 MHz"),
+            (0.0, "0 Hz"),
+            (250.0, "250 Hz"),
+            (1_296_100_000.0, "1296.1000 MHz"),
+        ] {
+            assert_eq!(Hz(hz).to_config(), text);
+            let back = parse_freq(text).unwrap();
+            assert!((back.0 - hz).abs() < 1e-3);
+            assert_eq!(back.to_config(), text);
+        }
+    }
 
     #[test]
     fn parses_units() {

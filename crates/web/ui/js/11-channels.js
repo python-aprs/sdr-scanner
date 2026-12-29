@@ -1,24 +1,149 @@
-// The Channels page.
+// The Channels pages: the list, and a page per frequency to name, describe
+// and comment on it.
 // One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
 
 // ----- Channels -----
+// state.channels is what the scanner watches; the channel list proper (what
+// people edit: names, notes, tones, radio settings) comes from
+// /api/v1/channels/entries. An entry writes frequencies as config files do,
+// "146.5200 MHz".
+const FREQ_UNITS = { hz: 1, khz: 1e3, mhz: 1e6, ghz: 1e9 };
+/** An entry's "146.5200 MHz" or "-600 kHz" in Hz. */
+function toHz(v) {
+  const m = /^\s*([-+]?[\d.]+)\s*([a-z]*)\s*$/i.exec(String(v));
+  return m ? Math.round(Number(m[1]) * (FREQ_UNITS[m[2].toLowerCase() || 'hz'] || NaN)) : NaN;
+}
+/** Hz as someone would type it in this unit: no trailing zeros. */
+const inUnit = (v, unit) => (v === undefined || v === null || v === '' ? '' : String(Number((toHz(v) / FREQ_UNITS[unit]).toFixed(6))));
+const canLabel = () => can('channels.label') || can('channels.edit');
+const channelHref = (hz) => `#/channels?freq=${MHZ(hz, 5).replace(/0$/, '')}`;
+const kHz = (hz) => `${Number((hz / 1e3).toFixed(3))} kHz`;
+const ENTRY_KINDS = { channel: 'Channel', repeater: 'Repeater', lockout: 'Never recorded' };
+const ENTRY_MODES = [['nbfm', 'FM (digital voice is found by itself)'], ['afsk1200', 'Packet (1200 baud)'], ['usb', 'USB'], ['lsb', 'LSB'], ['dmr', 'DMR'], ['ysf', 'System Fusion'], ['dstar', 'D-STAR']];
+
+/** Loads the channel list, and again when someone changes it. */
+function channelList(changed) {
+  const list = { entries: [], comments: {}, band: null, error: null };
+  let stopped = false;
+  list.load = async () => {
+    try {
+      const v = await api('/channels/entries');
+      list.entries = v.entries; list.comments = Object.fromEntries(v.comments); list.band = v; list.error = null;
+    } catch (e) { list.error = e; }
+    if (!stopped) changed();
+  };
+  /** The entry a watched frequency comes from: a repeater's for its input too. */
+  list.at = (hz) => list.entries.find((e) => e.entry.kind !== 'lockout' && (Math.abs(e.freq_hz - hz) < 2 || Math.abs((e.input_hz || 0) - hz) < 2));
+  list.commentsOn = (hzs) => hzs.reduce((n, f) => n + (list.comments[Math.round(f)] || 0), 0);
+  const listener = (kind) => { if (kind === 'channels') list.load(); };
+  live.listeners.add(listener);
+  list.stop = () => { stopped = true; live.listeners.delete(listener); };
+  return list;
+}
+
 function viewChannels(root, params) {
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Channels'), helpLink('channels'), h('span', { class: 'muted', id: 'ch-count' })));
-  const filters = [['named', 'Named'], ['repeaters', 'Repeaters'], ['all', 'All'], ['grid', 'Grid'], ['priority', 'Priority'], ['locked', 'Locked out']];
+  const freq = parseFloat(params.get('freq')) * 1e6;
+  if (freq) return channelPage(root, freq);
+  return channelsPage(root);
+}
+
+/** Lock out, priority and reset: they work at once and for everyone.
+ * `after` is called when one is done. */
+function channelButtons(c, after) {
+  const run = (fn) => async (e) => {
+    e.stopPropagation();
+    const b = e.currentTarget; b.disabled = true;
+    try { await fn(); after(); } catch (ex) { b.disabled = false; b.textContent = ex.message; }
+  };
+  return [
+    // Locking out stops decoding and recording for everyone, so it asks
+    // first. (To silence a channel just for yourself, use its Mute on
+    // the Live page.)
+    c.kind === 'lockout' ? null : c.locked_out
+      ? h('button', { type: 'button', class: 'mini', onclick: run(() => editChannel(c.freq_hz, { locked_out: false })) }, 'Unlock')
+      : lockOutButton(c, after),
+    c.kind === 'lockout' ? null : h('button', { type: 'button', class: 'mini', onclick: run(() => editChannel(c.freq_hz, { priority: !c.priority })) }, c.priority ? 'No priority' : 'Priority'),
+    c.overridden ? h('button', { type: 'button', class: 'mini', title: 'Back to what the channel list says', onclick: run(() => resetChannel(c.freq_hz)) }, c.kind === 'lockout' ? 'Remove' : 'Reset') : null,
+  ];
+}
+
+// The first click asks, the second (within 4 s) locks out. The buttons are
+// rebuilt on every status update, so the question is kept here rather than
+// on the button.
+const lockingOut = { freq: null, timer: null };
+function lockOutButton(c, after) {
+  const b = h('button', {
+    type: 'button', class: 'mini danger',
+    title: 'Stop decoding and recording this channel for everyone. To silence it just for you, use Mute on the Live page',
+    onclick: async (e) => {
+      e.stopPropagation();
+      clearTimeout(lockingOut.timer);
+      if (lockingOut.freq !== c.freq_hz) {
+        lockingOut.freq = c.freq_hz;
+        lockingOut.timer = setTimeout(() => { lockingOut.freq = null; after(); }, 4000);
+        after();
+        return;
+      }
+      lockingOut.freq = null;
+      b.disabled = true;
+      try { await editChannel(c.freq_hz, { locked_out: true }); after(); } catch (ex) { b.disabled = false; b.textContent = ex.message; }
+    },
+  }, lockingOut.freq === c.freq_hz ? 'Lock out for everyone?' : 'Lock out');
+  return b;
+}
+
+function channelBadges(c, onAirNow) {
+  return [
+    onAirNow ? h('span', { class: 'badge live' }, 'On air') : null,
+    c.priority ? h('span', { class: 'badge prio' }, 'Priority') : null,
+    c.locked_out ? h('span', { class: 'badge lock' }, 'Locked out') : null,
+    c.record === false ? h('span', { class: 'badge', title: 'In the list, but not recorded' }, 'Not recorded') : null,
+    c.unwatched ? h('span', { class: 'badge', title: 'In the list, but the scanner isn’t watching it: it is in a range that is never recorded, or outside what the receiver covers' }, 'Not watched') : null,
+    c.spur ? h('span', { class: 'badge', title: 'Locked out automatically: a carrier that stayed on with a steady level, like a birdie or a beacon. Reset or Remove to unlock.' }, 'Spur') : null,
+    c.overridden && !c.spur ? h('span', { class: 'badge', title: 'Lock out or Priority was set with its button; Reset goes back to what the channel list says' }, 'Overridden') : null,
+  ];
+}
+
+const activeChannels = () => new Set(((state.status && state.status.active) || []).map((a) => {
+  const c = channelAt(a.freq_hz); return c ? c.freq_hz : null;
+}));
+
+/** A list entry nothing watches, as the channels the scanner watches look. */
+function unwatched(e, band) {
+  const x = e.entry;
+  return {
+    freq_hz: e.freq_hz, name: x.name || null, kind: x.kind === 'repeater' ? 'repeater_output' : 'channel', mode: x.mode || '',
+    bandwidth_hz: toHz(x.bandwidth || band.bandwidth), priority: !!x.priority, pair_hz: e.input_hz, unwatched: true,
+  };
+}
+
+// ----- the list -----
+function channelsPage(root) {
+  const adding = h('div', { hidden: true });
+  const count = h('span', { class: 'muted', id: 'ch-count' });
+  const list = channelList(render);
+  const openForm = (el) => { adding.hidden = !el; adding.replaceChildren(el || ''); if (el) { const i = adding.querySelector('input'); if (i) i.focus(); } };
+  const add = canLabel() ? h('button', { type: 'button', onclick: () => openForm(adding.hidden && list.band ? entryForm(list, null, null, () => openForm(null), (e) => { location.hash = e.kind === 'lockout' ? '#/channels' : channelHref(toHz(e.output || e.freq)); openForm(null); }) : null) }, 'Add a channel') : null;
+  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Channels'), helpLink('channels'), count, h('span', { class: 'spacer' }), add), adding);
+  const filters = [['named', 'Named'], ['repeaters', 'Repeaters'], ['all', 'All'], ['grid', 'Grid'], ['priority', 'Priority'], ['locked', 'Locked out'], ['comments', 'Commented']];
   let filter = 'named';
-  // #/channels?freq=146.5200 (from a Live row): show and mark that channel.
-  const linked = channelAt(parseFloat(params.get('freq')) * 1e6);
-  let selectedHz = linked ? linked.freq_hz : null;
-  const search = h('input', { type: 'search', placeholder: 'Search name, tone or MHz', 'aria-label': 'Search channels' });
+  const search = h('input', { type: 'search', placeholder: 'Search names, notes, MHz', 'aria-label': 'Search channels' });
   const chips = h('div', { class: 'chips' }, filters.map(([k, t]) =>
-    h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === filter), onclick: () => { filter = k; chips.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(filters[i][0] === k))); render(); } }, t)));
+    h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === filter), onclick: () => setFilter(k) }, t)));
+  function setFilter(k) {
+    filter = k;
+    chips.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(filters[i][0] === k)));
+    render();
+  }
   const tbody = h('tbody');
+  const ranges = h('div', { class: 'ch-ranges' });
   root.append(
     h('section', { class: 'panel' },
       h('div', { class: 'panel-head' }, chips, h('span', { class: 'spacer' }), search),
       h('div', { class: 'table-wrap' }, h('table', { class: 'stack channels-table' },
         h('thead', {}, h('tr', {}, ['Frequency', 'Name', 'Type', 'Mode', 'Bandwidth', '', 'Pair', can('channels.edit') ? 'Change' : ''].map((t) => h('th', {}, t)))),
-        tbody))));
+        tbody))),
+    ranges, channelFiles(list));
   search.oninput = render;
 
   function matches(c) {
@@ -28,104 +153,437 @@ function viewChannels(root, params) {
       case 'grid': if (c.kind !== 'grid') return false; break;
       case 'priority': if (!c.priority) return false; break;
       case 'locked': if (!c.locked_out) return false; break;
+      case 'comments': if (!list.commentsOn([c.freq_hz])) return false; break;
       default: break;
     }
     const q = search.value.trim().toLowerCase();
-    const sites = (c.sites || []).map((st) => `${st.name} ${st.tone || ''}`).join(' ');
-    return !q || `${c.name || ''} ${sites}`.toLowerCase().includes(q) || MHZ(c.freq_hz, 4).includes(q);
+    if (!q || MHZ(c.freq_hz, 4).includes(q)) return true;
+    const x = (list.at(c.freq_hz) || { entry: {} }).entry;
+    const sites = (c.sites || []).map((st) => `${st.name} ${st.tone || ''}`);
+    return [c.name, ...sites, x.notes, x.tone, x.dcs, x.call, x.location].filter(Boolean).join(' ').toLowerCase().includes(q);
+  }
+
+  /** Watched channels, and what's in the list but not watched. */
+  function rowsOf() {
+    const have = new Set(state.channels.map((c) => Math.round(c.freq_hz)));
+    const rest = list.entries.filter((e) => e.entry.kind !== 'lockout' && !have.has(e.freq_hz));
+    // Comments on frequencies nothing else is known about.
+    const known = new Set([...have, ...rest.map((e) => e.freq_hz)]);
+    const only = Object.keys(list.comments).map(Number).filter((f) => !known.has(f))
+      .map((f) => ({ freq_hz: f, name: null, kind: 'none', mode: '', bandwidth_hz: 0 }));
+    return [...state.channels, ...rest.map((e) => unwatched(e, list.band)), ...only];
   }
 
   function render() {
-    const active = new Set(((state.status && state.status.active) || []).map((a) => {
-      const c = channelAt(a.freq_hz); return c ? c.freq_hz : null;
-    }));
-    const rows = state.channels.filter(matches).sort((a, b) => a.freq_hz - b.freq_hz);
-    $('#ch-count').textContent = `${fmtCount(rows.length)} of ${fmtCount(state.channels.length)} watched`;
-    tbody.replaceChildren(...(rows.length ? rows.map((c) => h('tr', {
-      id: `ch-${Math.round(c.freq_hz)}`,
-      class: `${can('recordings.view') ? 'clickable' : ''}${active.has(c.freq_hz) ? ' is-active' : ''}${c.freq_hz === selectedHz ? ' selected' : ''}`,
-      title: can('recordings.view') ? 'Show recordings' : null,
-      onclick: can('recordings.view') ? () => { location.hash = `#/recordings?freq=${MHZ(c.freq_hz, 4)}`; } : null,
+    const active = activeChannels();
+    const rows = rowsOf().filter(matches).sort((a, b) => a.freq_hz - b.freq_hz);
+    count.textContent = list.error ? list.error.message : `${fmtCount(rows.length)} of ${fmtCount(state.channels.length)} watched`;
+    tbody.replaceChildren(...(rows.length ? rows.map((c) => row(c, active)) :
+      [h('tr', {}, h('td', { colspan: 8, class: 'empty' }, 'No channels match.'))]));
+    renderRanges();
+  }
+
+  function row(c, active) {
+    const e = list.at(c.freq_hz);
+    const said = list.commentsOn([c.freq_hz]);
+    const notes = e && c.kind !== 'repeater_input' && e.entry.notes;
+    return h('tr', {
+      class: `clickable${active.has(c.freq_hz) ? ' is-active' : ''}`,
+      onclick: (ev) => { if (!ev.target.closest('a, button')) location.hash = channelHref(c.freq_hz); },
     },
-    h('td', { class: 'mono' }, MHZ(c.freq_hz, 4)),
-    h('td', { class: 'grow' }, c.name || h('span', { class: 'muted' }, '–'),
+    h('td', { class: 'mono' }, can('recordings.view') ? h('a', { class: 'freq-link', href: `#/recordings?freq=${MHZ(c.freq_hz, 4)}`, title: 'Recordings on this channel' }, MHZ(c.freq_hz, 4)) : MHZ(c.freq_hz, 4)),
+    h('td', { class: 'grow' }, h('a', { class: c.name ? 'ch-link' : 'ch-link muted', href: channelHref(c.freq_hz) }, c.name || 'Not identified'),
+      said ? h('span', { class: 'badge', title: 'Comments' }, `${said} comment${said === 1 ? '' : 's'}`) : null,
       // Repeaters sharing this frequency, told apart by tone.
       c.sites ? h('ul', { class: 'sites' }, c.sites.map((st) =>
-        h('li', {}, h('span', { class: 'mono' }, st.tone || 'no tone'), ' ', st.name))) : null),
-    h('td', {}, kindLabel[c.kind] || c.kind),
+        h('li', {}, h('span', { class: 'mono' }, st.tone || 'no tone'), ' ', st.name))) : null,
+      notes ? h('div', { class: 'muted ch-notes-line' }, notes) : null),
+    h('td', {}, kindLabel[c.kind] || ''),
     h('td', {}, c.mode.toUpperCase()),
-    h('td', { class: 'mono' }, `${(c.bandwidth_hz / 1e3).toFixed(c.bandwidth_hz % 1e3 ? 1 : 0)} kHz`),
-    h('td', {}, active.has(c.freq_hz) ? h('span', { class: 'badge live' }, 'On air') : null,
-      c.priority ? h('span', { class: 'badge prio' }, 'Priority') : null,
-      c.locked_out ? h('span', { class: 'badge lock' }, 'Locked out') : null,
-      c.spur ? h('span', { class: 'badge', title: 'Locked out automatically: a carrier that stayed on with a steady level, like a birdie or a beacon. Reset or Remove to unlock.' }, 'Spur') : null,
-      c.overridden && !c.spur ? h('span', { class: 'badge', title: 'Changed in the web UI; Reset goes back to the config file' }, 'Edited') : null),
-    h('td', { class: 'mono' }, c.pair_hz ? h('a', { href: `#/channels`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); jump(c.pair_hz); } }, `${c.kind === 'repeater_output' ? 'in' : 'out'} ${MHZ(c.pair_hz, 4)}`) : null),
-    h('td', { class: 'actions' }, can('channels.edit') ? actions(c) : null))) :
-      [h('tr', {}, h('td', { colspan: 8, class: 'empty' }, 'No channels match.'))]));
+    h('td', { class: 'mono' }, c.bandwidth_hz ? kHz(c.bandwidth_hz) : ''),
+    h('td', {}, channelBadges(c, active.has(c.freq_hz))),
+    h('td', { class: 'mono' }, c.pair_hz ? h('a', { href: channelHref(c.pair_hz) }, `${c.kind === 'repeater_output' ? 'in' : 'out'} ${MHZ(c.pair_hz, 4)}`) : null),
+    h('td', { class: 'actions' }, can('channels.edit') && !c.unwatched && c.kind !== 'none' ? channelButtons(c, render) : null));
   }
 
-  function actions(c) {
-    const run = (fn) => async (e) => {
-      e.stopPropagation();
-      const b = e.currentTarget; b.disabled = true;
-      try { await fn(); render(); } catch (ex) { b.disabled = false; b.textContent = ex.message; }
-    };
-    return [
-      // Locking out stops decoding and recording for everyone, so it asks
-      // first. (To silence a channel just for yourself, use its Mute on
-      // the Live page.)
-      c.kind === 'lockout' ? null : c.locked_out
-        ? h('button', { type: 'button', class: 'mini', onclick: run(() => editChannel(c.freq_hz, { locked_out: false })) }, 'Unlock')
-        : lockOutButton(c),
-      c.kind === 'lockout' ? null : h('button', { type: 'button', class: 'mini', onclick: run(() => editChannel(c.freq_hz, { priority: !c.priority })) }, c.priority ? 'No priority' : 'Priority'),
-      c.overridden ? h('button', { type: 'button', class: 'mini', title: 'Back to the config file', onclick: run(() => resetChannel(c.freq_hz)) }, c.kind === 'lockout' ? 'Remove' : 'Reset') : null,
-    ];
-  }
-
-  // The first click asks, the second (within 4 s) locks out. The table is
-  // rebuilt on every status update, so the question is kept here rather
-  // than on the button.
-  let asking = null, askTimer = null;
-  function lockOutButton(c) {
-    const b = h('button', {
-      type: 'button', class: 'mini danger',
-      title: 'Stop decoding and recording this channel for everyone. To silence it just for you, use Mute on the Live page',
-      onclick: async (e) => {
-        e.stopPropagation();
-        clearTimeout(askTimer);
-        if (asking !== c.freq_hz) {
-          asking = c.freq_hz;
-          askTimer = setTimeout(() => { asking = null; render(); }, 4000);
-          render();
-          return;
-        }
-        asking = null;
-        b.disabled = true;
-        try { await editChannel(c.freq_hz, { locked_out: true }); render(); } catch (ex) { b.disabled = false; b.textContent = ex.message; }
-      },
-    }, asking === c.freq_hz ? 'Lock out for everyone?' : 'Lock out');
-    return b;
-  }
-
-  function jump(hz) {
-    const row = document.getElementById(`ch-${Math.round(hz)}`);
-    if (!row) { filter = 'all'; chips.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(filters[i][0] === 'all'))); render(); }
-    const r = document.getElementById(`ch-${Math.round(hz)}`);
-    if (r) { r.scrollIntoView({ block: 'center', behavior: 'smooth' }); r.classList.add('playing'); setTimeout(() => r.classList.remove('playing'), 1600); }
+  // Ranges the list says never to record. Kept as they are while one is
+  // being edited.
+  let drawn = null;
+  function renderRanges() {
+    if (drawn === list.entries) return;
+    drawn = list.entries;
+    const all = list.entries.filter((e) => e.entry.kind === 'lockout').sort((a, b) => a.freq_hz - b.freq_hz);
+    if (!all.length) { ranges.replaceChildren(); return; }
+    ranges.replaceChildren(h('section', { class: 'panel' },
+      h('div', { class: 'panel-head' }, h('h2', {}, 'Never recorded')),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'stack ranges-table' }, h('tbody', {}, all.map((e) => h('tr', {},
+        h('td', { class: 'mono' }, `${MHZ(e.freq_hz, 4)}${e.entry.stop ? ` to ${MHZ(toHz(e.entry.stop), 4)}` : ''}`),
+        h('td', { class: 'grow' }, e.entry.reason || h('span', { class: 'muted' }, 'No reason given')),
+        h('td', { class: 'actions' }, can('channels.edit') ? h('button', { type: 'button', class: 'mini', onclick: () => {
+          openForm(entryForm(list, e, null, () => openForm(null), () => openForm(null)));
+          adding.scrollIntoView({ block: 'nearest' });
+        } }, 'Edit') : null))))))));
   }
 
   const listener = (kind) => { if (kind === 'status') render(); };
   live.listeners.add(listener);
   render();
-  if (selectedHz !== null) {
-    // A channel the current filter hides: show them all.
-    if (!document.getElementById(`ch-${Math.round(selectedHz)}`)) {
-      filter = 'all'; chips.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(filters[i][0] === 'all'))); render();
-    }
-    const r = document.getElementById(`ch-${Math.round(selectedHz)}`);
-    if (r) r.scrollIntoView({ block: 'center' });
-  }
-  return () => { live.listeners.delete(listener); clearTimeout(askTimer); };
+  list.load();
+  return () => { live.listeners.delete(listener); list.stop(); };
 }
 
+// ----- the list as a file -----
+function channelFiles(list) {
+  const body = h('div', { class: 'panel-body access-file' },
+    h('p', { class: 'muted' }, 'The channels, repeaters and ranges here as a config file (TOML): to keep a copy, change in an editor, or load into another scanner. Comments aren’t in it.'),
+    h('div', {}, downloadLink(`${API}/channels/export`, 'Download', 'Download the channel list (.toml)')));
+  if (can('channels.edit')) {
+    const mode = h('select', {},
+      h('option', { value: 'update' }, 'Add new ones and update those here'),
+      h('option', { value: 'add' }, 'Only add ones on new frequencies'),
+      h('option', { value: 'replace' }, 'Replace the whole list'));
+    const file = h('input', { type: 'file', accept: '.toml,application/toml,text/plain' });
+    const plan = h('div', { role: 'status' });
+    let text = null, asked = 0;
+    const send = (dry) => api(`/channels/import?mode=${mode.value}${dry ? '&dry_run=true' : ''}`, { method: 'POST', text });
+    const show = (x, done) => fill(plan,
+      x.left_out.length ? h('details', { class: 'left-out' }, h('summary', {}, `${x.left_out.length} left out`), h('ul', { class: 'plan' }, x.left_out.map((l) => h('li', {}, l)))) : null,
+      done ? h('p', { class: 'ok' }, `Loaded: ${changesCount(x.changes)}. Each can be undone on its channel’s page.`)
+        : x.changes.length ? [h('p', {}, `${changesCount(x.changes)}:`), h('ul', { class: 'plan ch-plan' }, x.changes.map((c) => h('li', {}, changeText(c)))),
+          h('button', { type: 'button', class: 'primary', onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try { const r = await send(false); await loadChannels(); show(r, true); file.value = ''; list.load(); } catch (ex) { fill(plan, h('p', { class: 'error' }, ex.message)); }
+          } }, 'Make these changes')]
+          : h('p', {}, 'Nothing in it is different from here.'));
+    const preview = async () => {
+      if (!file.files[0]) return;
+      const mine = ++asked;
+      try {
+        text = await file.files[0].text();
+        const x = await send(true);
+        if (mine === asked) show(x, false);
+      } catch (ex) { fill(plan, h('p', { class: 'error' }, ex.message)); }
+    };
+    file.onchange = preview; mode.onchange = preview;
+    body.append(h('label', { class: 'muted' }, 'Load one (you see the changes first)', file), h('label', { class: 'muted' }, 'What to do with it', mode), plan);
+  }
+  return h('details', { class: 'ch-files' }, h('summary', {}, can('channels.edit') ? 'Load or download the list' : 'Download the list'), h('section', { class: 'panel' }, body));
+}
+
+function changesCount(changes) {
+  const n = (f, word) => { const k = changes.filter(f).length; return k ? `${fmtCount(k)} ${word}` : null; };
+  return [n((c) => !c.before, 'added'), n((c) => c.before && c.after, 'changed'), n((c) => !c.after, 'removed')].filter(Boolean).join(', ') || 'nothing changed';
+}
+
+const entryTitle = (e) => (e.kind === 'lockout' ? `${e.start}${e.stop ? ` to ${e.stop}` : ''}, never recorded${e.reason ? ` (${e.reason})` : ''}`
+  : `${e.output || e.freq} ${e.name || ''}`.trim());
+const FIELD_NAMES = {
+  kind: 'Type', name: 'Name', freq: 'Frequency', output: 'Output', offset: 'Offset', tone: 'Tone', dcs: 'DCS', sites: 'Repeaters sharing it',
+  notes: 'Notes', call: 'Callsign', location: 'Location', monitor_input: 'Input watched', bandwidth: 'Bandwidth', deviation: 'Deviation',
+  mode: 'Mode', priority: 'Priority', record: 'Recorded', source: 'Source', modes: 'Repeater’s modes', start: 'From', stop: 'To', reason: 'Reason',
+};
+/** What a change changed, in words. */
+function changeText({ before, after }) {
+  if (!before) return ['Added ', h('strong', {}, entryTitle(after))];
+  if (!after) return ['Removed ', h('strong', {}, entryTitle(before))];
+  const say = (v) => {
+    if (v === undefined || v === null || v === '') return 'none';
+    if (typeof v === 'boolean') return v ? 'yes' : 'no';
+    if (Array.isArray(v)) return v.map((x) => (typeof x === 'object' ? [x.name || [x.call, x.location].filter(Boolean).join(' '), x.tone || x.dcs].filter(Boolean).join(' ') : x)).join(', ') || 'none';
+    return String(v);
+  };
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+  // What an entry leaves out goes by the usual: recorded, input watched.
+  const usual = { record: true, monitor_input: true, priority: false };
+  const val = (e, k) => (e[k] === undefined ? usual[k] : e[k]);
+  return [h('strong', {}, entryTitle(after)), h('ul', { class: 'diff' }, keys.map((k) => h('li', {}, h('span', { class: 'muted' }, `${FIELD_NAMES[k] || k}: `),
+    h('del', {}, say(val(before, k))), ' → ', h('ins', {}, say(val(after, k))))))];
+}
+
+// ----- one frequency -----
+function channelPage(root, asked) {
+  let stopped = false;
+  const head = h('div'), about = h('div'), formBox = h('div', { hidden: true });
+  const list = channelList(render);
+  const comments = h('section', { class: 'panel' });
+  const history = canLabel() ? h('section', { class: 'panel' }) : null;
+  root.append(h('a', { href: '#/channels', class: 'nets-back' }, '← All channels'), head, about, formBox,
+    h('div', { class: 'grid two-col ch-more' }, comments, history));
+
+  /** What this page is about: a watched channel, a list entry, or neither. */
+  function here() {
+    const exact = state.channels.find((c) => Math.abs(c.freq_hz - asked) < 2);
+    const e = list.at(exact ? exact.freq_hz : asked);
+    const c = exact || (e ? unwatched(e, list.band) : channelAt(asked));
+    const hz = c ? c.freq_hz : Math.round(asked);
+    const entry = e || list.at(hz);
+    // A repeater's two frequencies are talked about together.
+    const freqs = entry ? [entry.freq_hz, entry.input_hz].filter(Boolean) : [Math.round(hz)];
+    return { c: c || { freq_hz: hz, name: null, kind: 'none', mode: '', bandwidth_hz: 0 }, hz, e: entry, freqs };
+  }
+
+  function openForm() {
+    const { e, hz } = here();
+    formBox.hidden = false;
+    const close = () => { formBox.hidden = true; formBox.replaceChildren(); renderHead(); };
+    formBox.replaceChildren(entryForm(list, e || null, hz, close, (saved) => {
+      close();
+      const to = saved && (saved.output || saved.freq);
+      if (!saved) location.hash = '#/channels';
+      else if (to && Math.abs(toHz(to) - asked) >= 2 && !here().e) location.hash = channelHref(toHz(to));
+    }));
+    renderHead();
+    formBox.querySelector('input').focus();
+  }
+
+  function renderHead() {
+    if (stopped) return;
+    const { c, hz, e } = here();
+    const known = !!(e || c.name);
+    const input = c.kind === 'repeater_input';
+    const title = c.name || (e && e.entry.name) || 'Not identified';
+    fill(head, h('div', { class: 'page-title ch-title' }, h('h1', {}, h('span', { class: 'mono' }, MHZ(hz, 4)), ' ', title, input ? ' (input)' : ''), helpLink('channels'),
+      h('span', {}, channelBadges(c, activeChannels().has(c.freq_hz))),
+      h('span', { class: 'spacer' }),
+      can('recordings.view') ? h('a', { class: 'dl-btn', href: `#/recordings?freq=${MHZ(hz, 4)}` }, 'Recordings') : null,
+      canLabel() && list.band && formBox.hidden ? h('button', { type: 'button', class: known ? '' : 'primary', onclick: openForm }, known ? 'Edit' : 'Say what it is') : null,
+      can('channels.edit') && !c.unwatched && c.kind !== 'none' ? channelButtons(c, renderHead) : null));
+  }
+
+  function renderAbout() {
+    const { c, hz, e } = here();
+    const x = e ? e.entry : {};
+    const facts = [
+      kindLabel[c.kind] || (c.kind === 'none' ? 'Between the frequencies the scanner watches' : null),
+      c.mode ? (modeLabel[c.mode] || c.mode.toUpperCase()) : null, c.bandwidth_hz ? kHz(c.bandwidth_hz) : null,
+      x.tone ? `tone ${Number(x.tone).toFixed(1)}` : null, x.dcs ? `DCS ${x.dcs}` : null,
+      x.call && !(x.name || '').includes(x.call) ? x.call : null, x.location && !(x.name || '').includes(x.location) ? x.location : null,
+      x.modes && x.modes.length ? `modes ${x.modes.join(', ')}` : null, x.source ? `from ${x.source}` : null,
+    ].filter(Boolean).join(' · ');
+    fill(about,
+      h('p', { class: 'net-facts' }, facts, c.pair_hz ? [' · ', h('a', { href: channelHref(c.pair_hz) }, `${c.kind === 'repeater_output' ? 'input' : 'output'} ${MHZ(c.pair_hz, 4)}`)] : null),
+      c.sites ? h('ul', { class: 'sites net-facts' }, c.sites.map((st) => h('li', {}, h('span', { class: 'mono' }, st.tone || 'no tone'), ' ', st.name))) : null,
+      x.notes ? h('p', { class: 'ch-notes' }, x.notes) : null,
+      !e && list.band ? h('p', { class: 'muted net-facts' }, `Nobody has said yet what ${MHZ(hz, 4)} MHz is.${can('channels.comment') || canLabel() ? ' If you know from what you hear, write it down here.' : ''}`) : null,
+      e && e.updated_by && signedIn() ? h('p', { class: 'muted net-facts' }, `Last changed by ${e.updated_by}, ${dateTimeFmt.format(new Date(e.updated_ms))}`) : null,
+      list.error ? h('p', { class: 'error' }, list.error.message) : null);
+  }
+
+  // ---- comments ----
+  const box = h('textarea', { rows: 2, maxlength: 1000, 'aria-label': 'Comment', placeholder: 'What you heard: who, when, what about' });
+  const problem = h('span', { class: 'error', role: 'alert' });
+  const said = h('ul', { class: 'comments' });
+  const write = can('channels.comment') ? h('form', { class: 'comment-form' }, box, h('div', { class: 'net-form-foot' }, h('button', { type: 'submit' }, 'Comment'), problem)) : null;
+  comments.append(h('div', { class: 'panel-head' }, h('h2', {}, 'Comments')), h('div', { class: 'panel-body' }, ...[said, write].filter(Boolean)));
+  if (write) {
+    write.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!box.value.trim()) return;
+      const b = write.querySelector('button'); b.disabled = true; problem.textContent = '';
+      try { await api('/channels/comments', { method: 'POST', body: { freq_hz: Math.round(here().hz), text: box.value } }); box.value = ''; await loadComments(); } catch (ex) { problem.textContent = ex.message; }
+      b.disabled = false;
+    };
+  }
+  async function loadComments() {
+    const { freqs, hz } = here();
+    let all;
+    try { all = await api(`/channels/comments?freqs=${freqs.join(',')}`); } catch (e) { fill(said, h('li', { class: 'error' }, e.message)); return; }
+    if (stopped) return;
+    fill(said, all.length ? all.map((m) => h('li', {},
+      h('div', { class: 'muted comment-by' }, [m.by, dateTimeFmt.format(new Date(m.at_ms)), Math.abs(m.freq_hz - hz) > 1 ? `on ${MHZ(m.freq_hz, 4)}` : null].filter(Boolean).join(' · '),
+        m.may_delete ? confirmButton('Delete', 'Delete?', async () => { await api(`/channels/comments/${m.id}`, { method: 'DELETE' }); await loadComments(); }, 'mini') : null),
+      h('div', { class: 'comment-text' }, m.text))) : h('li', { class: 'muted' }, 'None yet.'));
+  }
+
+  // ---- history ----
+  let older = [];
+  async function loadHistory(before) {
+    if (!history) return;
+    let v;
+    try { v = await api(`/channels/history?freqs=${here().freqs.join(',')}${before ? `&before=${before}` : ''}`); } catch (e) { fill(history, h('div', { class: 'panel-body error' }, e.message)); return; }
+    if (stopped) return;
+    older = before ? [...older, ...v.items] : v.items;
+    fill(history, h('div', { class: 'panel-head' }, h('h2', {}, 'Changes')), h('div', { class: 'panel-body' },
+      h('ul', { class: 'comments' }, older.length ? older.map((l) => h('li', {},
+        h('div', { class: 'muted comment-by' }, `${l.by} · ${dateTimeFmt.format(new Date(l.at_ms))}`,
+          confirmButton('Undo', 'Undo it?', async () => {
+            await api(`/channels/history/${l.id}/undo`, { method: 'POST' });
+            await loadChannels(); await list.load();
+          }, 'mini')),
+        h('div', { class: 'comment-text' }, changeText(l)))) : h('li', { class: 'muted' }, 'None since the list was made.')),
+      v.next_before ? h('button', { type: 'button', class: 'mini', onclick: () => loadHistory(v.next_before) }, 'Older') : null));
+  }
+
+  function render() {
+    renderHead(); renderAbout(); loadComments(); loadHistory();
+  }
+  const listener = (kind) => { if (kind === 'status') renderHead(); };
+  live.listeners.add(listener);
+  renderHead();
+  list.load();
+  return () => { stopped = true; live.listeners.delete(listener); list.stop(); };
+}
+
+// ----- the form -----
+/**
+ * Edit an entry, or write a new one (`old` null; `hz` its frequency, if
+ * known). With only the permission to label, the fields that change what is
+ * recorded aren't there. `done(entry)` once saved, `done(null)` once removed.
+ */
+function entryForm(list, old, hz, close, done) {
+  const full = can('channels.edit');
+  const e = old ? old.entry : {};
+  let kind = e.kind || 'channel';
+  const text = (v, attrs) => h('input', { type: 'text', value: v === undefined || v === null ? '' : v, ...attrs });
+  const mhz = (v, attrs) => text(inUnit(v, 'mhz'), { inputmode: 'decimal', class: 'mono', ...attrs });
+  const khz = (v, attrs) => text(inUnit(v, 'khz'), { inputmode: 'decimal', class: 'mono', ...attrs });
+  const check = (on, label) => { const i = h('input', { type: 'checkbox', checked: on }); return { i, el: h('label', { class: 'check' }, i, label) }; };
+  const b = list.band;
+
+  const f = {
+    name: text(e.name, { maxlength: 80, placeholder: 'Who or what it is' }),
+    freq: mhz(e.freq || e.output || (hz ? `${hz} Hz` : ''), { required: true, disabled: !full && !!hz, placeholder: '146.52' }),
+    offset: mhz(e.offset === undefined ? '-600 kHz' : e.offset, { placeholder: '-0.6' }),
+    call: text(e.call, { maxlength: 80 }),
+    location: text(e.location, { maxlength: 80 }),
+    tone: text(e.tone, { inputmode: 'decimal', class: 'mono', placeholder: 'none' }),
+    dcs: text(e.dcs, { class: 'mono', placeholder: 'none', maxlength: 4 }),
+    notes: h('textarea', { rows: 3, maxlength: 2000, placeholder: 'Anything worth knowing: who uses it, when, links' }),
+    mode: h('select', {}, h('option', { value: '' }, 'The band’s usual'), ENTRY_MODES.map(([v, t]) => h('option', { value: v, selected: e.mode === v }, t)),
+      e.mode && !ENTRY_MODES.some(([v]) => v === e.mode) ? h('option', { value: e.mode, selected: true }, e.mode.toUpperCase()) : null),
+    bandwidth: khz(e.bandwidth, { placeholder: inUnit(b.bandwidth, 'khz') }),
+    deviation: khz(e.deviation, { placeholder: inUnit(b.deviation, 'khz') }),
+    record: check(e.record !== false, 'Record it'),
+    priority: check(!!e.priority, 'Priority: opens even when the scanner is at its limit'),
+    input: check(e.monitor_input !== false, 'Watch the input too'),
+    start: mhz(e.start, { required: true }),
+    stop: mhz(e.stop, { placeholder: 'only that frequency' }),
+    reason: text(e.reason, { maxlength: 160 }),
+  };
+  f.notes.value = e.notes || '';
+  const field = (label, el, cls) => h('label', { class: cls || null }, label, el);
+
+  // Repeaters that share the output, told apart by their tones.
+  let sites = (e.sites || []).map((s) => ({ ...s }));
+  const sitesBox = h('div', { class: 'wide site-rows' });
+  const plainTone = h('div', { class: 'wide pair' }, field('CTCSS tone (Hz)', f.tone), field('DCS code', f.dcs));
+  const siteName = (s) => s.name || [s.call, s.location].filter(Boolean).join(' ');
+  function drawSites() {
+    plainTone.hidden = sites.length > 0;
+    fill(sitesBox,
+      sites.length ? h('div', { class: 'muted' }, 'Repeaters on this output. A recording is named after the one whose tone it carried.') : null,
+      sites.map((s, i) => {
+        const name = text(siteName(s), { 'aria-label': 'Name', placeholder: 'Name', maxlength: 80 });
+        const tone = text(s.tone || s.dcs && `D${s.dcs}`, { 'aria-label': 'Tone, or D and a DCS code', placeholder: 'Tone', class: 'mono' });
+        name.oninput = () => { s.name = name.value; };
+        tone.oninput = () => {
+          const v = tone.value.trim();
+          delete s.tone; delete s.dcs;
+          if (/^d/i.test(v)) s.dcs = v.slice(1); else if (v) s.tone = Number(v);
+        };
+        return h('div', { class: 'site-row' }, name, tone, h('button', { type: 'button', class: 'mini', title: 'Take this one out', onclick: () => {
+          sites.splice(i, 1);
+          // One alone isn't sharing: back to the plain fields.
+          if (sites.length === 1) { f.tone.value = sites[0].tone || ''; f.dcs.value = sites[0].dcs || ''; f.name.value = siteName(sites[0]) || f.name.value; sites = []; }
+          drawSites();
+        } }, 'Remove'));
+      }),
+      h('div', {}, h('button', { type: 'button', class: 'mini', onclick: () => {
+        if (!sites.length) {
+          const first = { name: f.name.value.trim() };
+          if (f.tone.value.trim()) first.tone = Number(f.tone.value);
+          if (f.dcs.value.trim()) first.dcs = f.dcs.value.trim();
+          sites.push(first);
+        }
+        sites.push({});
+        drawSites();
+      } }, 'Another repeater shares this output')));
+  }
+  drawSites();
+
+  const fields = h('div', { class: 'wide net-form' });
+  const kinds = h('div', { class: 'wide chips' });
+  const radio = () => [
+    h('fieldset', { class: 'wide' }, h('legend', {}, 'What the scanner does with it'),
+      h('div', { class: 'ch-checks' }, f.record.el, f.priority.el, kind === 'repeater' ? f.input.el : null)),
+    field('Mode', f.mode, 'wide'), field('Bandwidth (kHz)', f.bandwidth), field('Deviation (kHz)', f.deviation),
+  ];
+  function draw() {
+    // A channel can turn out to be a repeater; a range is a thing of its own.
+    const offer = !full ? [] : old ? (kind === 'lockout' ? [] : ['channel', 'repeater']) : hz ? ['channel', 'repeater'] : ['channel', 'repeater', 'lockout'];
+    kinds.hidden = !offer.length;
+    fill(kinds, offer.map((k) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === kind), onclick: () => { kind = k; draw(); } }, ENTRY_KINDS[k])));
+    f.name.required = kind === 'repeater';
+    if (kind === 'lockout') {
+      fill(fields, field('From (MHz)', f.start), field('To (MHz)', f.stop), field('Reason', f.reason, 'wide'));
+    } else if (kind === 'repeater') {
+      fill(fields, field('Name', f.name, 'wide'), full ? [field('Output (MHz)', f.freq), field('Offset (MHz)', f.offset)] : null,
+        field('Callsign', f.call), field('Location', f.location), plainTone, sitesBox, field('Notes', f.notes, 'wide'), full ? radio() : null);
+    } else {
+      fill(fields, field('Name', f.name, 'wide'), field('Frequency (MHz)', f.freq), field('CTCSS tone (Hz)', f.tone), field('Notes', f.notes, 'wide'), full ? radio() : null);
+    }
+  }
+  draw();
+
+  const problem = h('span', { class: 'error', role: 'alert' });
+  const save = h('button', { type: 'submit', class: 'primary' }, 'Save');
+  const form = h('form', { class: 'net-form', novalidate: false }, kinds, fields,
+    h('div', { class: 'wide net-form-foot' }, save, h('button', { type: 'button', onclick: close }, 'Cancel'), problem, h('span', { class: 'spacer' }),
+      old && full ? confirmButton('Remove', 'Take it off the list?', async () => {
+        await api(`/channels/entries/${old.id}`, { method: 'DELETE' });
+        await loadChannels(); await list.load(); done(null);
+      }, 'danger') : null));
+
+  /** The entry as the form has it. Fields it doesn't show stay as they were. */
+  function read() {
+    const freq = (el, unit, what) => {
+      const v = el.value.trim().replace(',', '.');
+      if (!v) return undefined;
+      if (!Number.isFinite(Number(v))) throw new Error(`${what} is a number, such as ${unit === 'MHz' ? '146.52' : '12.5'}.`);
+      return `${v} ${unit}`;
+    };
+    // The same frequency written another way is no change.
+    const kept = (was, now) => (was !== undefined && now !== undefined && toHz(was) === toHz(now) ? was : now);
+    if (kind === 'lockout') return { kind, start: kept(e.start, freq(f.start, 'MHz', 'From')), stop: kept(e.stop, freq(f.stop, 'MHz', 'To')), reason: f.reason.value };
+    const { kind: _k, freq: _f, output: _o, ...rest } = e;
+    const out = { ...rest, kind, name: f.name.value, notes: f.notes.value };
+    const main = kept(e.freq || e.output || (hz ? `${hz} Hz` : undefined), freq(f.freq, 'MHz', 'The frequency'));
+    const tone = f.tone.value.trim().replace(',', '.');
+    out.tone = tone ? Number(tone) : undefined;
+    if (Number.isNaN(out.tone)) throw new Error('The tone is a number of Hz, such as 100.0.');
+    if (full) {
+      out.mode = f.mode.value || undefined;
+      out.bandwidth = kept(e.bandwidth, freq(f.bandwidth, 'kHz', 'The bandwidth'));
+      out.deviation = kept(e.deviation, freq(f.deviation, 'kHz', 'The deviation'));
+      if (f.record.i.checked) { if (out.record === false) out.record = undefined; } else out.record = false;
+      out.priority = f.priority.i.checked;
+    }
+    if (kind === 'repeater') {
+      Object.assign(out, { output: main, call: f.call.value, location: f.location.value, dcs: f.dcs.value });
+      out.offset = kept(e.offset, freq(f.offset, 'MHz', 'The offset') || '0 Hz');
+      if (full) out.monitor_input = f.input.i.checked;
+      if (sites.some((s) => Number.isNaN(s.tone))) throw new Error('A tone is a number of Hz, or D and a DCS code.');
+      out.sites = sites.filter((s) => siteName(s) || s.tone || s.dcs);
+      if (out.sites.length) { out.tone = undefined; out.dcs = undefined; }
+    } else {
+      out.freq = main;
+      for (const k of ['offset', 'call', 'location', 'dcs', 'sites', 'monitor_input', 'source', 'modes']) delete out[k];
+    }
+    return out;
+  }
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    problem.textContent = '';
+    save.disabled = true;
+    try {
+      const entry = read();
+      const res = old
+        ? await api(`/channels/entries/${old.id}`, { method: 'PUT', body: { entry, version: old.version } })
+        : await api('/channels/entries', { method: 'POST', body: entry });
+      await loadChannels(); await list.load();
+      done(res.changes.length ? res.changes[0].after : entry);
+    } catch (ex) { problem.textContent = ex.message; save.disabled = false; }
+  };
+  return h('section', { class: 'panel nets-panel' }, h('div', { class: 'panel-body' }, form));
+}

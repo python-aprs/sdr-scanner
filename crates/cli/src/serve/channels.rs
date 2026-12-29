@@ -1,9 +1,10 @@
-//! Channel flags while running: the config's record and priority flags,
-//! with the lockout and priority overrides (web UI edits and spurs found)
-//! on top, and the channel list the web UI shows.
+//! The channels while running: the channel list from the settings database,
+//! which the config file fills the first time, its record and priority
+//! flags with the overrides (one-click edits and spurs found) on top, and
+//! the watched channels the web UI shows.
 
 use anyhow::{Context, Result};
-use scanner_core::config::{SlotOrigin, same_freq};
+use scanner_core::config::{Profile, Slot, SlotOrigin, same_freq};
 use scanner_core::detector::WatchedSlot;
 use scanner_core::scanner::{Output, Scanner};
 use scanner_core::units::Hz;
@@ -19,45 +20,91 @@ use std::sync::Arc;
 const LOCKOUT_HALF_HZ: f64 = 5e3;
 
 pub struct Channels {
-    /// The config file's flags for each watched slot: (freq, record,
+    /// What the channel list has the scanner watch.
+    plan: Vec<Slot>,
+    /// The channel list's flags for each watched slot: (freq, record,
     /// priority).
     base: Vec<(f64, bool, bool)>,
     overrides: Vec<Override>,
     pub settings: Arc<Settings>,
+    /// The band profile the list is for.
+    pub band: Arc<Profile>,
     /// What the web UI's channel list shows.
     pub list: ChannelsHandle,
 }
 
+/// The settings database of the recordings folder `out`.
+pub fn settings(out: &Path) -> Result<Settings> {
+    let path = out.join("settings.sqlite");
+    Settings::open(&path).with_context(|| format!("opening {}", path.display()))
+}
+
 impl Channels {
-    /// Open `out/settings.sqlite` and apply its overrides to `scanner`.
-    pub fn open(out: &Path, scanner: &mut Scanner) -> Result<Self> {
-        let path = out.join("settings.sqlite");
-        let settings =
-            Arc::new(Settings::open(&path).with_context(|| format!("opening {}", path.display()))?);
-        let c = Channels {
-            base: scanner
-                .detector()
-                .slots()
-                .iter()
-                .map(|w| (w.slot.freq, w.slot.record, w.slot.priority))
-                .collect(),
+    /// Open `out/settings.sqlite`, and load `band`'s channels, repeaters and
+    /// lockouts into it if it has no list for that profile yet.
+    pub fn open(out: &Path, band: Profile) -> Result<Self> {
+        std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+        let settings = Arc::new(settings(out)?);
+        let now = scanner_core::clock::now_ns();
+        let loaded = settings.load_channels(&band.name, band.lists(), now)?;
+        let list = settings.channels(&band.name)?;
+        match loaded {
+            Some(left_out) => {
+                eprintln!(
+                    "channel list: {} entries from the config file, edited on the Channels page from now on",
+                    list.len()
+                );
+                for e in left_out {
+                    eprintln!("warning: {e} is in the config file twice; kept the first");
+                }
+            }
+            None => eprintln!(
+                "channel list: {} entries from the database (`scanner config import` loads a file)",
+                list.len()
+            ),
+        }
+        let band = band.with_lists(list.into_iter().map(|l| l.entry).collect());
+        Ok(Channels {
+            plan: crate::plan_of(&band).slots,
+            base: Vec::new(),
             overrides: settings.overrides()?,
             settings,
+            band: Arc::new(band),
             list: Default::default(),
-        };
-        if !c.overrides.is_empty() {
-            c.apply(scanner, &mut Vec::new());
-            eprintln!(
-                "{} channel overrides from {}",
-                c.overrides.len(),
-                path.display()
-            );
-        }
-        c.publish(scanner);
-        Ok(c)
+        })
     }
 
-    /// Put the config's flags back, then the overrides on top. Recordings
+    pub fn plan(&self) -> &[Slot] {
+        &self.plan
+    }
+
+    /// Put the flags on a new scanner's slots.
+    pub fn start(&mut self, scanner: &mut Scanner) {
+        self.read_base(scanner);
+        if !self.overrides.is_empty() {
+            self.apply(scanner, &mut Vec::new());
+            eprintln!("{} channel overrides", self.overrides.len());
+        }
+        self.publish(scanner);
+    }
+
+    fn read_base(&mut self, scanner: &Scanner) {
+        let slots = scanner.detector().slots().iter();
+        self.base = slots
+            .map(|w| (w.slot.freq, w.slot.record, w.slot.priority))
+            .collect();
+    }
+
+    /// Watch `plan` from now on: the channel list was edited.
+    pub fn replan(&mut self, plan: Vec<Slot>, scanner: &mut Scanner, out: &mut Vec<Output>) {
+        scanner.replan(&plan, out);
+        self.plan = plan;
+        self.read_base(scanner);
+        self.apply(scanner, out);
+        self.publish(scanner);
+    }
+
+    /// Put the channel list's flags back, then the overrides on top. Recordings
     /// that become locked out end now (their outputs go into `out`).
     pub fn apply(&self, scanner: &mut Scanner, out: &mut Vec<Output>) {
         let mut ranges = Vec::new();

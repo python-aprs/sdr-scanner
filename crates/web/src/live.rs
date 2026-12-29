@@ -36,6 +36,7 @@ use axum::response::{IntoResponse, Response};
 use scanner_store::Stored;
 use scanner_store::index::PacketRow;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -69,7 +70,7 @@ pub struct ChannelInfo {
     /// For a repeater, the frequency of its other half (input or output)
     /// when that is watched too.
     pub pair_hz: Option<f64>,
-    /// Lockout or priority differs from the config file because of an edit
+    /// Lockout or priority differs from the channel list because of an edit
     /// (undo with `DELETE /api/v1/channels/{freq_hz}/override`).
     pub overridden: bool,
     /// Locked out automatically as a steady carrier, until an admin
@@ -297,6 +298,7 @@ async fn run(
                         let snap = s.status.read().map(|g| g.clone()).unwrap_or_default();
                         let mut v = serde_json::to_value(&snap).unwrap_or_default();
                         v["type"] = "status".into();
+                        v["channels_rev"] = s.channels_rev.load(Relaxed).into();
                         v["budget"] = serde_json::to_value(level).unwrap_or_default();
                         v
                     } else {

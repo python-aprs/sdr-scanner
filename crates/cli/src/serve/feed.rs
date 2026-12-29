@@ -114,7 +114,7 @@ pub struct Feed {
     over: Option<Over>,
     live: Vec<LiveAudio>,
     packets: Packets,
-    /// The profile's channels, for the node's channel where the scanner's
+    /// The listed channels, for the node's channel where the scanner's
     /// radio doesn't reach it (or there is none).
     plan: Vec<Slot>,
     /// Overs recorded.
@@ -163,6 +163,11 @@ impl Feed {
             plan,
             recorded: 0,
         }
+    }
+
+    /// The channel list was edited.
+    pub fn set_plan(&mut self, plan: &[Slot]) {
+        self.plan = plan.to_vec();
     }
 
     /// Handle what the node sent since the last call: pause or resume
