@@ -468,7 +468,7 @@ def select(
 def merge(reps: list[Repeater], log: list[str]) -> list[Repeater]:
     """One entry per output frequency. Same-frequency entries (a linked
     system with several sites, or the same machine in both lists, or reuse in
-    different areas) are combined into one slot, keeping every call/location.
+    different areas) are combined into one slot, named after the first.
     Each distinct call becomes one of the entry's `sites` with its own tone,
     so the scanner can tell from the tone it hears which repeater it was."""
     by_freq: dict[int, list[Repeater]] = {}
@@ -508,8 +508,8 @@ def merge(reps: list[Repeater], log: list[str]) -> list[Repeater]:
             first = Repeater(
                 output_mhz=first.output_mhz,
                 input_mhz=first.input_mhz,
-                call=" / ".join(dict.fromkeys(r.call for r in group if r.call)),
-                location=" / ".join(dict.fromkeys(r.location for r in group if r.location)),
+                call=site_list[0].call,
+                location=site_list[0].location,
                 source="+".join(dict.fromkeys(r.source for r in group)),
                 tone=site_list[0].tone if len(site_list) == 1 else None,
                 dcs=site_list[0].dcs if len(site_list) == 1 else None,
@@ -596,7 +596,9 @@ DECODED_MODES = {"dmr", "ysf", "dstar"}
 def to_toml(reps: list[Repeater], profile: str, digital_record: bool = False) -> str:
     out = []
     for r in reps:
-        name = f"{r.call} {r.location}".strip() if r.call else r.location or f"{r.output_mhz:.4f}"
+        # A call's linked sites are one entry: named after the first.
+        where = r.location.split(" / ")[0]
+        name = f"{r.call} {where}".strip() if r.call else where or f"{r.output_mhz:.4f}"
         if r.distance_km is not None:
             out.append(f"# {r.distance_km:.0f} km")
         for n in r.notes:

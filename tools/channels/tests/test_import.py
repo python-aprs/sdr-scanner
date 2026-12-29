@@ -74,7 +74,7 @@ def test_same_output_from_both_lists_is_merged():
     f = by_freq(run()[0])
     r = f[147.1]
     assert r.source == "WWARA+ORRC"
-    assert r.call == "W1AAA / K7EEE"
+    assert r.call == "W1AAA"
     assert "Vancouver, WA" in r.location
     assert any("shared output" in n for n in r.notes)
 

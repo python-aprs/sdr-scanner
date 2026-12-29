@@ -65,8 +65,12 @@ pub struct ChannelInfo {
     pub mode: String,
     pub bandwidth_hz: f64,
     pub priority: bool,
-    /// Shown on the spectrum but never recorded.
+    /// Shown on the spectrum but never opened.
     pub locked_out: bool,
+    /// False if it is only played live.
+    pub record: bool,
+    /// Each recording is transcribed.
+    pub transcribe: bool,
     /// For a repeater, the frequency of its other half (input or output)
     /// when that is watched too.
     pub pair_hz: Option<f64>,

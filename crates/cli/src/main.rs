@@ -517,7 +517,7 @@ pub fn plan_of(profile: &scanner_core::config::Profile) -> scanner_core::config:
     let ambe = plan
         .slots
         .iter()
-        .any(|s| matches!(s.mode, Mode::Dmr | Mode::Ysf | Mode::Dstar) && s.record);
+        .any(|s| matches!(s.mode, Mode::Dmr | Mode::Ysf | Mode::Dstar) && !s.locked_out);
     if ambe && !scanner_core::dmr::vocoder::available() {
         eprintln!(
             "note: no AMBE vocoder in this build: DMR, System Fusion and D-STAR calls are \
@@ -1443,7 +1443,7 @@ fn config_check(file: PathBuf, only: Option<String>, list_slots: bool) -> Result
             count(SlotOrigin::RepeaterOutput),
             count(SlotOrigin::RepeaterInput),
             count(SlotOrigin::Grid),
-            plan.slots.iter().filter(|s| !s.record).count(),
+            plan.slots.iter().filter(|s| s.locked_out).count(),
         );
         for o in &p.overload_sources {
             let slot = plan
@@ -1468,7 +1468,11 @@ fn config_check(file: PathBuf, only: Option<String>, list_slots: bool) -> Result
                     Hz(s.bandwidth).to_string(),
                     s.mode,
                     if s.priority { " priority" } else { "" },
-                    if s.record { "" } else { " no-record" },
+                    match (s.locked_out, s.record) {
+                        (true, _) => " locked out",
+                        (_, false) => " live only",
+                        _ => "",
+                    },
                     s.label()
                 );
                 for site in &s.sites {

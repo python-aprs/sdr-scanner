@@ -48,6 +48,9 @@ function sharing(x) {
   return sites.length && sites.every((s) => s.local) ? [own, ...sites] : sites;
 }
 
+/** What a frequency goes by: the first repeater on it, or its name. */
+const shownName = (x) => (sharing(x).length ? siteName(sharing(x)[0]) : x.name) || null;
+
 /** Loads the channel list, and again when someone changes it. */
 function channelList(changed) {
   const list = { entries: [], comments: {}, band: null, error: null };
@@ -124,7 +127,8 @@ function channelBadges(c, onAirNow) {
     onAirNow ? h('span', { class: 'badge live' }, 'On air') : null,
     c.priority ? h('span', { class: 'badge prio' }, 'Priority') : null,
     c.locked_out ? h('span', { class: 'badge lock' }, 'Locked out') : null,
-    c.record === false ? h('span', { class: 'badge', title: 'In the list, but not recorded' }, 'Not recorded') : null,
+    c.record === false ? h('span', { class: 'badge', title: 'Plays live, but isn’t recorded' }, 'Live only') : null,
+    c.transcribe ? h('span', { class: 'badge', title: 'Each recording is transcribed' }, 'Transcribed') : null,
     c.unwatched ? h('span', { class: 'badge', title: 'In the list, but the scanner isn’t watching it: it is in a range that is never recorded, or outside what the receiver covers' }, 'Not watched') : null,
     c.spur ? h('span', { class: 'badge', title: 'Locked out automatically: a carrier that stayed on with a steady level, like a birdie or a beacon. Reset or Remove to unlock.' }, 'Spur') : null,
     c.overridden && !c.spur ? h('span', { class: 'badge', title: 'Lock out or Priority was set with its button; Reset goes back to what the channel list says' }, 'Overridden') : null,
@@ -139,7 +143,7 @@ const activeChannels = () => new Set(((state.status && state.status.active) || [
 function unwatched(e, band) {
   const x = e.entry;
   return {
-    freq_hz: e.freq_hz, name: x.name || null, kind: x.kind === 'repeater' ? 'repeater_output' : 'channel', mode: x.mode || '',
+    freq_hz: e.freq_hz, name: shownName(x), kind: x.kind === 'repeater' ? 'repeater_output' : 'channel', mode: x.mode || '',
     bandwidth_hz: toHz(x.bandwidth || band.bandwidth), priority: !!x.priority, pair_hz: e.input_hz, unwatched: true,
   };
 }
@@ -221,8 +225,8 @@ function channelsPage(root) {
     h('td', { class: 'mono' }, can('recordings.view') ? h('a', { class: 'freq-link', href: `#/recordings?freq=${MHZ(c.freq_hz, 4)}`, title: 'Recordings on this channel' }, MHZ(c.freq_hz, 4)) : MHZ(c.freq_hz, 4)),
     h('td', { class: 'grow' }, h('a', { class: c.name ? 'ch-link' : 'ch-link muted', href: channelHref(c.freq_hz) }, c.name || 'Not identified'),
       said ? h('span', { class: 'badge', title: 'Comments' }, `${said} comment${said === 1 ? '' : 's'}`) : null,
-      // Repeaters sharing this frequency, told apart by tone.
-      c.sites ? h('ul', { class: 'sites' }, c.sites.map((st) =>
+      // The other repeaters on it, told apart by tone.
+      c.sites && c.sites.length > 1 ? h('ul', { class: 'sites' }, c.sites.slice(1).map((st) =>
         h('li', {}, h('span', { class: 'mono' }, st.tone || 'no tone'), ' ', st.name))) : null,
       notes ? h('div', { class: 'muted ch-notes-line' }, notes) : null),
     h('td', {}, kindLabel[c.kind] || ''),
@@ -307,7 +311,7 @@ const entryTitle = (e) => (e.kind === 'lockout' ? `${e.start}${e.stop ? ` to ${e
 const FIELD_NAMES = {
   kind: 'Type', name: 'Name', freq: 'Frequency', output: 'Output', offset: 'Offset', tone: 'Tone', dcs: 'DCS', sites: 'Repeaters sharing it',
   notes: 'Notes', call: 'Callsign', location: 'Location', monitor_input: 'Input watched', bandwidth: 'Bandwidth', deviation: 'Deviation',
-  mode: 'Mode', priority: 'Priority', record: 'Recorded', source: 'Source', repeaterbook: 'RepeaterBook listing', modes: 'Repeater’s modes', start: 'From', stop: 'To', reason: 'Reason',
+  mode: 'Mode', locked_out: 'Locked out', priority: 'Priority', record: 'Recorded', transcribe: 'Transcribed', source: 'Source', repeaterbook: 'RepeaterBook listing', modes: 'Repeater’s modes', start: 'From', stop: 'To', reason: 'Reason',
 };
 /** What a change changed, in words. */
 function changeText({ before, after }) {
@@ -322,7 +326,7 @@ function changeText({ before, after }) {
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
     .filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
   // What an entry leaves out goes by the usual: recorded, input watched.
-  const usual = { record: true, monitor_input: true, priority: false };
+  const usual = { record: true, monitor_input: true, priority: false, locked_out: false, transcribe: false };
   const val = (e, k) => (e[k] === undefined ? usual[k] : e[k]);
   return [h('strong', {}, entryTitle(after)), h('ul', { class: 'diff' }, keys.map((k) => h('li', {}, h('span', { class: 'muted' }, `${FIELD_NAMES[k] || k}: `),
     h('del', {}, say(val(before, k))), ' → ', h('ins', {}, say(val(after, k))))))];
@@ -368,7 +372,7 @@ function channelPage(root, asked) {
     if (stopped) return;
     const { c, hz, e } = here();
     const input = c.kind === 'repeater_input';
-    const title = c.name || (e && e.entry.name) || 'Not identified';
+    const title = c.name || (e && shownName(e.entry)) || 'Not identified';
     fill(head, h('div', { class: 'page-title ch-title' }, h('h1', {}, h('span', { class: 'mono' }, MHZ(hz, 4)), ' ', title, input ? ' (input)' : ''),
       canLabel() && list.band && formBox.hidden ? h('button', { type: 'button', class: 'icon-btn ch-edit', title: 'Edit this channel', 'aria-label': 'Edit this channel', onclick: openForm }, pencilIcon()) : null,
       helpLink('channels'),
@@ -381,21 +385,22 @@ function channelPage(root, asked) {
   function renderAbout() {
     const { c, hz, e } = here();
     const x = e ? e.entry : {};
+    const shared = sharing(x);
+    // The page is named after the first repeater, and starts with it.
+    const first = shared[0] || x;
     const facts = [
       kindLabel[c.kind] || (c.kind === 'none' ? 'Between the frequencies the scanner watches' : null),
       c.mode ? (modeLabel[c.mode] || c.mode.toUpperCase()) : null, c.bandwidth_hz ? kHz(c.bandwidth_hz) : null,
-      x.tone ? `tone ${Number(x.tone).toFixed(1)}` : null, x.dcs ? `DCS ${x.dcs}` : null,
-      x.call && !(x.name || '').includes(x.call) ? x.call : null, x.location && !(x.name || '').includes(x.location) ? x.location : null,
+      first.tone ? `tone ${Number(first.tone).toFixed(1)}` : null, first.dcs ? `DCS ${first.dcs}` : null,
+      !shared.length && x.call && !(x.name || '').includes(x.call) ? x.call : null, !shared.length && x.location && !(x.name || '').includes(x.location) ? x.location : null,
       x.modes && x.modes.length ? `modes ${x.modes.join(', ')}` : null, x.source && !fromRepeaterBook(x) ? `from ${x.source}` : null,
     ].filter(Boolean).join(' · ');
-    const shared = sharing(x);
     const book = fromRepeaterBook(x);
     fill(about,
       h('p', { class: 'net-facts' }, facts, c.pair_hz ? [' · ', h('a', { href: channelHref(c.pair_hz) }, `${c.kind === 'repeater_output' ? 'input' : 'output'} ${MHZ(c.pair_hz, 4)}`)] : null),
-      shared.length ? h('ul', { class: 'sites net-facts' }, shared.map((s) => h('li', {}, h('span', { class: 'mono' }, s.tone ? Number(s.tone).toFixed(1) : s.dcs ? `D${s.dcs}` : 'no tone'), ' ', siteName(s),
+      shared.length > 1 ? h('ul', { class: 'sites net-facts' }, shared.slice(1).map((s) => h('li', {}, h('span', { class: 'mono' }, s.tone ? Number(s.tone).toFixed(1) : s.dcs ? `D${s.dcs}` : 'no tone'), ' ', siteName(s),
         s.repeaterbook || (book && !s.local) ? [' · ', outLink(repeaterBookUrl(s.repeaterbook, s.call), 'RepeaterBook ↗')] : null))) : null,
-      book || x.repeaterbook ? h('p', { class: 'net-facts' }, shared.length ? h('span', { class: 'muted' }, 'Data courtesy of RepeaterBook.com')
-        : outLink(repeaterBookUrl(x.repeaterbook, x.call), 'Data courtesy of RepeaterBook.com ↗')) : null,
+      book || first.repeaterbook ? h('p', { class: 'net-facts' }, outLink(repeaterBookUrl(first.repeaterbook, first.call), 'Data courtesy of RepeaterBook.com ↗')) : null,
       x.notes ? h('p', { class: 'ch-notes' }, x.notes) : null,
       e && e.updated_by && signedIn() ? h('p', { class: 'muted net-facts' }, `Last changed by ${e.updated_by}, ${dateTimeFmt.format(new Date(e.updated_ms))}`) : null,
       list.error ? h('p', { class: 'error' }, list.error.message) : null);
@@ -470,8 +475,13 @@ function entryForm(list, old, hz, close, done) {
   const text = (v, attrs) => h('input', { type: 'text', value: v === undefined || v === null ? '' : v, ...attrs });
   const mhz = (v, attrs) => text(inUnit(v, 'mhz'), { inputmode: 'decimal', class: 'mono', ...attrs });
   const khz = (v, attrs) => text(inUnit(v, 'khz'), { inputmode: 'decimal', class: 'mono', ...attrs });
-  const check = (on, label) => { const i = h('input', { type: 'checkbox', checked: on }); return { i, el: h('label', { class: 'check' }, i, label) }; };
+  const check = (on, label, title) => { const i = h('input', { type: 'checkbox', checked: on }); return { i, el: h('label', { class: 'check', title: title || null }, i, label) }; };
   const b = list.band;
+  // Lock out and Priority can also have been set with their buttons, which
+  // win: the form shows what holds, and changing it here takes over.
+  const freqHz = e.output || e.freq ? toHz(e.output || e.freq) : hz;
+  const now = state.channels.find((c) => freqHz && c.overridden && c.kind !== 'lockout' && Math.abs(c.freq_hz - freqHz) < 2);
+  const was = { locked_out: now ? now.locked_out : !!e.locked_out, priority: now ? now.priority : !!e.priority };
 
   const f = {
     name: text(e.name, { maxlength: 80 }),
@@ -487,22 +497,38 @@ function entryForm(list, old, hz, close, done) {
       e.mode && !ENTRY_MODES.some(([v]) => v === e.mode) ? h('option', { value: e.mode, selected: true }, e.mode.toUpperCase()) : null),
     bandwidth: khz(e.bandwidth, { placeholder: inUnit(b.bandwidth, 'khz') }),
     deviation: khz(e.deviation, { placeholder: inUnit(b.deviation, 'khz') }),
-    record: check(e.record !== false, 'Record it'),
-    priority: check(!!e.priority, 'Priority: opens even when the scanner is at its limit'),
-    input: check(e.monitor_input !== false, 'Watch the input too'),
+    lock: check(was.locked_out, 'Lock out', 'Never opened, for everyone'),
+    priority: check(was.priority, 'Priority', 'Opens even when the scanner is at its limit'),
+    record: check(e.record !== false, 'Record', 'Without it, only plays live'),
+    transcribe: check(!!e.transcribe, 'Transcribe', 'Speech to text of each recording. Costs money'),
+    input: check(e.monitor_input !== false, 'Watch input'),
     start: mhz(e.start, { required: true }),
     stop: mhz(e.stop, { placeholder: 'only that frequency' }),
     reason: text(e.reason, { maxlength: 160 }),
   };
   f.notes.value = e.notes || '';
+  // Each step only matters if the ones before let a signal through.
+  const steps = () => {
+    const out = f.lock.i.checked;
+    f.priority.i.disabled = out;
+    f.record.i.disabled = out;
+    f.transcribe.i.disabled = out || !f.record.i.checked || (!canTranscribe() && !e.transcribe);
+  };
+  f.lock.i.onchange = steps; f.record.i.onchange = steps;
+  steps();
   const field = (label, el, cls) => h('label', { class: cls || null }, label, el);
 
   // Repeaters that share the output, told apart by their tones.
   let sites = (e.sites || []).map((s) => ({ ...s }));
   const sitesBox = h('div', { class: 'wide site-rows' });
   const plainTone = h('div', { class: 'wide pair' }, field('CTCSS tone (Hz)', f.tone), field('DCS code', f.dcs));
+  // With several, each has its name in its own row.
+  const whose = [field('Name', f.name, 'wide'), field('Callsign', f.call), field('Location', f.location)];
+  const offset = h('div', { class: 'offset' }, field('Offset (MHz)', f.offset), f.input.el);
   function drawSites() {
     plainTone.hidden = book || sites.length > 0;
+    whose.forEach((el) => { el.hidden = kind === 'repeater' && sites.length > 0; });
+    f.name.required = kind === 'repeater' && !sites.length;
     fill(sitesBox,
       sites.length ? h('div', { class: 'muted' }, 'Repeaters on this output. A recording is named after the one whose tone it carried.') : null,
       book && sites.length && sites.every((s) => s.local) ? h('div', { class: 'site-row' }, h('span', {}, e.name), h('span', { class: 'mono' }, e.tone || (e.dcs ? `D${e.dcs}` : ''))) : null,
@@ -540,8 +566,8 @@ function entryForm(list, old, hz, close, done) {
   const fields = h('div', { class: 'wide net-form' });
   const kinds = h('div', { class: 'wide chips' });
   const radio = () => [
-    h('fieldset', { class: 'wide' }, h('legend', {}, 'What the scanner does with it'),
-      h('div', { class: 'ch-checks' }, f.record.el, f.priority.el, kind === 'repeater' ? f.input.el : null)),
+    h('fieldset', { class: 'wide' }, h('legend', {}, 'Processing'),
+      h('div', { class: 'ch-checks' }, f.lock.el, f.priority.el, f.record.el, f.transcribe.el)),
     field('Mode', f.mode, 'wide'), field('Bandwidth (kHz)', f.bandwidth), field('Deviation (kHz)', f.deviation),
   ];
   function draw() {
@@ -549,16 +575,17 @@ function entryForm(list, old, hz, close, done) {
     const offer = !full || book ? [] : old ? (kind === 'lockout' ? [] : ['channel', 'repeater']) : hz ? ['channel', 'repeater'] : ['channel', 'repeater', 'lockout'];
     kinds.hidden = !offer.length;
     fill(kinds, offer.map((k) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === kind), onclick: () => { kind = k; draw(); } }, ENTRY_KINDS[k])));
-    f.name.required = kind === 'repeater';
+    drawSites();
     if (book) {
-      fill(fields, sitesBox, sites.some((s) => !s.local) ? null : field('RepeaterBook listing', f.listing, 'wide'), field('Notes', f.notes, 'wide'), full ? radio() : null);
+      f.offset.disabled = true;
+      fill(fields, full ? offset : null, sitesBox, sites.some((s) => !s.local) ? null : field('RepeaterBook listing', f.listing, 'wide'), field('Notes', f.notes, 'wide'), full ? radio() : null);
     } else if (kind === 'lockout') {
       fill(fields, field('From (MHz)', f.start), field('To (MHz)', f.stop), field('Reason', f.reason, 'wide'));
     } else if (kind === 'repeater') {
-      fill(fields, field('Name', f.name, 'wide'), full ? [field('Output (MHz)', f.freq), field('Offset (MHz)', f.offset)] : null,
-        field('Callsign', f.call), field('Location', f.location), plainTone, sitesBox, field('Notes', f.notes, 'wide'), full ? radio() : null);
+      fill(fields, whose[0], full ? [field('Output (MHz)', f.freq), offset] : null,
+        whose[1], whose[2], plainTone, sitesBox, field('Notes', f.notes, 'wide'), full ? radio() : null);
     } else {
-      fill(fields, field('Name', f.name, 'wide'), field('Frequency (MHz)', f.freq), field('CTCSS tone (Hz)', f.tone), field('Notes', f.notes, 'wide'), full ? radio() : null);
+      fill(fields, whose[0], field('Frequency (MHz)', f.freq), field('CTCSS tone (Hz)', f.tone), field('Notes', f.notes, 'wide'), full ? radio() : null);
     }
   }
   draw();
@@ -571,6 +598,8 @@ function entryForm(list, old, hz, close, done) {
         await api(`/channels/entries/${old.id}`, { method: 'DELETE' });
         await loadChannels(); await list.load(); done(null);
       }, 'danger') : null));
+
+  const flagsChanged = () => full && kind !== 'lockout' && (f.lock.i.checked !== was.locked_out || f.priority.i.checked !== was.priority);
 
   /** The entry as the form has it. Fields it doesn't show stay as they were. */
   function read() {
@@ -594,7 +623,8 @@ function entryForm(list, old, hz, close, done) {
       out.bandwidth = kept(e.bandwidth, freq(f.bandwidth, 'kHz', 'The bandwidth'));
       out.deviation = kept(e.deviation, freq(f.deviation, 'kHz', 'The deviation'));
       if (f.record.i.checked) { if (out.record === false) out.record = undefined; } else out.record = false;
-      out.priority = f.priority.i.checked;
+      out.transcribe = f.transcribe.i.checked;
+      if (flagsChanged()) { out.locked_out = f.lock.i.checked; out.priority = f.priority.i.checked; }
     }
     if (book) {
       if (sites.some((s) => Number.isNaN(s.tone))) throw new Error('A tone is a number of Hz, or D and a DCS code.');
@@ -606,7 +636,7 @@ function entryForm(list, old, hz, close, done) {
       if (full) out.monitor_input = f.input.i.checked;
       if (sites.some((s) => Number.isNaN(s.tone))) throw new Error('A tone is a number of Hz, or D and a DCS code.');
       out.sites = sites.filter((s) => siteName(s) || s.tone || s.dcs);
-      if (out.sites.length) { out.tone = undefined; out.dcs = undefined; }
+      if (out.sites.length) { out.name = siteName(out.sites[0]); out.tone = undefined; out.dcs = undefined; }
     } else {
       out.freq = main;
       for (const k of ['offset', 'call', 'location', 'dcs', 'sites', 'monitor_input', 'source', 'modes', 'repeaterbook']) delete out[k];
@@ -622,6 +652,7 @@ function entryForm(list, old, hz, close, done) {
       const res = old
         ? await api(`/channels/entries/${old.id}`, { method: 'PUT', body: { entry, version: old.version } })
         : await api('/channels/entries', { method: 'POST', body: entry });
+      if (now && flagsChanged()) await resetChannel(now.freq_hz);
       await loadChannels(); await list.load();
       done(res.changes.length ? res.changes[0].after : entry);
     } catch (ex) { problem.textContent = ex.message; save.disabled = false; }

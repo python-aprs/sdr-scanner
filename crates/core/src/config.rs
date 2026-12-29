@@ -130,8 +130,16 @@ pub struct ChannelEntry {
     pub mode: Option<Mode>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub priority: bool,
+    /// Never opened: not decoded, played or recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked_out: bool,
+    /// False only plays it live. Defaults to true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<bool>,
+    /// Have every recording on it transcribed (speech to text), which costs
+    /// money.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub transcribe: bool,
     /// CTCSS tone in Hz the channel is known to use, informational for now
     /// (compare with the tone tagged on each recording).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,8 +167,8 @@ pub struct RepeaterEntry {
     /// For an output shared by several repeaters (frequency reuse, or a
     /// linked system whose sites use different tones): each repeater with
     /// its tone. A recording on the slot whose tone matches one site's is
-    /// named after that site; with no tone, or one no site lists, it keeps
-    /// the entry's `name`.
+    /// named after that site; the slot itself, and a recording with no tone
+    /// or one no site lists, is named after the first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<RepeaterSite>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -173,10 +181,15 @@ pub struct RepeaterEntry {
     pub mode: Option<Mode>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub priority: bool,
-    /// Defaults to true. Importers set false for digital-only repeaters
-    /// until their decoder exists.
+    /// See [`ChannelEntry::locked_out`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked_out: bool,
+    /// See [`ChannelEntry::record`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<bool>,
+    /// See [`ChannelEntry::transcribe`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub transcribe: bool,
     /// Informational fields carried through from coordinator lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
@@ -219,15 +232,6 @@ impl RepeaterEntry {
             );
         }
         sites
-    }
-
-    /// Its name, with the repeaters added here.
-    fn full_name(&self) -> String {
-        let local = self.sites.iter().filter(|s| s.local);
-        std::iter::once(self.name.clone())
-            .chain(local.filter_map(RepeaterSite::label))
-            .collect::<Vec<_>>()
-            .join(" / ")
     }
 
     /// Why its tones or sites make no sense, if they don't.
@@ -837,7 +841,9 @@ impl Profile {
             deviation: self.deviation.0,
             mode,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
@@ -882,7 +888,9 @@ impl Profile {
                     deviation: c.deviation.unwrap_or(self.deviation).0,
                     mode,
                     priority: c.priority,
+                    locked_out: c.locked_out,
                     record: c.record.unwrap_or(true),
+                    transcribe: c.transcribe,
                     name: c.name.clone(),
                     origin: SlotOrigin::Listed,
                     pair: None,
@@ -906,8 +914,13 @@ impl Profile {
                 deviation: r.deviation.unwrap_or(self.deviation).0,
                 mode,
                 priority: r.priority,
+                locked_out: r.locked_out,
                 record: r.record.unwrap_or(true),
-                name: Some(r.full_name()),
+                transcribe: r.transcribe,
+                name: sharing
+                    .first()
+                    .and_then(RepeaterSite::label)
+                    .or_else(|| Some(r.name.clone())),
                 origin: SlotOrigin::RepeaterOutput,
                 pair: r.monitor_input.then_some(r.output.0 + r.offset.0),
                 sites: sharing
@@ -960,7 +973,9 @@ impl Profile {
                     deviation: self.deviation.0,
                     mode,
                     priority: false,
+                    locked_out: false,
                     record: true,
+                    transcribe: false,
                     name: o.name.clone(),
                     origin: SlotOrigin::Listed,
                     pair: None,
@@ -1044,7 +1059,7 @@ impl Profile {
                     None => (s.freq - l.start.0).abs() <= s.bandwidth / 2.0,
                 };
                 if hit {
-                    s.record = false;
+                    s.locked_out = true;
                 }
             }
         }
@@ -1082,8 +1097,12 @@ pub struct Slot {
     pub deviation: f64,
     pub mode: Mode,
     pub priority: bool,
-    /// False for locked-out slots: shown on the spectrum, never recorded.
+    /// Shown on the spectrum, but never opened.
+    pub locked_out: bool,
+    /// False only plays it live.
     pub record: bool,
+    /// Have its recordings transcribed.
+    pub transcribe: bool,
     pub name: Option<String>,
     pub origin: SlotOrigin,
     /// For a repeater with its input monitored too: the other half's
@@ -1140,7 +1159,9 @@ impl Slot {
         let radio = |s: &Slot| Slot {
             freq: 0.0,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             name: None,
             pair: None,
             sites: Vec::new(),
@@ -1150,24 +1171,17 @@ impl Slot {
     }
 
     /// The channel name for a transmission on this slot that carried
-    /// `tone`. On a slot shared by several repeaters, the sites whose tone
-    /// matches (usually one; several when linked sites share a tone);
-    /// with no tone heard, or one no site lists, the slot's own name,
-    /// which names them all.
+    /// `tone`. On a slot shared by several repeaters, the first site whose
+    /// tone matches; with no tone heard, or one no site lists, the slot's
+    /// own name, which is its first site's.
     pub fn name_for(&self, tone: Option<&Tone>) -> Option<String> {
-        let matched: Vec<&str> = match tone {
-            Some(t) => self
-                .sites
-                .iter()
-                .filter(|s| s.tone.as_ref().is_some_and(|l| tone_matches(t, l)))
-                .map(|s| s.name.as_str())
-                .collect(),
-            None => Vec::new(),
+        let heard = |s: &&SlotSite| {
+            let listed = s.tone.as_ref();
+            tone.is_some_and(|t| listed.is_some_and(|l| tone_matches(t, l)))
         };
-        if matched.is_empty() || matched.len() == self.sites.len() {
-            self.name.clone()
-        } else {
-            Some(matched.join(" / "))
+        match self.sites.iter().find(heard) {
+            Some(s) => Some(s.name.clone()),
+            None => self.name.clone(),
         }
     }
 
@@ -1381,9 +1395,9 @@ deviation = "2.5 kHz"
     #[test]
     fn lockout_range_disables_recording() {
         let p = plan("2m-25k");
-        assert!(!slot_at(&p, 144.1e6).record);
-        assert!(!slot_at(&p, 144.3e6).record);
-        assert!(slot_at(&p, 144.325e6).record);
+        assert!(slot_at(&p, 144.1e6).locked_out);
+        assert!(slot_at(&p, 144.3e6).locked_out);
+        assert!(!slot_at(&p, 144.325e6).locked_out);
     }
 
     #[test]
@@ -1582,7 +1596,7 @@ sites = [
             .unwrap()
             .channel_plan();
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
-        let all = Some("NM7R / W7LT Meglar Mtn, WA / Portland, OR".to_string());
+        let first = Some("NM7R Meglar Mtn, WA".to_string());
         // The input slot (users keying up with the tone) resolves the same way.
         for f in [147.18e6, 147.78e6] {
             let s = slot_at(&p, f);
@@ -1596,11 +1610,8 @@ sites = [
                 name(Some(Tone::Ctcss(82.5))).as_deref(),
                 Some("NM7R Meglar Mtn, WA")
             );
-            // Linked sites sharing a tone stay together.
-            assert_eq!(
-                name(Some(Tone::Ctcss(100.0))).as_deref(),
-                Some("Linked A / Linked B")
-            );
+            // Of linked sites sharing a tone, the first.
+            assert_eq!(name(Some(Tone::Ctcss(100.0))).as_deref(), Some("Linked A"));
             // Either DCS polarity.
             let d = |inverted| {
                 Some(Tone::Dcs {
@@ -1610,15 +1621,15 @@ sites = [
             };
             assert_eq!(name(d(true)).as_deref(), Some("Digital"));
             assert_eq!(name(d(false)).as_deref(), Some("Digital"));
-            // No tone, or one nobody lists: still every candidate.
-            assert_eq!(name(None), all);
-            assert_eq!(name(Some(Tone::Ctcss(123.0))), all);
+            // No tone, or one nobody lists: the first.
+            assert_eq!(name(None), first);
+            assert_eq!(name(Some(Tone::Ctcss(123.0))), first);
             assert_eq!(
                 name(Some(Tone::Dcs {
                     code: 0o754,
                     inverted: false
                 })),
-                all
+                first
             );
         }
         // A site's own output tone is what the output carries; the input
@@ -1627,15 +1638,15 @@ sites = [
         let inp = slot_at(&p, 147.78e6);
         let named = |s: &Slot, f: f32| s.name_for(Some(&Tone::Ctcss(f)));
         assert_eq!(named(out, 156.7).as_deref(), Some("Out differs"));
-        assert_eq!(named(out, 88.5), all);
+        assert_eq!(named(out, 88.5), first);
         assert_eq!(named(inp, 88.5).as_deref(), Some("Out differs"));
-        assert_eq!(named(inp, 156.7), all);
+        assert_eq!(named(inp, 156.7), first);
         // A slot with no sites is just its name.
         let plain = Slot {
             sites: Vec::new(),
             ..slot_at(&p, 147.18e6).clone()
         };
-        assert_eq!(plain.name_for(Some(&Tone::Ctcss(103.5))), all);
+        assert_eq!(plain.name_for(Some(&Tone::Ctcss(103.5))), first);
     }
 
     #[test]

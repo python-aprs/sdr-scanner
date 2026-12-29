@@ -691,6 +691,8 @@ async fn qsos_group_the_list_a_window_at_a_time() {
         bandwidth_hz: 12_500.0,
         priority: false,
         locked_out: false,
+        record: true,
+        transcribe: false,
         pair_hz: Some(146.52e6),
         overridden: false,
         spur: false,
@@ -1308,6 +1310,8 @@ async fn channels_and_session_report_what_the_ui_needs() {
         bandwidth_hz: 16e3,
         priority: true,
         locked_out: false,
+        record: true,
+        transcribe: false,
         pair_hz: None,
         overridden: false,
         spur: false,
@@ -1363,6 +1367,8 @@ async fn channel_edits_need_admin_persist_and_reach_the_scanner() {
         bandwidth_hz: 16e3,
         priority: false,
         locked_out: false,
+        record: true,
+        transcribe: false,
         pair_hz: None,
         overridden: false,
         spur: false,
@@ -3195,9 +3201,28 @@ async fn a_repeater_from_repeaterbook_takes_only_additions() {
     assert_eq!(r.status, StatusCode::OK);
     let plan = told.lock().unwrap().last().unwrap().clone();
     let slot = plan.iter().find(|s| s.freq == 147.18e6).unwrap();
-    assert_eq!(slot.name.as_deref(), Some("W7LT Clackamas / NM7R Megler"));
+    assert_eq!(slot.name.as_deref(), Some("W7LT Clackamas"));
     let names: Vec<_> = slot.sites.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["W7LT Clackamas", "NM7R Megler"]);
+}
+
+#[tokio::test]
+async fn transcribing_a_channel_takes_the_permission_to_ask_for_it() {
+    let (_dir, state, _, told) = with_a_list(CLOSED);
+    let edit = [perm::CHANNELS_VIEW, perm::CHANNELS_EDIT];
+    let ed = Me::new(&state, "ed", &edit);
+    let all = [edit[0], edit[1], perm::TRANSCRIPTS_REQUEST];
+    let ann = Me::new(&state, "ann", &all);
+    let new = serde_json::json!({"kind": "channel", "freq": "146.58 MHz", "transcribe": true});
+    let r = ed.ask("POST", "entries", new.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(ann.ask("POST", "entries", new).await.status, StatusCode::OK);
+    // On already, others may edit the rest, and turn it off.
+    let quiet = serde_json::json!({"record": false, "locked_out": true});
+    assert_eq!(ed.edit(146_580_000, quiet).await.status, StatusCode::OK);
+    let plan = told.lock().unwrap().last().unwrap().clone();
+    let slot = plan.iter().find(|s| s.freq == 146.58e6).unwrap();
+    assert!(slot.locked_out && !slot.record && slot.transcribe);
 }
 
 #[tokio::test]

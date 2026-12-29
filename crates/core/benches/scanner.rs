@@ -143,7 +143,9 @@ fn plan() -> Vec<Slot> {
                 deviation: 5e3,
                 mode: if afsk { Mode::Afsk1200 } else { Mode::Nbfm },
                 priority: false,
+                locked_out: false,
                 record: true,
+                transcribe: false,
                 name: None,
                 origin: if afsk {
                     SlotOrigin::Listed
@@ -162,7 +164,9 @@ fn plan() -> Vec<Slot> {
             deviation: 0.0,
             mode: Mode::Ft8,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,

@@ -91,7 +91,7 @@ impl Channels {
     fn read_base(&mut self, scanner: &Scanner) {
         let slots = scanner.detector().slots().iter();
         self.base = slots
-            .map(|w| (w.slot.freq, w.slot.record, w.slot.priority))
+            .map(|w| (w.slot.freq, w.slot.locked_out, w.slot.priority))
             .collect();
     }
 
@@ -108,14 +108,14 @@ impl Channels {
     /// that become locked out end now (their outputs go into `out`).
     pub fn apply(&self, scanner: &mut Scanner, out: &mut Vec<Output>) {
         let mut ranges = Vec::new();
-        for &(freq, record, priority) in &self.base {
+        for &(freq, locked_out, priority) in &self.base {
             let o = self
                 .overrides
                 .iter()
                 .find(|o| same_freq(o.freq_hz as f64, freq));
-            let record = o.and_then(|o| o.locked_out).map_or(record, |l| !l);
+            let locked_out = o.and_then(|o| o.locked_out).unwrap_or(locked_out);
             let priority = o.and_then(|o| o.priority).unwrap_or(priority);
-            scanner.set_slot_flags(freq, record, priority, out);
+            scanner.set_slot_flags(freq, locked_out, priority, out);
         }
         for o in &self.overrides {
             let freq = o.freq_hz as f64;
@@ -191,7 +191,9 @@ fn channel_list(slots: &[WatchedSlot], overrides: &[Override]) -> Vec<ChannelInf
                 mode: s.mode.as_str().into(),
                 bandwidth_hz: s.bandwidth,
                 priority: s.priority,
-                locked_out: !s.record,
+                locked_out: s.locked_out,
+                record: s.record,
+                transcribe: s.transcribe,
                 pair_hz: s.pair.filter(|&f| watched(f)),
                 overridden: overridden(s.freq).is_some(),
                 spur: overrides
@@ -219,6 +221,8 @@ fn channel_list(slots: &[WatchedSlot], overrides: &[Override]) -> Vec<ChannelInf
                     bandwidth_hz: 2.0 * LOCKOUT_HALF_HZ,
                     priority: false,
                     locked_out: true,
+                    record: true,
+                    transcribe: false,
                     pair_hz: None,
                     overridden: true,
                     spur: o.updated_by == SPUR_DETECTOR,

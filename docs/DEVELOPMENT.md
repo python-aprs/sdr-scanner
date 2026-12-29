@@ -61,13 +61,13 @@ The tone also picks the repeater on an output several repeaters share. A
 `[[repeaters]]` entry can list `sites = [{ call, location, tone | dcs }, ...]`
 (plus `tone_out`/`dcs_out` where a site transmits a different tone than it
 takes: output recordings match on that, input recordings on the access tone);
-the slot (output and input) keeps the entry's combined `name`, and a
-recording on it whose tone matches one site's (CTCSS within 1 Hz, DCS by
-code in either polarity) has its `channel` set to that site's name, or to
-the matching sites joined with ` / ` when linked sites share a tone. No
-tone, or one no site lists, leaves the combined name: the recording could
-be any of them. The channel list (`/api/v1/channels`) carries `sites` and
-the Channels page shows each with its tone. `scanner config retag <config>
+the slot (output and input) is named after the first, and a recording on it
+whose tone matches one site's (CTCSS within 1 Hz, DCS by code in either
+polarity) has its `channel` set to that site's name. No tone, or one no site
+lists, leaves the first's name. While a transmission is on the air the live
+status carries the name of the site as soon as its tone is heard. The channel
+list (`/api/v1/channels`) carries `sites`, and the Channels page shows the
+others under the first. `scanner config retag <config>
 <recordings folder>` (`-n` to preview) renames recordings already in the
 index to the current names, by the same rule, from the recordings folder's
 channel list or, where it has none, the file's. The Channels page does this
@@ -114,6 +114,14 @@ migration, only a place in the form (`entryForm` in `11-channels.js`) and, if
 it changes nothing about what is recorded, in `clear_labels`. An edit reaches
 the running scanner as `Control::Plan`: `Scanner::replan` leaves alone the
 channels, and the recordings being made on them, that the edit doesn't touch.
+
+What happens to a signal on a channel is up to four settings of its entry, in
+this order: `locked_out` (never opened), `priority` (opened even over the
+limit), `record` (false only plays it live) and `transcribe` (speech to text
+of each recording, see `transcribe.rs`; switching it on takes
+`transcripts.request` too). The Lock out and Priority buttons override the
+first two; changing them in the form saves them to the entry and takes the
+override off.
 
 `overload_sources` (a profile list of `freq` and optional `name`) names
 transmitters close enough to overload the radio, such as a repeater on the

@@ -252,7 +252,7 @@ impl Feed {
                 muting: false,
                 open: false,
                 live: false,
-                record: slot.record && !scanner.is_locked_out(freq),
+                record: !slot.locked_out && !scanner.is_locked_out(freq),
             }
         });
         // Packets come out whether or not the channel is recorded, as on an
@@ -421,7 +421,9 @@ fn slot(scanner: &Scanner, plan: &[Slot], freq: f64) -> Slot {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,
@@ -508,7 +510,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             name: Some("Node".into()),
             origin: SlotOrigin::Listed,
             pair: None,
@@ -610,7 +614,7 @@ mod tests {
         send(&tx, 0, 0);
         f.run(&mut s, 0.3, false, &mut out);
         assert!(out.is_empty());
-        s.set_slot_flags(FREQ, false, false, &mut out);
+        s.set_slot_flags(FREQ, true, false, &mut out);
         send(&tx, TRANSMITTING, 8000);
         f.run(&mut s, 0.3, false, &mut out);
         assert!(out.is_empty() && f.active().is_none());

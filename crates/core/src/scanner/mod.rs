@@ -359,8 +359,9 @@ impl Scanner {
     /// Transmissions being recorded now: (frequency, current SNR dB,
     /// seconds since the transmission started, mode). The mode is the one
     /// the transmission has shown itself to be (an NBFM slot that found a
-    /// digital call), else its slot's.
-    pub fn active(&self) -> Vec<(f64, f32, f64, Mode)> {
+    /// digital call), else its slot's. Where several repeaters share the
+    /// channel, last the name of the one whose tone it carries, once heard.
+    pub fn active(&self) -> Vec<(f64, f32, f64, Mode, Option<String>)> {
         let now = self.stats.samples as f64 / self.bank.params().sample_rate;
         self.chains
             .iter()
@@ -370,6 +371,7 @@ impl Scanner {
                     self.detector.snr_db(c.slot),
                     now - c.audio_t0 as f64 / self.bank.params().sample_rate,
                     c.demod.detected().unwrap_or(c.tuned.mode),
+                    c.heard_name(),
                 )
             })
             .collect()
@@ -590,21 +592,21 @@ impl Scanner {
         self.history.clear();
     }
 
-    /// Set the record and priority flags of the watched slot at `freq` (Hz,
-    /// within 1 Hz). A recording in progress on a slot that stops being
-    /// recorded is closed now. Returns false if no watched slot is there.
+    /// Set the lockout and priority flags of the watched slot at `freq` (Hz,
+    /// within 1 Hz). A recording in progress on a slot that is locked out
+    /// is closed now. Returns false if no watched slot is there.
     pub fn set_slot_flags(
         &mut self,
         freq: f64,
-        record: bool,
+        locked_out: bool,
         priority: bool,
         out: &mut Vec<Output>,
     ) -> bool {
         let Some(i) = self.detector.slot_at(freq) else {
             return false;
         };
-        self.detector.set_flags(i, record, priority);
-        if !record {
+        self.detector.set_flags(i, locked_out, priority);
+        if locked_out {
             self.close_where(|c| c.slot == i, out);
         }
         true
@@ -646,6 +648,7 @@ impl Scanner {
             let s = &slots[c.slot].slot;
             c.tuned.priority = s.priority;
             c.tuned.pair = s.pair;
+            c.tuned.transcribe = s.transcribe;
             if c.tuned.name != s.name || c.tuned.sites != s.sites {
                 c.tuned.name = s.name.clone();
                 c.tuned.sites = s.sites.clone();
@@ -716,10 +719,10 @@ impl Scanner {
         for i in 0..self.ft8.len() {
             let m = &mut self.ft8[i];
             // A locked-out FT8 channel costs nothing: not even demodulated.
-            if self.detector.slots()[m.slot].slot.record {
-                m.process(block, &self.clock);
-            } else {
+            if self.detector.slots()[m.slot].slot.locked_out {
                 m.pause();
+            } else {
+                m.process(block, &self.clock);
             }
             let slots = m.take();
             self.emit_ft8(i, slots, out);
@@ -915,7 +918,7 @@ impl Scanner {
                     return;
                 }
                 self.stats.opened += 1;
-                if !ws.slot.record || !demod::supports(ws.slot.mode) {
+                if ws.slot.locked_out || !demod::supports(ws.slot.mode) {
                     self.stats.not_recorded += 1;
                     return;
                 }
@@ -1219,7 +1222,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
@@ -1598,7 +1603,7 @@ mod tests {
     fn locked_out_slot_is_not_recorded() {
         let x = scene(2.0, &[(100e3, 1000.0, 0.3, 1.5)]);
         let mut s = slot(100e3);
-        s.record = false;
+        s.locked_out = true;
         let (out, stats) = collect(&x, &[s], ScannerConfig::default());
         assert!(out.is_empty());
         assert_eq!(stats.not_recorded, 1);
@@ -1645,8 +1650,8 @@ mod tests {
         // On 0.3-3.0 s; locked out at 1.5 s, unlocked at never.
         let x = scene(4.0, &[(100e3, 1000.0, 0.3, 3.0)]);
         let (out, stats) = collect_with_edit(&x, &[slot(100e3)], 1.5, |s, out| {
-            assert!(s.set_slot_flags(100e3, false, false, out));
-            assert!(!s.set_slot_flags(123e3, false, false, out), "no slot there");
+            assert!(s.set_slot_flags(100e3, true, false, out));
+            assert!(!s.set_slot_flags(123e3, true, false, out), "no slot there");
         });
         let ends = closes(&out);
         assert_eq!(ends.len(), 1, "{stats:?}");

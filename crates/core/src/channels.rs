@@ -239,6 +239,15 @@ impl Entry {
         }
     }
 
+    /// Whether each recording on it is transcribed, which costs money.
+    pub fn transcribes(&self) -> bool {
+        match self {
+            Entry::Channel(c) => c.transcribe,
+            Entry::Repeater(r) => r.transcribe,
+            Entry::Lockout(_) => false,
+        }
+    }
+
     /// Why `new` can't replace this, if it changes what RepeaterBook says.
     /// Corrections belong there, or the next list from there would undo them.
     pub fn keeps_listing(&self, new: &Entry) -> Result<(), String> {
@@ -266,7 +275,9 @@ impl Entry {
                 deviation: None,
                 mode: None,
                 priority: false,
+                locked_out: false,
                 record: None,
+                transcribe: false,
                 repeaterbook: None,
                 notes: None,
             })

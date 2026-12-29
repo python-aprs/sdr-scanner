@@ -150,9 +150,9 @@ modes    = ["FM"]
 # 79 km
 # shared output: NA7A Tualatin, OR; AB7F Trout Lake, WA
 [[profiles.rainier-2m.repeaters]]
-name     = "NA7A / AB7F Tualatin, OR / Trout Lake, WA"
-call     = "NA7A / AB7F"
-location = "Tualatin, OR / Trout Lake, WA"
+name     = "NA7A Tualatin, OR"
+call     = "NA7A"
+location = "Tualatin, OR"
 source   = "RepeaterBook"
 output   = "145.2500 MHz"
 offset   = "-600 kHz"
@@ -231,9 +231,9 @@ modes    = ["FM"]
 # 55 km
 # shared output: KE7DC North Plains, OR; W7BU Chinook, WA; KB7CNN Alder, WA
 [[profiles.rainier-2m.repeaters]]
-name     = "KE7DC / W7BU / KB7CNN North Plains, OR / Chinook, WA / Alder, WA"
-call     = "KE7DC / W7BU / KB7CNN"
-location = "North Plains, OR / Chinook, WA / Alder, WA"
+name     = "KE7DC North Plains, OR"
+call     = "KE7DC"
+location = "North Plains, OR"
 source   = "RepeaterBook"
 output   = "145.4500 MHz"
 offset   = "-600 kHz"
@@ -247,9 +247,9 @@ modes    = ["FM", "YSF"]
 # 78 km
 # shared output: KR7IS Gaston, OR; K7CPR Olympia, WA
 [[profiles.rainier-2m.repeaters]]
-name     = "KR7IS / K7CPR Gaston, OR / Olympia, WA"
-call     = "KR7IS / K7CPR"
-location = "Gaston, OR / Olympia, WA"
+name     = "KR7IS Gaston, OR"
+call     = "KR7IS"
+location = "Gaston, OR"
 source   = "RepeaterBook"
 output   = "145.4700 MHz"
 offset   = "-600 kHz"
@@ -262,9 +262,9 @@ modes    = ["FM"]
 # 70 km
 # shared output: K7CEM Centralia, WA; WA7VE Seaside, OR
 [[profiles.rainier-2m.repeaters]]
-name     = "K7CEM / WA7VE Centralia, WA / Seaside, OR"
-call     = "K7CEM / WA7VE"
-location = "Centralia, WA / Seaside, OR"
+name     = "K7CEM Centralia, WA"
+call     = "K7CEM"
+location = "Centralia, WA"
 source   = "RepeaterBook"
 output   = "145.4900 MHz"
 offset   = "-600 kHz"
@@ -312,9 +312,9 @@ modes    = ["FM"]
 # 28 km
 # shared output: N7EI Warren, OR; K7HW Mineral, WA
 [[profiles.rainier-2m.repeaters]]
-name     = "N7EI / K7HW Warren, OR / Mineral, WA"
-call     = "N7EI / K7HW"
-location = "Warren, OR / Mineral, WA"
+name     = "N7EI Warren, OR"
+call     = "N7EI"
+location = "Warren, OR"
 source   = "RepeaterBook"
 output   = "146.6800 MHz"
 offset   = "-600 kHz"
@@ -327,9 +327,9 @@ modes    = ["FM"]
 # 69 km
 # shared output: KE7AWR Portland, OR; W7EAT Eatonville, WA
 [[profiles.rainier-2m.repeaters]]
-name     = "KE7AWR / W7EAT Portland, OR / Eatonville, WA"
-call     = "KE7AWR / W7EAT"
-location = "Portland, OR / Eatonville, WA"
+name     = "KE7AWR Portland, OR"
+call     = "KE7AWR"
+location = "Portland, OR"
 source   = "RepeaterBook"
 output   = "146.7000 MHz"
 offset   = "-600 kHz"
@@ -365,9 +365,9 @@ bandwidth = "11 kHz"
 # 53 km
 # shared output: K7KFM Chehalis, WA; W7BU Cannon Beach, OR
 [[profiles.rainier-2m.repeaters]]
-name     = "K7KFM / W7BU Chehalis, WA / Cannon Beach, OR"
-call     = "K7KFM / W7BU"
-location = "Chehalis, WA / Cannon Beach, OR"
+name     = "K7KFM Chehalis, WA"
+call     = "K7KFM"
+location = "Chehalis, WA"
 source   = "RepeaterBook"
 output   = "146.7400 MHz"
 offset   = "-600 kHz"
@@ -391,9 +391,9 @@ modes    = ["FM"]
 # 74 km
 # shared output: W7BU Gearhart, OR; KC7CKO Tenino, WA
 [[profiles.rainier-2m.repeaters]]
-name     = "W7BU / KC7CKO Gearhart, OR / Tenino, WA"
-call     = "W7BU / KC7CKO"
-location = "Gearhart, OR / Tenino, WA"
+name     = "W7BU Gearhart, OR"
+call     = "W7BU"
+location = "Gearhart, OR"
 source   = "RepeaterBook"
 output   = "146.8000 MHz"
 offset   = "-600 kHz"
@@ -559,9 +559,9 @@ modes    = ["FM"]
 # 50 km
 # shared output: NA7Q Knappa, OR; WA7BF Northwoods, WA
 [[profiles.rainier-2m.repeaters]]
-name     = "NA7Q / WA7BF Knappa, OR / Northwoods, WA"
-call     = "NA7Q / WA7BF"
-location = "Knappa, OR / Northwoods, WA"
+name     = "NA7Q Knappa, OR"
+call     = "NA7Q"
+location = "Knappa, OR"
 source   = "RepeaterBook"
 output   = "147.1600 MHz"
 offset   = "600 kHz"
@@ -673,9 +673,9 @@ modes    = ["FM"]
 # 85 km
 # shared output: W7DK Tenino, WA; K7RPT Scholls, OR
 [[profiles.rainier-2m.repeaters]]
-name     = "W7DK / K7RPT Tenino, WA / Scholls, OR"
-call     = "W7DK / K7RPT"
-location = "Tenino, WA / Scholls, OR"
+name     = "W7DK Tenino, WA"
+call     = "W7DK"
+location = "Tenino, WA"
 source   = "RepeaterBook"
 output   = "147.3800 MHz"
 offset   = "600 kHz"
@@ -784,9 +784,9 @@ modes    = ["FM"]
 # 76 km
 # shared output: NM7R Naselle Ridge, WA; WB2QHS Portland, OR
 [[profiles.rainier-70cm.repeaters]]
-name     = "NM7R / WB2QHS Naselle Ridge, WA / Portland, OR"
-call     = "NM7R / WB2QHS"
-location = "Naselle Ridge, WA / Portland, OR"
+name     = "NM7R Naselle Ridge, WA"
+call     = "NM7R"
+location = "Naselle Ridge, WA"
 source   = "WWARA+ORRC"
 output   = "440.6750 MHz"
 offset   = "5000 kHz"
@@ -821,9 +821,9 @@ bandwidth = "11 kHz"
 # shared output: K7AWR Vancouver, OR; NA7A Tualatin, OR
 # a site has no tone listed: add it with --tone so recordings can be told apart
 [[profiles.rainier-70cm.repeaters]]
-name     = "K7AWR / NA7A Vancouver, OR / Tualatin, OR"
-call     = "K7AWR / NA7A"
-location = "Vancouver, OR / Tualatin, OR"
+name     = "K7AWR Vancouver, OR"
+call     = "K7AWR"
+location = "Vancouver, OR"
 source   = "ORRC"
 output   = "440.7500 MHz"
 offset   = "5000 kHz"
@@ -901,9 +901,9 @@ modes    = ["FM"]
 # 85 km
 # shared output: NT7H Olympia, WA; WB6EGS Colton, OR
 [[profiles.rainier-70cm.repeaters]]
-name     = "NT7H / WB6EGS Olympia, WA / Colton, OR"
-call     = "NT7H / WB6EGS"
-location = "Olympia, WA / Colton, OR"
+name     = "NT7H Olympia, WA"
+call     = "NT7H"
+location = "Olympia, WA"
 source   = "WWARA+ORRC"
 output   = "441.4000 MHz"
 offset   = "5000 kHz"
@@ -1145,9 +1145,9 @@ modes    = ["FM"]
 # shared output: NM7R South Bend, WA; AH6LE Sherwood, OR
 # a site has no tone listed: add it with --tone so recordings can be told apart
 [[profiles.rainier-70cm.repeaters]]
-name     = "NM7R / AH6LE South Bend, WA / Sherwood, OR"
-call     = "NM7R / AH6LE"
-location = "South Bend, WA / Sherwood, OR"
+name     = "NM7R South Bend, WA"
+call     = "NM7R"
+location = "South Bend, WA"
 source   = "WWARA+ORRC"
 output   = "442.6750 MHz"
 offset   = "5000 kHz"
@@ -1209,7 +1209,7 @@ tone     = 107.2
 modes    = ["FM"]
 
 [[profiles.rainier-70cm.repeaters]]
-name     = "WA7BND West Linn, OR / Portland, OR"
+name     = "WA7BND West Linn, OR"
 call     = "WA7BND"
 location = "West Linn, OR / Portland, OR"
 source   = "ORRC"
@@ -1408,9 +1408,9 @@ modes    = ["FM"]
 # shared output: KA7DNK Raymond, WA; W7AIA Vancouver, OR
 # a site has no tone listed: add it with --tone so recordings can be told apart
 [[profiles.rainier-70cm.repeaters]]
-name     = "KA7DNK / W7AIA Raymond, WA / Vancouver, OR"
-call     = "KA7DNK / W7AIA"
-location = "Raymond, WA / Vancouver, OR"
+name     = "KA7DNK Raymond, WA"
+call     = "KA7DNK"
+location = "Raymond, WA"
 source   = "WWARA+ORRC"
 output   = "443.8250 MHz"
 offset   = "5000 kHz"
@@ -1549,9 +1549,9 @@ modes    = ["FM"]
 # shared output: KD7HTE Baw Faw Peak, WA; K7CFD Canby, OR
 # a site has no tone listed: add it with --tone so recordings can be told apart
 [[profiles.rainier-70cm.repeaters]]
-name     = "KD7HTE / K7CFD Baw Faw Peak, WA / Canby, OR"
-call     = "KD7HTE / K7CFD"
-location = "Baw Faw Peak, WA / Canby, OR"
+name     = "KD7HTE Baw Faw Peak, WA"
+call     = "KD7HTE"
+location = "Baw Faw Peak, WA"
 source   = "WWARA+ORRC"
 output   = "444.4500 MHz"
 offset   = "5000 kHz"
@@ -1574,9 +1574,9 @@ modes    = ["FM"]
 
 # shared output: KE7AWR Camas, OR; KJ7ECQ Tualatin, OR
 [[profiles.rainier-70cm.repeaters]]
-name     = "KE7AWR / KJ7ECQ Camas, OR / Tualatin, OR"
-call     = "KE7AWR / KJ7ECQ"
-location = "Camas, OR / Tualatin, OR"
+name     = "KE7AWR Camas, OR"
+call     = "KE7AWR"
+location = "Camas, OR"
 source   = "ORRC"
 output   = "444.5250 MHz"
 offset   = "5000 kHz"
@@ -1667,9 +1667,9 @@ modes    = ["FM"]
 # shared output: NM7R Longbeach, WA; N7PRM Portland, OR
 # a site has no tone listed: add it with --tone so recordings can be told apart
 [[profiles.rainier-70cm.repeaters]]
-name     = "NM7R / N7PRM Longbeach, WA / Portland, OR"
-call     = "NM7R / N7PRM"
-location = "Longbeach, WA / Portland, OR"
+name     = "NM7R Longbeach, WA"
+call     = "NM7R"
+location = "Longbeach, WA"
 source   = "WWARA+ORRC"
 output   = "444.8000 MHz"
 offset   = "5000 kHz"

@@ -297,7 +297,7 @@ const liveBar = {
     setHp(e.hp, e.key, !listen.muted);
     setChMute(e.mute, e.key);
     e.freq.textContent = MHZ(st.freq, 4);
-    e.name.textContent = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
+    e.name.textContent = (r && r.name ? `${r.name}${c && c.kind === 'repeater_input' ? ' (input)' : ''}` : channelName(st.freq)) || (c ? kindLabel[c.kind] : '');
     const snr = r && r.active && r.snr !== null ? r.snr : null;
     const secs = st.started !== null ? (now - st.started) / 1000 : r && r.secs;
     e.t.textContent = [snr !== null && snr > 0 ? fmtDb(snr) : null, secs != null ? fmtSecs(secs) : null].filter(Boolean).join(' · ');

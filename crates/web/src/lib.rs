@@ -213,6 +213,10 @@ pub struct ActiveChannel {
     pub secs: f64,
     /// `nbfm`, `dmr`, `usb`, ... (see `scanner_core::config::Mode`).
     pub mode: String,
+    /// On a channel several repeaters share, the one whose tone it carries,
+    /// once that is heard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Snapshot of the running scanner, published by the DSP thread.

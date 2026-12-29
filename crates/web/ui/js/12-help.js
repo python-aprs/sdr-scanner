@@ -312,9 +312,9 @@ const HELP = [
       { ul: [
         'The chips filter the list: **Named**, **Repeaters**, **All**, **Grid**, **Priority**, **Locked out**, **Commented**. Search by name, notes, callsign, tone or MHz.',
         'The frequency links to its recordings; the name, or anywhere else on the row, opens its page. So does the channel name on Live and Recordings.',
-        'Where several repeaters share an output frequency, each is listed under it with its tone.',
+        'Where several repeaters share an output frequency, it goes by the first; the others are listed under it with their tones. Live and Recordings name the one whose tone was heard.',
         '**Pair** links a repeater’s output to its input and back.',
-        'Badges: **On air** right now, **Priority**, **Locked out**, **Spur** (locked out automatically), **Overridden** (locked out or prioritized with its button), **Not watched** (in the list, but in a range that is never recorded or outside what the receiver covers).',
+        'Badges: **On air** right now, **Priority**, **Locked out**, **Spur** (locked out automatically), **Overridden** (locked out or prioritized with its button), **Live only** (played but not recorded), **Transcribed**, **Not watched** (in the list, but in a range that is never recorded or outside what the receiver covers).',
       ] },
       { h: 'Say what you hear' },
       { dl: [
@@ -326,10 +326,12 @@ const HELP = [
       'Each takes a permission: ask an admin if you don’t see the buttons.',
       { h: 'Change what is recorded' },
       { dl: [
-        ['Add a channel, the pencil', 'With permission to change channels the form also has the frequency, repeater offset, mode, bandwidth, and whether to record it. Changes work at once: the scanner keeps running, and calls on other channels aren’t interrupted.'],
+        ['Add a channel, the pencil', 'With permission to change channels the form also has the frequency, repeater offset, mode, bandwidth, and what is done with a signal there. Changes work at once: the scanner keeps running, and calls on other channels aren’t interrupted.'],
         ['Never recorded', 'Ranges the scanner leaves alone, listed under the channels.'],
-        ['Lock out', 'Stops the channel being decoded and recorded, for everyone. It asks once more first. To silence a channel only for yourself, use its Mute on the Live page instead.'],
+        ['Lock out', 'Stops the channel being decoded, played and recorded, for everyone. Its button asks once more first. To silence a channel only for yourself, use its Mute on the Live page instead.'],
         ['Priority', 'The channel always opens, even when the scanner is already recording as many channels as it allows at once.'],
+        ['Record', 'Without it, the channel plays live but nothing is kept.'],
+        ['Transcribe', 'Speech to text of every recording on the channel. It costs money, so switching it on also takes the permission to ask for transcripts.'],
         ['Reset / Remove', 'Take back a lockout or priority set with its button. **Remove** clears a lockout on a frequency that isn’t a listed channel, such as an automatic spur lockout.'],
         ['Load or download the list', 'The whole list as a config file (TOML). Loading one shows what it would change first, and can add to the list, update it or replace it.'],
       ] },

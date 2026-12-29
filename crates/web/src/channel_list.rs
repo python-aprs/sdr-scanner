@@ -88,6 +88,11 @@ async fn change(
         let changes = make(&was)?;
         for ch in &changes {
             perms.require_any(needed(ch))?;
+            // Each transcript costs money, as with a net's.
+            let on = |e: &Option<Entry>| e.as_ref().is_some_and(Entry::transcribes);
+            if on(&ch.after) && !on(&ch.before) {
+                perms.require(perm::TRANSCRIPTS_REQUEST)?;
+            }
         }
         let added = changes.iter().filter(|c| c.before.is_none()).count();
         let removed = changes.iter().filter(|c| c.after.is_none()).count();

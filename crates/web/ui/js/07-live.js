@@ -186,7 +186,7 @@ function viewLive(root) {
       ctx.fillStyle = css('--accent');
       ctx.fillRect(x0, 0, Math.max(2 * dpr, x1 - x0), 2 * dpr);
       // Label only where it fits; the list beside the scope names them all.
-      const full = `${MHZ(a.freq_hz, 3)}${c && c.name ? ' ' + c.name : ''}`;
+      const full = `${MHZ(a.freq_hz, 3)}${a.name || (c && c.name) ? ' ' + (a.name || c.name) : ''}`;
       for (const label of [full, MHZ(a.freq_hz, 3)]) {
         const tw = ctx.measureText(label).width;
         const lx = Math.min(Math.max(x0, 2), w - tw - 4);
@@ -535,8 +535,9 @@ function viewLive(root) {
     e.dot.className = `air-dot ${r.active ? 'on' : hanging ? 'hang' : 'idle'}`;
     e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
     e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
-    e.name.textContent = c && c.name ? c.name : 'Not identified';
-    e.name.title = c && c.name ? `${c.name}: notes and comments${can('channels.edit') ? ', lock out' : ''}` : 'What is this? Comments, and naming it';
+    const name = r.name || (c && c.name);
+    e.name.textContent = name || 'Not identified';
+    e.name.title = name ? `${name}: notes and comments${can('channels.edit') ? ', lock out' : ''}` : 'What is this? Comments, and naming it';
     e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
       : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';
     const m = r.mode || (c && c.mode);

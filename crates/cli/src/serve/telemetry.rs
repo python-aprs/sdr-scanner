@@ -90,18 +90,22 @@ impl Telemetry {
             active: scanner
                 .active()
                 .into_iter()
-                .map(|(freq_hz, snr_db, secs, mode)| scanner_web::ActiveChannel {
-                    freq_hz,
-                    snr_db,
-                    secs,
-                    mode: mode.as_str().to_owned(),
-                })
+                .map(
+                    |(freq_hz, snr_db, secs, mode, name)| scanner_web::ActiveChannel {
+                        freq_hz,
+                        snr_db,
+                        secs,
+                        mode: mode.as_str().to_owned(),
+                        name,
+                    },
+                )
                 .chain(node.map(|(freq_hz, secs)| scanner_web::ActiveChannel {
                     freq_hz,
                     // Not measured; null in the JSON.
                     snr_db: f32::NAN,
                     secs,
                     mode: "nbfm".into(),
+                    name: None,
                 }))
                 .collect(),
             paused: scanner.paused(),
@@ -116,7 +120,7 @@ impl Telemetry {
         let active: Vec<String> = scanner
             .active()
             .iter()
-            .map(|(f, snr, secs, _)| format!("{:.4} ({snr:.0} dB, {secs:.0} s)", f / 1e6))
+            .map(|(f, snr, secs, ..)| format!("{:.4} ({snr:.0} dB, {secs:.0} s)", f / 1e6))
             .collect();
         let radio_note = session
             .health

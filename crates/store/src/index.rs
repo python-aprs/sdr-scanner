@@ -1993,12 +1993,9 @@ sites = [{ call = "NM7R", tone = 82.5 }, { call = "W7LT", tone = 103.5 }]
         assert_eq!(ix.rename_channel(147.18e6, Some(slot)).unwrap(), 3);
         assert_eq!(ix.rename_channel(147.18e6, Some(slot)).unwrap(), 0);
         let some = |s: &str| Some(s.to_string());
-        assert_eq!(
-            names(&ix),
-            [some("NM7R"), some("W7LT"), some("NM7R / W7LT"), None]
-        );
+        assert_eq!(names(&ix), [some("NM7R"), some("W7LT"), some("NM7R"), None]);
         let p = &ix.packets(&PacketQuery::default()).unwrap()[0];
-        assert_eq!(p.channel.as_deref(), Some("NM7R / W7LT"));
+        assert_eq!(p.channel.as_deref(), Some("NM7R"));
         // Off the list again.
         assert_eq!(ix.rename_channel(147.18e6, None).unwrap(), 3);
         assert_eq!(names(&ix), [None, None, None, None]);

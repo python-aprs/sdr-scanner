@@ -958,11 +958,11 @@ impl Detector {
         self.states[i] = SlotState::Idle;
     }
 
-    /// Change whether slot `i` is recorded and whether it is a priority
+    /// Change whether slot `i` is locked out and whether it is a priority
     /// slot (lockout and priority edits while running).
-    pub fn set_flags(&mut self, i: usize, record: bool, priority: bool) {
+    pub fn set_flags(&mut self, i: usize, locked_out: bool, priority: bool) {
         let s = &mut self.slots[i].slot;
-        s.record = record;
+        s.locked_out = locked_out;
         s.priority = priority;
     }
 }
@@ -983,7 +983,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
