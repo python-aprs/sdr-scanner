@@ -7,7 +7,7 @@ It walks the repeater pairs of a band plan (by default the Pacific Northwest
 147.00-147.38 MHz with +600 kHz inputs, every 20 kHz), then for each pair:
 
   * drops it when a repeater in the scanner config (every profile, includes
-    too) or in a coordinator list given with --wwara/--orrc/--repeaterbook
+    too) or in a coordinator list given with --wwara/--orrc
     has its output or input within --guard of either side. Coordinator lists
     are read without a distance limit, since coordination covers more ground
     than the scanner hears;
@@ -23,7 +23,7 @@ pair also needs a coordinator's check against users the scanner can't hear.
 
 Example:
   quiet_pairs.py ~/out --config config/rainier.toml --days 14
-  quiet_pairs.py index.sqlite --repeaterbook repeaterbook-100mi.json --top 10 --csv
+  quiet_pairs.py index.sqlite --wwara WWARA-rptrlist.csv --top 10 --csv
 
 Standard library only (Python 3.11+ for tomllib).
 """
@@ -152,9 +152,9 @@ def config_profile(profiles: dict, name: str | None, around: float) -> Profile:
     return prof
 
 
-def list_repeaters(wwara: list[str], orrc: list[str], repeaterbook: list[str]) -> list[Known]:
+def list_repeaters(wwara: list[str], orrc: list[str]) -> list[Known]:
     """Every entry of the coordinator lists, any distance."""
-    if not (wwara or orrc or repeaterbook):
+    if not (wwara or orrc):
         return []
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import import_repeaters as ir
@@ -168,11 +168,6 @@ def list_repeaters(wwara: list[str], orrc: list[str], repeaterbook: list[str]) -
         out += [Known(r.output_mhz, r.input_mhz, f"{r.call} {r.location}", "WWARA") for r in ir.parse_wwara(read(p))]
     for p in orrc:
         out += [Known(r.output_mhz, r.input_mhz, f"{r.call} {r.location}", "ORRC") for r, _ in ir.parse_orrc(read(p))]
-    for p in repeaterbook:
-        out += [
-            Known(r.output_mhz, r.input_mhz, f"{r.call} {r.location}", "RepeaterBook")
-            for r in ir.parse_repeaterbook(read(p))
-        ]
     return out
 
 
@@ -424,9 +419,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wwara", action="append", default=[], metavar="CSV", help="WWARA list: its pairs are taken")
     ap.add_argument("--orrc", action="append", default=[], metavar="XLS", help="ORRC list: its pairs are taken")
     ap.add_argument(
-        "--repeaterbook", action="append", default=[], metavar="JSON", help="RepeaterBook export: its pairs are taken"
-    )
-    ap.add_argument(
         "--guard", type=parse_khz, default=parse_khz("7.5"), help="kHz: a listed repeater this close takes a side"
     )
     ap.add_argument(
@@ -459,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
     profiles = load_config(args.config) if args.config and args.config.exists() else {}
     if not profiles and args.config and not args.config.exists():
         print(f"warning: no config at {args.config}; only the lists given are taken as used", file=sys.stderr)
-    known = config_repeaters(profiles) + list_repeaters(args.wwara, args.orrc, args.repeaterbook)
+    known = config_repeaters(profiles) + list_repeaters(args.wwara, args.orrc)
     prof = config_profile(profiles, args.profile, pairs[0][0]) if profiles else Profile("(none)")
 
     db = open_index(args.recordings)

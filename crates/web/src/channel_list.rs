@@ -45,39 +45,11 @@ impl AppState {
     }
 }
 
-/// Take the names out of `channels` that come from RepeaterBook, for visitors:
-/// they see who it was only where something was heard (the live status and
-/// the recordings name themselves).
-pub(crate) async fn hide_repeaterbook(
-    s: &AppState,
-    channels: &mut [ChannelInfo],
-) -> Result<(), ApiError> {
-    let Ok(list) = s.list() else { return Ok(()) };
-    let theirs = blocking(move || list.repeaterbook()).await?;
-    for ch in channels {
-        if theirs.contains(&(ch.freq_hz.round() as i64)) {
-            ch.name = None;
-            ch.sites.clear();
-        }
-    }
-    Ok(())
-}
-
 impl List {
     fn entries(&self) -> Result<Vec<Listed>, ApiError> {
         self.settings
             .channels(&self.band.name)
             .map_err(settings_err)
-    }
-
-    /// The frequencies of RepeaterBook's repeaters, outputs and inputs.
-    fn repeaterbook(&self) -> Result<Vec<i64>, ApiError> {
-        let theirs = self.entries()?.into_iter().map(|l| l.entry);
-        let theirs = theirs.filter(Entry::from_repeaterbook);
-        Ok(theirs
-            .flat_map(|e| [Some(e.freq_hz()), e.input_hz()])
-            .flatten()
-            .collect())
     }
 
     fn plan(&self, entries: Vec<Listed>) -> ChannelPlan {
@@ -236,8 +208,6 @@ pub(crate) async fn list_entries(
         let entries: Vec<EntryJson> = list
             .entries()?
             .into_iter()
-            // RepeaterBook's listings are for people with an account here.
-            .filter(|l| names || !l.entry.from_repeaterbook())
             .map(|l| EntryJson {
                 id: l.id,
                 freq_hz: l.entry.freq_hz(),
@@ -348,7 +318,6 @@ pub(crate) async fn edit_entry(
             ));
         }
         let e = accept(e, &band)?;
-        old.entry.keeps_listing(&e).map_err(bad)?;
         if !e.clashes(&old.entry) {
             is_free(&e, now, Some(id))?;
         }
@@ -611,22 +580,14 @@ pub(crate) async fn delete_comment(
 }
 
 /// `band` with the channel list `lists`, as a config file that `scanner
-/// serve` or another scanner's Channels page loads. Repeaters from
-/// RepeaterBook are left out.
+/// serve` or another scanner's Channels page loads.
 pub fn to_toml(band: &Profile, lists: Lists) -> Result<String, String> {
-    let (lists, left_out) = lists.without_repeaterbook();
     let p = band.with_lists(lists);
     let body = toml::to_string_pretty(&p.to_config()).map_err(|e| e.to_string())?;
-    let note = match left_out {
-        0 => String::new(),
-        n => format!(
-            "#\n# Left out: {n} repeaters from RepeaterBook, whose data may not be passed on.\n"
-        ),
-    };
     Ok(format!(
         "# The channel list of a scanner. Load it on the Channels page, with\n\
          # `scanner config import`, or as the --config of a new scanner. Comments,\n\
-         # and lockouts and priorities set with the buttons, aren't in it.\n{note}\n{body}"
+         # and lockouts and priorities set with the buttons, aren't in it.\n\n{body}"
     ))
 }
 

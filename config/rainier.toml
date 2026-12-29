@@ -2,11 +2,9 @@
 #
 # The repeater entries below are generated with tools/channels/import_repeaters.py
 # (see tools/channels/README.md) from the WWARA and ORRC coordinator lists.
-# Replace them when regenerating. The 2 m repeaters came from RepeaterBook,
-# whose data may not be passed on, so they are only in the scanner's own
-# channel list: a new scanner needs them loaded (see tools/channels/README.md).
+# Replace them when regenerating.
 # Hand-kept channels and lockouts live at the top of each profile, and
-# local additions (repeaters RepeaterBook lacks, odd simplex frequencies) in
+# local additions (repeaters the lists lack, odd simplex frequencies) in
 # rainier-custom.toml, which is merged in by the include below.
 #
 # The channels, repeaters and lockouts here only fill a new scanner's channel

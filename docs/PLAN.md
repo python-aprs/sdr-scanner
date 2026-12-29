@@ -420,7 +420,7 @@ coordinated repeaters on both sides of the Columbia, so the list combines:
   station keying it. Input and output recordings are linked in the index, and
   the UI can show them side by side (useful for hearing stations that the
   repeater does not pass, or that are timing out).
-- Import from CHIRP-style CSV (as exported by RepeaterBook and most radio
+- Import from CHIRP-style CSV (as exported by most radio
   programming tools), which already has frequency, duplex, offset and tone
   columns. Admins can edit the list in the UI.
 

@@ -14,40 +14,18 @@ Inputs:
   Region number and the ARRL_Region text, and the tone/mode are parsed from
   the ARRL_Code column.
 
-- **RepeaterBook** (optional): a JSON export made by hand on the website
-  (proximity search, Export, JSON; it carries no status field, so limit the
-  search to on-air repeaters). By default it only fills in tones the
-  coordinator lists leave out (same call on the same output);
-  `--repeaterbook-all` also adds on-air repeaters only RepeaterBook lists,
-  filtered by distance like WWARA. A tone a coordinator lists is never
-  replaced, and `--tone` beats both.
-
-RepeaterBook's data may be shown, with a link to the listing, but not passed
-on. So nothing made from it goes in this repository (`.gitignore` skips
-`repeaterbook/` and `*repeaterbook*.toml`), and the scanner's Download and
-`scanner config export` leave those repeaters out. Repeaters from it exist only
-in a scanner's own channel list, shown in detail to people who are logged in.
-
-Nothing here calls RepeaterBook's API: it approves each application for itself,
-and this one hasn't asked. Save the website's export as `repeaterbook/*.json`.
-
-Make the Rainier entries. 2 m comes from RepeaterBook, into a file that stays
-out of git; 70 cm from the coordinator lists, into the bottom of
-`config/rainier.toml`:
+Make the Rainier entries into the bottom of `config/rainier.toml`:
 
 ```sh
-python3 tools/channels/import_repeaters.py --repeaterbook repeaterbook/rainier.json --repeaterbook-all \
-    --lat 46.089 --lon -122.936 --radius-km 100 --band 2m --profile rainier-2m --exclude NM7R@147.18 -v > rainier-2m-repeaterbook.toml
 python3 tools/channels/import_repeaters.py --wwara WWARA-rptrlist.csv --orrc ORRC_Coordinations.xls \
     --lat 46.089 --lon -122.936 --radius-km 100 --band 70cm --profile rainier-70cm -v > /tmp/70cm.toml
 ```
 
-Load each into the scanner's channel list: on the Channels page ("Load or
-download the list"), or with `scanner config import <file> <recordings
-folder>` and a restart. A new scanner needs the RepeaterBook file loaded this
-way too, since `rainier.toml` has none of it. Updating replaces names and
-tones people have corrected there with the file's, so look through the changes
-it shows, or choose to only add new ones.
+Load the new file into the scanner's channel list: on the Channels page
+("Load or download the list"), or with `scanner config import <file>
+<recordings folder>` and a restart. Updating replaces names and tones people
+have corrected there with the file's, so look through the changes it shows, or
+choose to only add new ones.
 
 Frequencies the lists miss (N7DEM 145.13, 146.415) live in
 `config/rainier-custom.toml`, which `rainier.toml` pulls in with
@@ -67,7 +45,7 @@ Rules:
   tone no site lists, the recording goes by the first.
 - A site's `tone` is its access tone, which stations send on the input. A
   repeater that transmits a different tone on its output gets `tone_out`
-  (from WWARA's CTCSS_OUT or RepeaterBook's TSQ). Output recordings are
+  (from WWARA's CTCSS_OUT). Output recordings are
   matched on what the repeater transmits, input recordings on the access
   tone. If two sites transmit the same tone, output recordings go by the
   first of them, and only the input can tell them apart.
@@ -98,13 +76,13 @@ config's repeaters (every profile, includes too).
 
 ```sh
 python3 tools/channels/quiet_pairs.py ~/out --config config/rainier.toml --days 14
-python3 tools/channels/quiet_pairs.py ~/out --repeaterbook repeaterbook-100mi.json --all --csv > pairs.csv
+python3 tools/channels/quiet_pairs.py ~/out --wwara WWARA-rptrlist.csv --all --csv > pairs.csv
 ```
 
 - The plan is the PNW 2 m one (`--plan pnw-2m`): outputs 145.11-145.49 and
   146.62-146.98 MHz with -600 kHz inputs, 147.00-147.38 MHz with +600 kHz,
   every 20 kHz. `--segment FIRST:LAST:STEP_KHZ:OFFSET_KHZ` gives your own.
-- `--wwara`, `--orrc` and `--repeaterbook` add those lists' repeaters at any
+- `--wwara` and `--orrc` add those lists' repeaters at any
   distance: coordination reaches further than the scanner hears, and the
   config only holds the ones within 100 km.
 - Each side shows transmissions and airtime within 5 kHz (`--match`),

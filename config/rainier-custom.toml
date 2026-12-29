@@ -1,12 +1,11 @@
 # Hand-kept frequencies for the Rainier, OR site, merged into rainier.toml by
 # its `include` line. The generated repeater lists in rainier.toml get
 # replaced on each regeneration; this file doesn't, so put local additions
-# here: repeaters missing from RepeaterBook, simplex and other channels.
+# here: repeaters missing from the coordinator lists, simplex and other channels.
 #
 # Entries add to the same-named profile in rainier.toml. Settings such as
 # span or spacing stay in rainier.toml (setting one in both is an error).
 
-# Not in RepeaterBook (it only lists N7DEM on 147.26).
 [[profiles.rainier-2m.repeaters]]
 name     = "N7DEM Rainier, OR"
 call     = "N7DEM"
@@ -60,7 +59,7 @@ modes  = ["FM"]
 # DMR repeater on or next to the site (2026-12-13): color code 1, both
 # timeslots, the same calls at the same moments as WA7DMR on 146.500. About
 # 45 dB over the noise here; it overloads an Airspy R2 at linearity:14. Not
-# in the WWARA, ORRC or RepeaterBook lists; the +5 MHz input is assumed.
+# in the WWARA or ORRC lists; the +5 MHz input is assumed.
 [[profiles.rainier-70cm.repeaters]]
 name   = "441.700 DMR (on site)"
 output = "441.7000 MHz"

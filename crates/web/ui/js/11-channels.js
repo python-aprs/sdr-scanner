@@ -21,35 +21,9 @@ const kHz = (hz) => `${Number((hz / 1e3).toFixed(3))} kHz`;
 const ENTRY_KINDS = { channel: 'Channel', repeater: 'Repeater', lockout: 'Never recorded' };
 const ENTRY_MODES = [['nbfm', 'FM (digital voice is found by itself)'], ['afsk1200', 'Packet (1200 baud)'], ['usb', 'USB'], ['lsb', 'LSB'], ['dmr', 'DMR'], ['ysf', 'System Fusion'], ['dstar', 'D-STAR']];
 
-// What RepeaterBook says about a repeater is corrected there, so entries
-// from it link to the listing and lock those fields (the server does too).
-const fromRepeaterBook = (x) => (x.source || '').split('+').some((s) => s.trim() === 'RepeaterBook');
 const siteName = (s) => s.name || [s.call, s.location].filter(Boolean).join(' ');
-/** The listing (`id` is "41-123"), or while its id isn't known, its callsign's listings. */
-function repeaterBookUrl(id, call) {
-  const at = 'https://www.repeaterbook.com/repeaters/';
-  if (id) { const [state, n] = id.split('-'); return `${at}details.php?state_id=${state}&ID=${n}`; }
-  return call ? `${at}callResult.php?call=${encodeURIComponent(call.split('/')[0].trim())}` : 'https://www.repeaterbook.com/';
-}
-const outLink = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
-/** An entry's id at RepeaterBook from what someone pasted: the listing's address, or the id. */
-function listingId(text) {
-  const t = text.trim();
-  if (!t) return undefined;
-  const q = /[?&]/.test(t) ? new URLSearchParams(t.slice(t.indexOf('?') + 1)) : null;
-  const id = q ? `${q.get('state_id')}-${q.get('ID')}` : t;
-  if (!/^[A-Za-z0-9]+-\d+$/.test(id)) throw new Error('Paste the address of the repeater’s page on RepeaterBook.');
-  return id;
-}
-/** The repeaters sharing an entry's output, if several do: those of the list, then those added here. */
-function sharing(x) {
-  const sites = x.sites || [];
-  const own = { name: x.name, call: x.call, tone: x.tone, dcs: x.dcs, repeaterbook: x.repeaterbook };
-  return sites.length && sites.every((s) => s.local) ? [own, ...sites] : sites;
-}
-
 /** What a frequency goes by: the first repeater on it, or its name. */
-const shownName = (x) => (sharing(x).length ? siteName(sharing(x)[0]) : x.name) || null;
+const shownName = (x) => ((x.sites || []).length ? siteName(x.sites[0]) : x.name) || null;
 
 /** Loads the channel list, and again when someone changes it. */
 function channelList(changed) {
@@ -285,7 +259,7 @@ function channelsPage(root) {
 // ----- the list as a file -----
 function channelFiles(list) {
   const body = h('div', { class: 'panel-body access-file' },
-    h('p', { class: 'muted' }, 'The channels, repeaters and ranges here as a config file (TOML): to keep a copy, change in an editor, or load into another scanner. Comments aren’t in it, nor are repeaters from RepeaterBook, whose data may not be passed on.'),
+    h('p', { class: 'muted' }, 'The channels, repeaters and ranges here as a config file (TOML): to keep a copy, change in an editor, or load into another scanner. Comments aren’t in it.'),
     h('div', {}, downloadLink(`${API}/channels/export`, 'Download', 'Download the channel list (.toml)')));
   if (can('channels.edit')) {
     const mode = h('select', {},
@@ -330,7 +304,7 @@ const entryTitle = (e) => (e.kind === 'lockout' ? `${e.start}${e.stop ? ` to ${e
 const FIELD_NAMES = {
   kind: 'Type', name: 'Name', freq: 'Frequency', output: 'Output', offset: 'Offset', tone: 'Tone', dcs: 'DCS', sites: 'Repeaters sharing it',
   notes: 'Notes', call: 'Callsign', location: 'Location', monitor_input: 'Input watched', bandwidth: 'Bandwidth', deviation: 'Deviation',
-  mode: 'Mode', locked_out: 'Locked out', priority: 'Priority', record: 'Recorded', transcribe: 'Transcribed', wide_audio: 'Wide audio', source: 'Source', repeaterbook: 'RepeaterBook listing', modes: 'Repeater’s modes', start: 'From', stop: 'To', reason: 'Reason',
+  mode: 'Mode', locked_out: 'Locked out', priority: 'Priority', record: 'Recorded', transcribe: 'Transcribed', wide_audio: 'Wide audio', source: 'Source', modes: 'Repeater’s modes', start: 'From', stop: 'To', reason: 'Reason',
 };
 /** What a change changed, in words. */
 function changeText({ before, after }) {
@@ -356,12 +330,6 @@ function channelPage(root, asked) {
   let stopped = false;
   const head = h('div'), about = h('div'), formBox = h('div', { hidden: true });
   const list = channelList(render);
-  /** The address of an entry's listing on RepeaterBook, if it is from there or has one. */
-  const listing = (e) => {
-    if (!e) return null;
-    const first = sharing(e.entry)[0] || e.entry;
-    return fromRepeaterBook(e.entry) || first.repeaterbook ? repeaterBookUrl(first.repeaterbook, first.call) : null;
-  };
   const comments = h('section', { class: 'panel' });
   const history = canLabel() ? h('section', { class: 'panel' }) : null;
   root.append(h('a', { href: '#/channels', class: 'nets-back' }, '← All channels'), head, about, formBox,
@@ -403,7 +371,6 @@ function channelPage(root, asked) {
       helpLink('channels'),
       h('span', {}, channelBadges(c, activeChannels().has(c.freq_hz))),
       h('span', { class: 'spacer' }),
-      listing(e) ? h('a', { class: 'dl-btn', href: listing(e), target: '_blank', rel: 'noopener', title: 'This repeater’s listing on RepeaterBook' }, 'RepeaterBook ↗') : null,
       can('recordings.view') ? h('a', { class: 'dl-btn', href: `#/recordings?freq=${MHZ(hz, 4)}` }, 'Recordings') : null,
       can('channels.edit') && !c.unwatched && c.kind !== 'none' ? channelButtons(c, renderHead) : null));
   }
@@ -411,7 +378,7 @@ function channelPage(root, asked) {
   function renderAbout() {
     const { c, hz, e } = here();
     const x = e ? e.entry : {};
-    const shared = sharing(x);
+    const shared = x.sites || [];
     // The page is named after the first repeater, and starts with it.
     const first = shared[0] || x;
     const facts = [
@@ -419,14 +386,11 @@ function channelPage(root, asked) {
       c.mode ? (modeLabel[c.mode] || c.mode.toUpperCase()) : null, c.bandwidth_hz ? kHz(c.bandwidth_hz) : null,
       first.tone ? `tone ${Number(first.tone).toFixed(1)}` : null, first.dcs ? `DCS ${first.dcs}` : null,
       !shared.length && x.call && !(x.name || '').includes(x.call) ? x.call : null, !shared.length && x.location && !(x.name || '').includes(x.location) ? x.location : null,
-      x.modes && x.modes.length ? `modes ${x.modes.join(', ')}` : null, x.source && !fromRepeaterBook(x) ? `from ${x.source}` : null,
+      x.modes && x.modes.length ? `modes ${x.modes.join(', ')}` : null, x.source ? `from ${x.source}` : null,
     ].filter(Boolean).join(' · ');
-    const book = fromRepeaterBook(x);
     fill(about,
-      listing(e) ? h('p', { class: 'net-facts rb-credit' }, 'Data courtesy of ', outLink(listing(e), 'RepeaterBook.com ↗')) : null,
       h('p', { class: 'net-facts' }, facts, c.pair_hz ? [' · ', h('a', { href: channelHref(c.pair_hz) }, `${c.kind === 'repeater_output' ? 'input' : 'output'} ${MHZ(c.pair_hz, 4)}`)] : null),
-      shared.length > 1 ? h('ul', { class: 'sites net-facts' }, shared.slice(1).map((s) => h('li', {}, h('span', { class: 'mono' }, s.tone ? Number(s.tone).toFixed(1) : s.dcs ? `D${s.dcs}` : 'no tone'), ' ', siteName(s),
-        s.repeaterbook || (book && !s.local) ? [' · ', outLink(repeaterBookUrl(s.repeaterbook, s.call), 'RepeaterBook ↗')] : null))) : null,
+      shared.length > 1 ? h('ul', { class: 'sites net-facts' }, shared.slice(1).map((s) => h('li', {}, h('span', { class: 'mono' }, s.tone ? Number(s.tone).toFixed(1) : s.dcs ? `D${s.dcs}` : 'no tone'), ' ', siteName(s)))) : null,
       x.notes ? h('p', { class: 'ch-notes' }, x.notes) : null,
       e && e.updated_by && e.updated_by !== 'config file' && signedIn() ? h('p', { class: 'muted net-facts' }, `Last changed by ${e.updated_by}, ${dateTimeFmt.format(new Date(e.updated_ms))}`) : null,
       list.error ? h('p', { class: 'error' }, list.error.message) : null);
@@ -495,7 +459,6 @@ function channelPage(root, asked) {
  */
 function entryForm(list, old, hz, close, done) {
   const full = can('channels.edit');
-  const book = !!old && fromRepeaterBook(old.entry);
   const e = old ? old.entry : {};
   let kind = e.kind || 'channel';
   const text = (v, attrs) => h('input', { type: 'text', value: v === undefined || v === null ? '' : v, ...attrs });
@@ -517,7 +480,6 @@ function entryForm(list, old, hz, close, done) {
     location: text(e.location, { maxlength: 80 }),
     tone: text(e.tone, { inputmode: 'decimal', class: 'mono', placeholder: 'none' }),
     dcs: text(e.dcs, { class: 'mono', placeholder: 'none', maxlength: 4 }),
-    listing: text(e.repeaterbook ? repeaterBookUrl(e.repeaterbook) : '', { inputmode: 'url', placeholder: 'https://www.repeaterbook.com/repeaters/details.php?…' }),
     notes: h('textarea', { rows: 3, maxlength: 2000 }),
     mode: h('select', {}, h('option', { value: '' }, 'The band’s usual'), ENTRY_MODES.map(([v, t]) => h('option', { value: v, selected: e.mode === v }, t)),
       e.mode && !ENTRY_MODES.some(([v]) => v === e.mode) ? h('option', { value: e.mode, selected: true }, e.mode.toUpperCase()) : null),
@@ -553,14 +515,12 @@ function entryForm(list, old, hz, close, done) {
   const whose = [field('Name', f.name, 'wide'), field('Callsign', f.call), field('Location', f.location)];
   const offset = h('div', { class: 'offset' }, field('Offset (MHz)', f.offset), f.input.el);
   function drawSites() {
-    plainTone.hidden = book || sites.length > 0;
+    plainTone.hidden = sites.length > 0;
     whose.forEach((el) => { el.hidden = kind === 'repeater' && sites.length > 0; });
     f.name.required = kind === 'repeater' && !sites.length;
     fill(sitesBox,
       sites.length ? h('div', { class: 'muted' }, 'Repeaters on this output') : null,
-      book && sites.length && sites.every((s) => s.local) ? h('div', { class: 'site-row' }, h('span', {}, e.name), h('span', { class: 'mono' }, e.tone || (e.dcs ? `D${e.dcs}` : ''))) : null,
       sites.map((s, i) => {
-        if (book && !s.local) return h('div', { class: 'site-row' }, h('span', {}, siteName(s)), h('span', { class: 'mono' }, s.tone || (s.dcs ? `D${s.dcs}` : '')));
         const name = text(siteName(s), { 'aria-label': 'Name', placeholder: 'Name', maxlength: 80 });
         const tone = text(s.tone || s.dcs && `D${s.dcs}`, { 'aria-label': 'Tone, or D and a DCS code', placeholder: 'Tone', class: 'mono' });
         name.oninput = () => { s.name = name.value; };
@@ -572,12 +532,11 @@ function entryForm(list, old, hz, close, done) {
         return h('div', { class: 'site-row' }, name, tone, h('button', { type: 'button', class: 'mini', title: 'Take this one out', onclick: () => {
           sites.splice(i, 1);
           // One alone isn't sharing: back to the plain fields.
-          if (!book && sites.length === 1) { f.tone.value = sites[0].tone || ''; f.dcs.value = sites[0].dcs || ''; f.name.value = siteName(sites[0]) || f.name.value; sites = []; }
+          if (sites.length === 1) { f.tone.value = sites[0].tone || ''; f.dcs.value = sites[0].dcs || ''; f.name.value = siteName(sites[0]) || f.name.value; sites = []; }
           drawSites();
         } }, 'Remove'));
       }),
       h('div', {}, h('button', { type: 'button', class: 'mini', onclick: () => {
-        if (book) { sites.push({ local: true }); drawSites(); return; }
         if (!sites.length) {
           const first = { name: f.name.value.trim() };
           if (f.tone.value.trim()) first.tone = Number(f.tone.value);
@@ -599,14 +558,11 @@ function entryForm(list, old, hz, close, done) {
   ];
   function draw() {
     // A channel can turn out to be a repeater; a range is a thing of its own.
-    const offer = !full || book ? [] : old ? (kind === 'lockout' ? [] : ['channel', 'repeater']) : hz ? ['channel', 'repeater'] : ['channel', 'repeater', 'lockout'];
+    const offer = !full ? [] : old ? (kind === 'lockout' ? [] : ['channel', 'repeater']) : hz ? ['channel', 'repeater'] : ['channel', 'repeater', 'lockout'];
     kinds.hidden = !offer.length;
     fill(kinds, offer.map((k) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === kind), onclick: () => { kind = k; draw(); } }, ENTRY_KINDS[k])));
     drawSites();
-    if (book) {
-      f.offset.disabled = true;
-      fill(fields, full ? offset : null, sitesBox, sites.some((s) => !s.local) ? null : field('RepeaterBook listing', f.listing, 'wide'), field('Notes', f.notes, 'wide'), full ? radio() : null);
-    } else if (kind === 'lockout') {
+    if (kind === 'lockout') {
       fill(fields, field('From (MHz)', f.start), field('To (MHz)', f.stop), field('Reason', f.reason, 'wide'));
     } else if (kind === 'repeater') {
       fill(plainTone, field('CTCSS tone (Hz)', f.tone), field('DCS code', f.dcs));
@@ -655,11 +611,7 @@ function entryForm(list, old, hz, close, done) {
       out.transcribe = f.transcribe.i.checked;
       if (flagsChanged()) { out.locked_out = f.lock.i.checked; out.priority = f.priority.i.checked; }
     }
-    if (book) {
-      if (sites.some((s) => Number.isNaN(s.tone))) throw new Error('A tone is a number of Hz, or D and a DCS code.');
-      Object.assign(out, { name: e.name, output: e.output, tone: e.tone, repeaterbook: listingId(f.listing.value), sites: sites.filter((s) => siteName(s) || s.tone || s.dcs) });
-      if (full) out.monitor_input = f.input.i.checked;
-    } else if (kind === 'repeater') {
+    if (kind === 'repeater') {
       Object.assign(out, { output: main, call: f.call.value, location: f.location.value, dcs: f.dcs.value });
       out.offset = kept(e.offset, freq(f.offset, 'MHz', 'The offset') || '0 Hz');
       if (full) out.monitor_input = f.input.i.checked;
@@ -668,7 +620,7 @@ function entryForm(list, old, hz, close, done) {
       if (out.sites.length) { out.name = siteName(out.sites[0]); out.tone = undefined; out.dcs = undefined; }
     } else {
       out.freq = main;
-      for (const k of ['offset', 'call', 'location', 'dcs', 'sites', 'monitor_input', 'source', 'modes', 'repeaterbook']) delete out[k];
+      for (const k of ['offset', 'call', 'location', 'dcs', 'sites', 'monitor_input', 'source', 'modes']) delete out[k];
     }
     return out;
   }
