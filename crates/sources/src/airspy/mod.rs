@@ -134,8 +134,9 @@ pub struct AirspyConfig {
     /// Pack 12-bit samples on the USB link (less USB bandwidth, a little more
     /// CPU). Off by default.
     pub packing: bool,
-    /// Filter the stream down to half `sample_rate` before the scanner sees
-    /// it: 5 MS/s from an R2, for computers that cannot scan 10.
+    /// Give the scanner half of `sample_rate`: 5 MS/s from an R2, for
+    /// computers that cannot scan 10. Also much less work than libairspy's
+    /// own conversion to IQ, which it replaces.
     pub halve: bool,
 }
 
@@ -260,9 +261,9 @@ pub struct StreamState {
     pending: Vec<Complex32>,
     block_len: usize,
     events: std::sync::Arc<AirspyEvents>,
-    /// The filter, its output, and an odd dropped sample not yet counted,
-    /// when halving the rate.
-    halver: Option<Halver>,
+    /// For raw samples: the filter, its output, and dropped samples too few
+    /// to count yet.
+    halver: Halver,
     halved: Vec<Complex32>,
     odd_drop: u64,
 }
@@ -278,34 +279,26 @@ impl StreamState {
             pending: Vec::with_capacity(block_len),
             block_len,
             events,
-            halver: None,
+            halver: Halver::default(),
             halved: Vec::new(),
             odd_drop: 0,
         }
     }
 
-    /// Deliver every second sample, low-pass filtered (see
-    /// [`AirspyConfig::halve`]).
-    pub fn halving(mut self, on: bool) -> Self {
-        self.halver = on.then(Halver::default);
-        self
+    /// Handle one transfer of raw 12-bit samples, for [`AirspyConfig::halve`]:
+    /// `dropped` of them were lost just before these.
+    pub fn on_raw(&mut self, raw: &[u16], dropped: u64) {
+        let mut halved = std::mem::take(&mut self.halved);
+        halved.clear();
+        self.halver.process(raw, &mut halved);
+        let lost = dropped + self.odd_drop;
+        self.odd_drop = lost % halve::STEP as u64;
+        self.on_samples(&halved, lost / halve::STEP as u64);
+        self.halved = halved;
     }
 
     /// Handle one transfer: `dropped` samples were lost just before these.
     pub fn on_samples(&mut self, samples: &[Complex32], dropped: u64) {
-        let Some(h) = &mut self.halver else {
-            return self.deliver(samples, dropped);
-        };
-        let mut halved = std::mem::take(&mut self.halved);
-        halved.clear();
-        h.process(samples, &mut halved);
-        let lost = dropped + self.odd_drop;
-        self.odd_drop = lost % 2;
-        self.deliver(&halved, lost / 2);
-        self.halved = halved;
-    }
-
-    fn deliver(&mut self, samples: &[Complex32], dropped: u64) {
         self.events.callbacks.fetch_add(1, Ordering::Relaxed);
         self.events
             .samples_received
@@ -492,15 +485,15 @@ mod tests {
     }
 
     #[test]
-    fn halving_halves_samples_and_drops() {
+    fn raw_transfers_give_a_quarter_of_samples_and_drops() {
         let (p, mut c) = ring(16, 1000, info());
         let events = Arc::new(AirspyEvents::default());
-        let mut st = StreamState::new(p, 1000, events.clone()).halving(true);
-        let ones = vec![Complex32::new(1.0, 0.0); 1000];
-        st.on_samples(&ones, 0);
-        // Two odd drops make one whole output sample between them.
-        st.on_samples(&ones, 401);
-        st.on_samples(&ones, 401);
+        let mut st = StreamState::new(p, 1000, events.clone());
+        let raw = vec![2048u16; 2000];
+        st.on_raw(&raw, 0);
+        // Two part samples lost make one whole one between them.
+        st.on_raw(&raw, 802);
+        st.on_raw(&raw, 802);
         st.close();
         assert_eq!(drain(&mut c).len(), 1500 + 401);
         assert_eq!(c.stats().samples_dropped, 401);

@@ -29,6 +29,7 @@ struct PartIdSerial {
 }
 
 const SAMPLE_FLOAT32_IQ: c_int = 0;
+const SAMPLE_UINT16_REAL: c_int = 4;
 const AIRSPY_TRUE: c_int = 1;
 
 type SampleBlockFn = unsafe extern "C" fn(*mut Transfer) -> c_int;
@@ -212,16 +213,23 @@ unsafe extern "C" fn on_transfer(t: *mut Transfer) -> c_int {
     // start_rx, alive until stop_rx has returned.
     unsafe {
         let t = &*t;
-        if t.ctx.is_null() || t.samples.is_null() || t.sample_type != SAMPLE_FLOAT32_IQ {
+        if t.ctx.is_null() || t.samples.is_null() {
             return 0;
         }
         let c = &mut *(t.ctx as *mut Context);
-        // Complex32 is two f32s (repr(C)), the layout of FLOAT32_IQ.
-        let xs = std::slice::from_raw_parts(
-            t.samples as *const Complex32,
-            t.sample_count.max(0) as usize,
-        );
-        c.stream.on_samples(xs, t.dropped_samples);
+        let count = t.sample_count.max(0) as usize;
+        match t.sample_type {
+            // Complex32 is two f32s (repr(C)), the layout of FLOAT32_IQ.
+            SAMPLE_FLOAT32_IQ => {
+                let xs = std::slice::from_raw_parts(t.samples as *const Complex32, count);
+                c.stream.on_samples(xs, t.dropped_samples);
+            }
+            SAMPLE_UINT16_REAL => {
+                let xs = std::slice::from_raw_parts(t.samples as *const u16, count);
+                c.stream.on_raw(xs, t.dropped_samples);
+            }
+            _ => {}
+        }
     }
     0
 }
@@ -265,12 +273,17 @@ impl Airspy {
             )));
         }
         let d = handle.0;
+        let sample_type = if cfg.halve {
+            SAMPLE_UINT16_REAL
+        } else {
+            SAMPLE_FLOAT32_IQ
+        };
         // SAFETY: valid device. The sample type goes first: libairspy reads
         // it when it sets the rate.
         unsafe {
             check(
                 "setting the sample type",
-                airspy_set_sample_type(d, SAMPLE_FLOAT32_IQ),
+                airspy_set_sample_type(d, sample_type),
             )?;
             check("setting the sample rate", airspy_set_samplerate(d, rate))?;
             check("setting packing", airspy_set_packing(d, cfg.packing as u8))?;
@@ -289,7 +302,7 @@ impl Airspy {
         let (producer, mut source) = ring(blocks, block_len, info);
         let events = Arc::new(AirspyEvents::default());
         let ctx = Box::into_raw(Box::new(Context {
-            stream: StreamState::new(producer, block_len, events.clone()).halving(cfg.halve),
+            stream: StreamState::new(producer, block_len, events.clone()),
         }));
         let t0 = SystemTime::now();
         // SAFETY: ctx stays alive until Drop, after stop_rx (or is freed
