@@ -228,10 +228,9 @@ pub(crate) const SETTLE_MS: i64 = 120_000;
 impl AppState {
     pub(crate) fn cursor_ms(&self, open_since_ns: Option<i64>) -> i64 {
         // A copy of a site's index is behind while the site is away.
-        let now = self.synced.as_ref().map_or_else(
-            || now_ns() / 1_000_000,
-            |t| t.load(std::sync::atomic::Ordering::Relaxed),
-        );
+        let now = self.synced.as_ref().map_or(now_ns() / 1_000_000, |t| {
+            t.load(std::sync::atomic::Ordering::Relaxed)
+        });
         open_since_ns.map_or(now, |ns| now.min(ns / 1_000_000)) - SETTLE_MS
     }
 }

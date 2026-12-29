@@ -94,7 +94,7 @@ impl Spectrum {
             w += excess;
             acc += excess * (lo + k) as f64;
         }
-        (w > 0.0).then(|| (acc / w - (self.n / 2) as f64) * self.bin_hz)
+        (w > 0.0).then_some((acc / w - (self.n / 2) as f64) * self.bin_hz)
     }
 
     /// The smoothed spectrum between `lo_hz` and `hi_hz` (offsets from the

@@ -346,6 +346,10 @@ struct RadioArgs {
     /// Pack the Airspy's 12-bit samples on USB (less bandwidth, more CPU).
     #[arg(long)]
     packing: bool,
+    /// Halve the Airspy's sample rate before scanning: an R2 at 10 MS/s is
+    /// scanned at 5 MS/s, which covers a 4 MHz band on a Raspberry Pi 4.
+    #[arg(long)]
+    halve: bool,
     /// SDRplay LNA state: 0 is the most gain (0 to 9 for an RSP1A on 2 m).
     #[arg(long, default_value_t = 3)]
     lna: u8,
@@ -395,6 +399,7 @@ impl RadioArgs {
             ppm: self.ppm,
             bias_t: self.bias_t,
             packing: self.packing,
+            halve: self.halve,
         }
     }
 
@@ -637,7 +642,7 @@ fn main() -> Result<()> {
                     Some((sdrplay.validate(), sdrplay.sample_rate, sdrplay.center_hz))
                 }
                 serve::SourceSpec::Airspy { .. } => {
-                    Some((airspy.validate(), airspy.sample_rate, airspy.center_hz))
+                    Some((airspy.validate(), airspy.stream_rate(), airspy.center_hz))
                 }
                 serve::SourceSpec::Replay { .. } | serve::SourceSpec::None => None,
             };
