@@ -265,17 +265,6 @@ offset   = "5000 kHz"
 tone     = 100
 modes    = ["FM"]
 
-# 63 km
-[[profiles.rainier-70cm.repeaters]]
-name     = "K7PP Ko Peak, WA"
-call     = "K7PP"
-location = "Ko Peak, WA"
-source   = "WWARA"
-output   = "441.3000 MHz"
-offset   = "5000 kHz"
-tone     = 123
-modes    = ["FM"]
-
 [[profiles.rainier-70cm.repeaters]]
 name     = "KA7AGH Portland, OR"
 call     = "KA7AGH"
@@ -425,17 +414,6 @@ source   = "ORRC"
 output   = "442.1500 MHz"
 offset   = "5000 kHz"
 modes    = ["FM"]
-
-# 25 km
-[[profiles.rainier-70cm.repeaters]]
-name     = "W7BO Woodland, WA"
-call     = "W7BO"
-location = "Woodland, WA"
-source   = "WWARA"
-output   = "442.1750 MHz"
-offset   = "5000 kHz"
-tone     = 114.8
-modes    = ["FM", "YSF"]
 
 [[profiles.rainier-70cm.repeaters]]
 name     = "K7RPT Portland, OR"
@@ -958,16 +936,6 @@ tone     = 131.8
 modes    = ["FM"]
 
 [[profiles.rainier-70cm.repeaters]]
-name     = "N7EI Saint Helens, OR"
-call     = "N7EI"
-location = "Saint Helens, OR"
-source   = "ORRC"
-output   = "444.6250 MHz"
-offset   = "5000 kHz"
-tone     = 107.2
-modes    = ["FM"]
-
-[[profiles.rainier-70cm.repeaters]]
 name     = "W7PGE Portland, OR"
 call     = "W7PGE"
 location = "Portland, OR"
@@ -975,17 +943,6 @@ source   = "ORRC"
 output   = "444.6750 MHz"
 offset   = "5000 kHz"
 tone     = 100
-modes    = ["FM"]
-
-# 79 km
-[[profiles.rainier-70cm.repeaters]]
-name     = "N7UJK Neilton, WA"
-call     = "N7UJK"
-location = "Neilton, WA"
-source   = "WWARA"
-output   = "444.7000 MHz"
-offset   = "5000 kHz"
-tone     = 118.8
 modes    = ["FM"]
 
 # 12 km

@@ -494,6 +494,16 @@ modes  = ["FM", "DSTAR"]
 notes  = "Morse ID heard: 218 times. Place is a guess from how strong it is."
 
 [[profiles.rainier-70cm.repeaters]]
+name   = "K7PP Ko Peak, WA"
+call   = "K7PP"
+location = "Ko Peak, WA"
+output = "441.3000 MHz"
+offset = "5000 kHz"
+tone   = 151.4
+modes  = ["FM"]
+notes  = "Morse ID heard. Sends 151.4 Hz; the WWARA list has 123.0. Place from the WWARA coordination list."
+
+[[profiles.rainier-70cm.repeaters]]
 name   = "N7EXH Portland, OR"
 call   = "N7EXH"
 location = "Portland, OR"
@@ -569,6 +579,28 @@ offset = "5000 kHz"
 tone   = 118.8
 modes  = ["FM"]
 notes  = "Morse ID heard: 2 times. Place from the BeachNet site (qsl.net/nm7r)."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "N7EI Saint Helens, OR"
+call   = "N7EI"
+location = "Saint Helens, OR"
+output = "444.6250 MHz"
+offset = "5000 kHz"
+tone   = 107.2
+modes  = ["FM"]
+locked_out = true
+notes  = "Locked out: everything recorded here was interference from a nearby digital repeater. Entry from the ORRC coordination list, not heard."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "N7UJK Neilton, WA"
+call   = "N7UJK"
+location = "Neilton, WA"
+output = "444.7000 MHz"
+offset = "5000 kHz"
+tone   = 118.8
+modes  = ["FM"]
+locked_out = true
+notes  = "Locked out: everything recorded here was interference. Entry from the WWARA coordination list, not heard."
 
 [[profiles.rainier-70cm.repeaters]]
 name   = "KF7HVM"
