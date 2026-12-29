@@ -14,40 +14,40 @@ Inputs:
   Region number and the ARRL_Region text, and the tone/mode are parsed from
   the ARRL_Code column.
 
-- **RepeaterBook** (optional): the JSON its export API returns, saved by
-  `fetch_repeaterbook.py`, or the website's JSON export (proximity search, Export, JSON; it carries no status field, so limit the search to on-air repeaters). By default it only fills in tones the
+- **RepeaterBook** (optional): a JSON export made by hand on the website
+  (proximity search, Export, JSON; it carries no status field, so limit the
+  search to on-air repeaters). By default it only fills in tones the
   coordinator lists leave out (same call on the same output);
   `--repeaterbook-all` also adds on-air repeaters only RepeaterBook lists,
   filtered by distance like WWARA. A tone a coordinator lists is never
   replaced, and `--tone` beats both.
 
-Fetch RepeaterBook (cached 12 h, requests 30 s apart; `--token` or `RB_TOKEN`
-if the API asks for one):
+RepeaterBook's data may be shown, with a link to the listing, but not passed
+on. So nothing made from it goes in this repository (`.gitignore` skips
+`repeaterbook/` and `*repeaterbook*.toml`), and the scanner's Download and
+`scanner config export` leave those repeaters out. Repeaters from it exist only
+in a scanner's own channel list, shown in detail to people who are logged in.
+
+Nothing here calls RepeaterBook's API: it approves each application for itself,
+and this one hasn't asked. Save the website's export as `repeaterbook/*.json`.
+
+Make the Rainier entries. 2 m comes from RepeaterBook, into a file that stays
+out of git; 70 cm from the coordinator lists, into the bottom of
+`config/rainier.toml`:
 
 ```sh
-python3 tools/channels/fetch_repeaterbook.py --state Washington --state Oregon -o repeaterbook/
-```
-
-Regenerate the Rainier entries. 2 m comes from a RepeaterBook website export
-(proximity search around the site, on-air only, Export, JSON; not in git),
-70 cm from the coordinator lists:
-
-```sh
-python3 tools/channels/import_repeaters.py --repeaterbook repeaterbook-100mi.json \
-    --lat 46.089 --lon -122.936 --radius-km 100 --band 2m --profile rainier-2m --exclude NM7R@147.18 -v > /tmp/2m.toml
+python3 tools/channels/import_repeaters.py --repeaterbook repeaterbook/rainier.json --repeaterbook-all \
+    --lat 46.089 --lon -122.936 --radius-km 100 --band 2m --profile rainier-2m --exclude NM7R@147.18 -v > rainier-2m-repeaterbook.toml
 python3 tools/channels/import_repeaters.py --wwara WWARA-rptrlist.csv --orrc ORRC_Coordinations.xls \
     --lat 46.089 --lon -122.936 --radius-km 100 --band 70cm --profile rainier-70cm -v > /tmp/70cm.toml
 ```
 
-then replace the generated sections at the bottom of `config/rainier.toml` and
-run `scanner config check config/rainier.toml`.
-
-A scanner that has run before keeps its own channel list and doesn't read the
-file's any more, so load the new file into it: on the Channels page ("Load or
-download the list"), or with `scanner config import config/rainier.toml
-<recordings folder>` and a restart. Updating replaces names and tones people
-have corrected there with the file's, so look through the changes it shows,
-or choose to only add new ones.
+Load each into the scanner's channel list: on the Channels page ("Load or
+download the list"), or with `scanner config import <file> <recordings
+folder>` and a restart. A new scanner needs the RepeaterBook file loaded this
+way too, since `rainier.toml` has none of it. Updating replaces names and
+tones people have corrected there with the file's, so look through the changes
+it shows, or choose to only add new ones.
 
 Frequencies the lists miss (N7DEM 145.13, 146.415) live in
 `config/rainier-custom.toml`, which `rainier.toml` pulls in with

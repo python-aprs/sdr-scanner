@@ -3399,6 +3399,62 @@ async fn a_repeater_from_repeaterbook_takes_only_additions() {
 }
 
 #[tokio::test]
+async fn repeaterbooks_listings_are_for_people_with_an_account() {
+    let (_dir, state, _, _) = with_a_list(Public::default());
+    let ed = Me::new(&state, "ed", &[perm::CHANNELS_VIEW, perm::CHANNELS_EDIT]);
+    let new = serde_json::json!({"kind": "repeater", "output": "147.18 MHz", "offset": "600 kHz",
+        "name": "W7LT Clackamas", "source": "RepeaterBook"});
+    assert_eq!(ed.ask("POST", "entries", new).await.status, StatusCode::OK);
+    let watched = |name: &str, freq_hz| ChannelInfo {
+        freq_hz,
+        name: Some(name.into()),
+        kind: "repeater_output",
+        mode: "nbfm".into(),
+        bandwidth_hz: 16e3,
+        priority: false,
+        locked_out: false,
+        record: true,
+        transcribe: false,
+        wide_audio: false,
+        pair_hz: None,
+        overridden: false,
+        spur: false,
+        sites: Vec::new(),
+    };
+    *state.channels.write().unwrap() = vec![
+        watched("W7LT Clackamas", 147.18e6),
+        watched("K7RPT", 146.82e6),
+    ];
+    let names = |cookie: Option<String>| {
+        let state = state.clone();
+        async move {
+            let null = serde_json::json!(null);
+            let r = json_req("GET", "/api/v1/channels", null, cookie.as_deref(), None);
+            let v = send(&state, r).await.json();
+            let all = v.as_array().unwrap().iter();
+            all.map(|c| c["name"].as_str().map(String::from))
+                .collect::<Vec<_>>()
+        }
+    };
+    let k7rpt = Some("K7RPT".to_string());
+    assert_eq!(names(None).await, [None, k7rpt.clone()]);
+    let w7lt = Some("W7LT Clackamas".to_string());
+    assert_eq!(names(Some(ed.1.clone())).await, [w7lt, k7rpt]);
+
+    // Nobody gets them as a file.
+    let r = ed.ask("GET", "export", serde_json::json!(null)).await;
+    let file = String::from_utf8(r.body).unwrap();
+    assert!(
+        !file.contains("W7LT") && file.contains("Left out: 1"),
+        "{file}"
+    );
+    let (status, body) = get(&state, "/api/v1/channels/entries", None, None).await;
+    let list = String::from_utf8(body.to_vec()).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list.contains("W7LT") && list.contains("K7RPT"), "{list}");
+}
+
+#[tokio::test]
 async fn transcribing_a_channel_takes_the_permission_to_ask_for_it() {
     let (_dir, state, _, told) = with_a_list(CLOSED);
     let edit = [perm::CHANNELS_VIEW, perm::CHANNELS_EDIT];

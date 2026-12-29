@@ -220,6 +220,8 @@ function channelAt(hz) {
 const kindLabel = {
   channel: 'Channel', repeater_output: 'Repeater output', repeater_input: 'Repeater input', grid: 'Grid', lockout: 'Lockout',
 };
+/** What to call a channel without a name. A repeater has one, which visitors aren't shown. */
+const unnamed = (c) => (c && c.kind.startsWith('repeater') ? 'Repeater' : 'Not identified');
 function channelName(hz) {
   const c = channelAt(hz);
   if (!c) return '';
@@ -231,7 +233,7 @@ function channelName(hz) {
 function channelLink(r) {
   const name = r.channel || channelName(r.freq_hz);
   if (!can('channels.view')) return h('span', { class: name ? 'ch-name' : 'ch-name muted' }, name || kindLabel[r.origin] || r.origin);
-  return h('a', { class: `ch-name ch-link${name ? '' : ' muted'}`, href: channelHref(r.freq_hz), title: name ? 'About this channel' : 'What is this? Comments, and naming it', onclick: (e) => e.stopPropagation() }, name || 'Not identified');
+  return h('a', { class: `ch-name ch-link${name ? '' : ' muted'}`, href: channelHref(r.freq_hz), title: name ? 'About this channel' : 'What is this? Comments, and naming it', onclick: (e) => e.stopPropagation() }, name || unnamed(channelAt(r.freq_hz)));
 }
 
 function renderWho() {

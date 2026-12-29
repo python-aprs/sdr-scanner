@@ -373,8 +373,8 @@ impl Scanner {
     /// Transmissions being recorded now: (frequency, current SNR dB,
     /// seconds since the transmission started, mode). The mode is the one
     /// the transmission has shown itself to be (an NBFM slot that found a
-    /// digital call), else its slot's. Where several repeaters share the
-    /// channel, last the name of the one whose tone it carries, once heard.
+    /// digital call), else its slot's. Last the channel's name, or
+    /// where several repeaters share it, of the one whose tone it carries.
     pub fn active(&self) -> Vec<(f64, f32, f64, Mode, Option<String>)> {
         let now = self.stats.samples as f64 / self.bank.params().sample_rate;
         self.chains
@@ -385,7 +385,7 @@ impl Scanner {
                     self.detector.snr_db(c.slot),
                     now - c.audio_t0 as f64 / self.bank.params().sample_rate,
                     c.demod.detected().unwrap_or(c.tuned.mode),
-                    c.heard_name(),
+                    c.tuned.name_for(c.demod.tags().tone.as_ref()),
                 )
             })
             .collect()
@@ -1690,7 +1690,7 @@ mod tests {
             let plan = [s.clone()];
             collect_with_edit(&x, &plan, at, |s, _| names.push(s.active()[0].4.clone()));
         }
-        assert_eq!(names, [None, Some("Second".to_string())]);
+        assert_eq!(names, ["First", "Second"].map(|n| Some(n.to_string())));
     }
 
     fn closes(out: &[Output]) -> Vec<&TxEnd> {

@@ -104,8 +104,12 @@ frequencies, callsign, location or tones edited
 (`Entry::keeps_listing`): they are corrected at RepeaterBook, so the list
 doesn't drift from it, and the page links there. The link goes to the listing
 where the entry has its id (`repeaterbook = "41-123"`, state and number),
-which the importer fills in from the API's export, or someone pastes; without
-one it goes to the callsign's listings, since the website's export has no ids.
+which someone pastes; without one it goes to the callsign's listings, since
+the website's export has no ids. RepeaterBook's data may not be passed on, so
+these repeaters are left out of `config export` and Download (loading such
+a file with `replace` leaves them be), and visitors get neither their entries
+nor, from `GET /channels`, their names. What is heard still says who it was:
+the live status and recordings carry the name.
 Sites added here to such an entry are marked `local` and stay when a newer list
 is loaded.
 

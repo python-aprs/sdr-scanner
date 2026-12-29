@@ -9,3 +9,5 @@ __pycache__/
 *.sigmf-data
 !tools/synth/tests/fixtures/*.sigmf-data
 repeaterbook/
+*repeaterbook*.toml
+*repeaterbook*.json

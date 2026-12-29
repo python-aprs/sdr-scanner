@@ -49,7 +49,8 @@ pub enum ImportMode {
     Add,
     /// Also replace entries the file has another version of.
     Update,
-    /// Make the list the file's: entries it lacks go.
+    /// Make the list the file's: entries it lacks go, but those from
+    /// RepeaterBook only if it has any of theirs.
     Replace,
 }
 
@@ -111,8 +112,12 @@ impl Lists {
             }
         }
         if mode == ImportMode::Replace {
+            // A file written here leaves out what is RepeaterBook's (see
+            // `without_repeaterbook`), which doesn't mean it should go.
+            let has_theirs = seen.iter().any(Entry::from_repeaterbook);
             let gone = current
                 .iter()
+                .filter(|c| has_theirs || !c.from_repeaterbook())
                 .filter(|c| !seen.iter().any(|s| s.clashes(c)));
             changes.extend(gone.map(|c| Change {
                 before: Some(c.clone()),
@@ -148,7 +153,23 @@ impl FromIterator<Entry> for Lists {
     }
 }
 
+impl Lists {
+    /// The entries that may be passed on, and how many are left out:
+    /// RepeaterBook's data may be shown, not redistributed.
+    pub fn without_repeaterbook(mut self) -> (Lists, usize) {
+        let all = self.repeaters.len();
+        self.repeaters.retain(|r| !r.from_repeaterbook());
+        let left_out = all - self.repeaters.len();
+        (self, left_out)
+    }
+}
+
 impl Entry {
+    /// See [`RepeaterEntry::from_repeaterbook`].
+    pub fn from_repeaterbook(&self) -> bool {
+        matches!(self, Entry::Repeater(r) if r.from_repeaterbook())
+    }
+
     /// `channel`, `repeater` or `lockout`.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -673,6 +694,19 @@ reason = "CW"
             assert!(err.contains(why), "{err}");
         }
         assert!(toml::from_str::<Entry>("kind = \"channel\"\nfreq = 1\nfrob = 2").is_err());
+    }
+
+    #[test]
+    fn repeaterbooks_data_stays_here() {
+        let file = FILE.replacen("offset", "source = \"WWARA+RepeaterBook\"\noffset", 1);
+        let have = entries(&file);
+        let theirs = have.iter().filter(|e| e.from_repeaterbook()).count();
+        assert_eq!(theirs, 1);
+        let (ours, left_out) = lists(&file).without_repeaterbook();
+        assert_eq!(left_out, 1);
+        // Loading back what may be written changes nothing.
+        let (none, _) = Lists::import(&have, ours, ImportMode::Replace);
+        assert_eq!(none, []);
     }
 
     #[test]

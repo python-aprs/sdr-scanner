@@ -194,6 +194,9 @@ pub(crate) async fn channels(
             ch.sites.clear();
         }
     }
+    if !c.signed_in() {
+        channel_list::hide_repeaterbook(&s, &mut list).await?;
+    }
     Ok(Json(list))
 }
 

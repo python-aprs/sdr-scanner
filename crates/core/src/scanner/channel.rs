@@ -53,15 +53,6 @@ pub(super) struct CallRec {
 }
 
 impl Channel {
-    /// Of repeaters sharing the channel, the one whose tone it carries.
-    pub(super) fn heard_name(&self) -> Option<String> {
-        if self.tuned.sites.is_empty() {
-            return None;
-        }
-        let tone = self.demod.tags().tone?;
-        self.tuned.name_for(Some(&tone))
-    }
-
     pub fn new(
         id: u64,
         slot: usize,

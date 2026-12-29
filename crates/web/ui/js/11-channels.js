@@ -158,12 +158,13 @@ function channelsPage(root) {
   const add = canLabel() ? h('button', { type: 'button', onclick: () => openForm(adding.hidden && list.band ? entryForm(list, null, null, () => openForm(null), (e) => { location.hash = e.kind === 'lockout' ? '#/channels' : channelHref(toHz(e.output || e.freq)); openForm(null); }) : null) }, 'Add a channel') : null;
   root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Channels'), helpLink('channels'), count, h('span', { class: 'spacer' }), add), adding);
   const filters = [['named', 'Named'], ['repeaters', 'Repeaters'], ['all', 'All'], ['grid', 'Grid'], ['priority', 'Priority'], ['locked', 'Locked out'], ['comments', 'Commented']];
-  let filter = 'named';
+  let filter = 'named', page = 0;
+  const PAGE = 50;
   const search = h('input', { type: 'search', placeholder: 'Search names, notes, MHz', 'aria-label': 'Search channels' });
   const chips = h('div', { class: 'chips' }, filters.map(([k, t]) =>
     h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === filter), onclick: () => setFilter(k) }, t)));
   function setFilter(k) {
-    filter = k;
+    filter = k; page = 0;
     chips.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(filters[i][0] === k)));
     render();
   }
@@ -176,7 +177,9 @@ function channelsPage(root) {
         h('thead', {}, h('tr', {}, ['Frequency', 'Name', 'Type', 'Mode', 'Bandwidth', '', 'Pair', can('channels.edit') ? 'Change' : ''].map((t) => h('th', {}, t)))),
         tbody))),
     ranges, channelFiles(list));
-  search.oninput = render;
+  const pager = h('div', { class: 'pager' });
+  root.querySelector('.channels-table').parentElement.after(pager);
+  search.oninput = () => { page = 0; render(); };
 
   function matches(c) {
     switch (filter) {
@@ -210,9 +213,24 @@ function channelsPage(root) {
     const active = activeChannels();
     const rows = rowsOf().filter(matches).sort((a, b) => a.freq_hz - b.freq_hz);
     count.textContent = list.error ? list.error.message : `${fmtCount(rows.length)} of ${fmtCount(state.channels.length)} watched`;
-    tbody.replaceChildren(...(rows.length ? rows.map((c) => row(c, active)) :
+    page = Math.max(0, Math.min(page, Math.ceil(rows.length / PAGE) - 1));
+    const from = page * PAGE, shown = rows.slice(from, from + PAGE);
+    drawPager(rows.length, from, shown.length);
+    tbody.replaceChildren(...(rows.length ? shown.map((c) => row(c, active)) :
       [h('tr', {}, h('td', { colspan: 8, class: 'empty' }, 'No channels match.'))]));
     renderRanges();
+  }
+
+  // Drawn again only when it changes: the status redraws the list every second.
+  let paged = '';
+  function drawPager(all, from, n) {
+    if (paged === `${all} ${from}`) return;
+    paged = `${all} ${from}`;
+    const go = (by) => () => { page += by; render(); root.scrollIntoView(); };
+    fill(pager, all <= PAGE ? null : [
+      h('button', { type: 'button', disabled: from === 0, onclick: go(-1) }, 'Previous'),
+      h('span', { class: 'muted' }, `${fmtCount(from + 1)}–${fmtCount(from + n)} of ${fmtCount(all)}`),
+      h('button', { type: 'button', disabled: from + n >= all, onclick: go(1) }, 'Next')]);
   }
 
   function row(c, active) {
@@ -224,7 +242,7 @@ function channelsPage(root) {
       onclick: (ev) => { if (!ev.target.closest('a, button')) location.hash = channelHref(c.freq_hz); },
     },
     h('td', { class: 'mono' }, can('recordings.view') ? h('a', { class: 'freq-link', href: `#/recordings?freq=${MHZ(c.freq_hz, 4)}`, title: 'Recordings on this channel' }, MHZ(c.freq_hz, 4)) : MHZ(c.freq_hz, 4)),
-    h('td', { class: 'grow' }, h('a', { class: c.name ? 'ch-link' : 'ch-link muted', href: channelHref(c.freq_hz) }, c.name || 'Not identified'),
+    h('td', { class: 'grow' }, h('a', { class: c.name ? 'ch-link' : 'ch-link muted', href: channelHref(c.freq_hz) }, c.name || unnamed(c)),
       said ? h('span', { class: 'badge', title: 'Comments' }, `${said} comment${said === 1 ? '' : 's'}`) : null,
       // The other repeaters on it, told apart by tone.
       c.sites && c.sites.length > 1 ? h('ul', { class: 'sites' }, c.sites.slice(1).map((st) =>
@@ -267,7 +285,7 @@ function channelsPage(root) {
 // ----- the list as a file -----
 function channelFiles(list) {
   const body = h('div', { class: 'panel-body access-file' },
-    h('p', { class: 'muted' }, 'The channels, repeaters and ranges here as a config file (TOML): to keep a copy, change in an editor, or load into another scanner. Comments aren’t in it.'),
+    h('p', { class: 'muted' }, 'The channels, repeaters and ranges here as a config file (TOML): to keep a copy, change in an editor, or load into another scanner. Comments aren’t in it, nor are repeaters from RepeaterBook, whose data may not be passed on.'),
     h('div', {}, downloadLink(`${API}/channels/export`, 'Download', 'Download the channel list (.toml)')));
   if (can('channels.edit')) {
     const mode = h('select', {},
@@ -338,6 +356,12 @@ function channelPage(root, asked) {
   let stopped = false;
   const head = h('div'), about = h('div'), formBox = h('div', { hidden: true });
   const list = channelList(render);
+  /** The address of an entry's listing on RepeaterBook, if it is from there or has one. */
+  const listing = (e) => {
+    if (!e) return null;
+    const first = sharing(e.entry)[0] || e.entry;
+    return fromRepeaterBook(e.entry) || first.repeaterbook ? repeaterBookUrl(first.repeaterbook, first.call) : null;
+  };
   const comments = h('section', { class: 'panel' });
   const history = canLabel() ? h('section', { class: 'panel' }) : null;
   root.append(h('a', { href: '#/channels', class: 'nets-back' }, '← All channels'), head, about, formBox,
@@ -373,12 +397,13 @@ function channelPage(root, asked) {
     if (stopped) return;
     const { c, hz, e } = here();
     const input = c.kind === 'repeater_input';
-    const title = c.name || (e && shownName(e.entry)) || 'Not identified';
+    const title = c.name || (e && shownName(e.entry)) || unnamed(c);
     fill(head, h('div', { class: 'page-title ch-title' }, h('h1', {}, h('span', { class: 'mono' }, MHZ(hz, 4)), ' ', title, input ? ' (input)' : ''),
       canLabel() && list.band && formBox.hidden ? h('button', { type: 'button', class: 'icon-btn ch-edit', title: 'Edit this channel', 'aria-label': 'Edit this channel', onclick: openForm }, pencilIcon()) : null,
       helpLink('channels'),
       h('span', {}, channelBadges(c, activeChannels().has(c.freq_hz))),
       h('span', { class: 'spacer' }),
+      listing(e) ? h('a', { class: 'dl-btn', href: listing(e), target: '_blank', rel: 'noopener', title: 'This repeater’s listing on RepeaterBook' }, 'RepeaterBook ↗') : null,
       can('recordings.view') ? h('a', { class: 'dl-btn', href: `#/recordings?freq=${MHZ(hz, 4)}` }, 'Recordings') : null,
       can('channels.edit') && !c.unwatched && c.kind !== 'none' ? channelButtons(c, renderHead) : null));
   }
@@ -398,10 +423,10 @@ function channelPage(root, asked) {
     ].filter(Boolean).join(' · ');
     const book = fromRepeaterBook(x);
     fill(about,
+      listing(e) ? h('p', { class: 'net-facts rb-credit' }, 'Data courtesy of ', outLink(listing(e), 'RepeaterBook.com ↗')) : null,
       h('p', { class: 'net-facts' }, facts, c.pair_hz ? [' · ', h('a', { href: channelHref(c.pair_hz) }, `${c.kind === 'repeater_output' ? 'input' : 'output'} ${MHZ(c.pair_hz, 4)}`)] : null),
       shared.length > 1 ? h('ul', { class: 'sites net-facts' }, shared.slice(1).map((s) => h('li', {}, h('span', { class: 'mono' }, s.tone ? Number(s.tone).toFixed(1) : s.dcs ? `D${s.dcs}` : 'no tone'), ' ', siteName(s),
         s.repeaterbook || (book && !s.local) ? [' · ', outLink(repeaterBookUrl(s.repeaterbook, s.call), 'RepeaterBook ↗')] : null))) : null,
-      book || first.repeaterbook ? h('p', { class: 'net-facts' }, outLink(repeaterBookUrl(first.repeaterbook, first.call), 'Data courtesy of RepeaterBook.com ↗')) : null,
       x.notes ? h('p', { class: 'ch-notes' }, x.notes) : null,
       e && e.updated_by && e.updated_by !== 'config file' && signedIn() ? h('p', { class: 'muted net-facts' }, `Last changed by ${e.updated_by}, ${dateTimeFmt.format(new Date(e.updated_ms))}`) : null,
       list.error ? h('p', { class: 'error' }, list.error.message) : null);

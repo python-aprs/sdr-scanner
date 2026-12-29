@@ -34,7 +34,7 @@
 //! | `GET /api/v1/winlink` | `winlink.view`: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
 //! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `since`, `until`, `call`: from or to this callsign) |
-//! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view`, `ft8.view` or `data.view` for the list without lockouts |
+//! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view`, `ft8.view` or `data.view` for the list without lockouts. Visitors don't get RepeaterBook's names |
 //! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, names for the nodes in them, and `nodes`, all there are (see [`node`]); 404 without `serve --node` (`node`: its number, else the first; `limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
 //! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (`node`), see [`node::commands`] |
 //! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number (`node`) |
@@ -42,7 +42,7 @@
 //! | `GET /api/v1/egress` | `admin.traffic`: bytes sent per class this month and earlier ones (see [`egress`]) |
 //! | `PATCH /api/v1/channels/{freq_hz}` | `channels.edit` (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
 //! | `DELETE /api/v1/channels/{freq_hz}/override` | `channels.edit` (+ CSRF): back to the channel list |
-//! | `GET /api/v1/channels/entries` | `channels.view`: the channel list itself (see [`channel_list`]): `entries`, each with its `id`, `version` and `entry` as config files write it plus a `kind` (`channel`, `repeater`, `lockout`); how many `comments` each frequency has |
+//! | `GET /api/v1/channels/entries` | `channels.view`: the channel list itself (see [`channel_list`]), for visitors without RepeaterBook's repeaters: `entries`, each with its `id`, `version` and `entry` as config files write it plus a `kind` (`channel`, `repeater`, `lockout`); how many `comments` each frequency has |
 //! | `POST /api/v1/channels/entries` | `channels.label` for a plain named channel, `channels.edit` for any (+ CSRF): add an entry |
 //! | `PUT /api/v1/channels/entries/{id}` | `channels.label` to change names, tones and notes, `channels.edit` for the rest (+ CSRF): `{"entry": {..}, "version": ".."}`; 409 if it was changed since that version |
 //! | `DELETE /api/v1/channels/entries/{id}` | `channels.edit` (+ CSRF) |
@@ -51,7 +51,7 @@
 //! | `GET /api/v1/channels/comments?freqs=` | `channels.view` |
 //! | `POST /api/v1/channels/comments` | `channels.comment` (+ CSRF): `{"freq_hz", "text"}` |
 //! | `DELETE /api/v1/channels/comments/{id}` | `channels.comment` for your own, `channels.edit` for anyone's (+ CSRF) |
-//! | `GET /api/v1/channels/export` | `channels.view`: the list as a config file (TOML) |
+//! | `GET /api/v1/channels/export` | `channels.view`: the list as a config file (TOML), without RepeaterBook's repeaters |
 //! | `POST /api/v1/channels/import` | `channels.edit` (+ CSRF): load one (`mode` `add`, `update` or `replace`; `dry_run=true` says what would change) |
 //! | `GET /api/v1/live` (WebSocket) | `live.view`, `recordings.view`, `packets.view`, `ft8.view` or `data.view`, each for its own part; see [`live`] |
 //! | `GET /api/v1/audio` (WebSocket) | `live.listen`; see [`audio`] |
@@ -221,8 +221,8 @@ pub struct ActiveChannel {
     pub secs: f64,
     /// `nbfm`, `dmr`, `usb`, ... (see `scanner_core::config::Mode`).
     pub mode: String,
-    /// On a channel several repeaters share, the one whose tone it carries,
-    /// once that is heard.
+    /// The channel's name; where several repeaters share it, the one whose
+    /// tone it carries, once that is heard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }

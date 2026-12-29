@@ -662,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="JSON",
-        help="RepeaterBook export (fetch_repeaterbook.py) to fill in missing tones from; repeatable",
+        help="RepeaterBook JSON export to fill in missing tones from; repeatable",
     )
     ap.add_argument(
         "--repeaterbook-all",

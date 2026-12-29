@@ -344,7 +344,7 @@ const HELP = [
       { dl: [
         ['Comments', 'Who or what you heard, on any frequency, listed or not. Everyone who sees Channels can read them; only people who are logged in see who wrote them.'],
         ['The pencil', 'Name a frequency nobody has identified, or correct a name, tone, callsign or notes. The new name shows on the recordings already made there too. This changes nothing about what is recorded.'],
-        ['Repeaters from RepeaterBook', 'Link to their listing. Their name, callsign, location, frequencies and tones are corrected there; here you can add notes, and other repeaters that share the output.'],
+        ['Repeaters from RepeaterBook', 'Shown with their details to people who are logged in, and link to their listing. Their name, callsign, location, frequencies and tones are corrected there; here you can add notes, and other repeaters that share the output.'],
         ['Changes', 'Everything done to that entry, by whom, each with an **Undo**.'],
       ] },
       'Each takes a permission: ask an admin if you don’t see the buttons.',
@@ -358,7 +358,7 @@ const HELP = [
         ['Transcribe', 'Speech to text of every recording on the channel. It costs money, so switching it on also takes the permission to ask for transcripts.'],
         ['Wide audio', 'Recorded up to 6.8 kHz instead of 3.4, for data modes that fill the channel.'],
         ['Reset / Remove', 'Take back a lockout or priority set with its button. **Remove** clears a lockout on a frequency that isn’t a listed channel, such as an automatic spur lockout.'],
-        ['Load or download the list', 'The whole list as a config file (TOML). Loading one shows what it would change first, and can add to the list, update it or replace it.'],
+        ['Load or download the list', 'The list as a config file (TOML), without the repeaters from RepeaterBook, whose data may not be passed on. Loading one shows what it would change first, and can add to the list, update it or replace it.'],
       ] },
     ],
   },

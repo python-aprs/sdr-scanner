@@ -536,7 +536,7 @@ function viewLive(root) {
     e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
     e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
     const name = r.name || (c && c.name);
-    e.name.textContent = name || 'Not identified';
+    e.name.textContent = name || unnamed(c);
     e.name.title = name ? `${name}: notes and comments${can('channels.edit') ? ', lock out' : ''}` : 'What is this? Comments, and naming it';
     e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
       : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';

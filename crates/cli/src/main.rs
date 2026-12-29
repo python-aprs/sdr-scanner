@@ -1628,7 +1628,7 @@ fn config_export(file: &Path, dir: &Path, profile: Option<String>) -> Result<()>
         .into_iter()
         .map(|l| l.entry)
         .collect();
-    let text = scanner_web::channel_list::to_toml(&band.with_lists(lists));
+    let text = scanner_web::channel_list::to_toml(&band, lists);
     print!("{}", text.map_err(|e| anyhow::anyhow!(e))?);
     Ok(())
 }
