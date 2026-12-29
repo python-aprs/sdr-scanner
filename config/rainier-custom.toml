@@ -37,11 +37,11 @@ freq     = "446.0000 MHz"
 name     = "National simplex calling"
 priority = true
 
-# Commercial traffic, by ear; whose isn't known.
+# Commercial traffic, by ear.
 [[profiles.rainier-70cm.channels]]
 freq  = "442.1750 MHz"
-name  = "Commercial DMR"
-notes = "Sounds like commercial traffic, unexpected in an amateur band. DMR, color code 1, talkgroup 3. W7BO Woodland, WA is coordinated here (WWARA list, 114.8 Hz) but has not been heard."
+name  = "WQCK653 (commercial DMR)"
+notes = "Sounds like commercial traffic, unexpected in an amateur band. Morse ID WQCK653, put together from partial decodes. DMR, color code 1, talkgroup 3. W7BO Woodland, WA is coordinated here (WWARA list, 114.8 Hz) but has not been heard."
 
 [[profiles.rainier-70cm.channels]]
 freq  = "442.4375 MHz"
