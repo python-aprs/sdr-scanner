@@ -145,6 +145,7 @@ fn plan() -> Vec<Slot> {
                 priority: false,
                 record: true,
                 wide_audio: false,
+                decode: true,
                 name: None,
                 origin: if afsk {
                     SlotOrigin::Listed
@@ -165,6 +166,7 @@ fn plan() -> Vec<Slot> {
             priority: false,
             record: true,
             wide_audio: false,
+            decode: true,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,

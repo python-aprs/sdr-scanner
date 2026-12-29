@@ -56,6 +56,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --target x86_64-apple-darwin
 
+  vara:
+    name: VARA reader (Rust)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: tools/decode/vara-decode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/decode/vara-decode
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked
+      - run: cargo test --locked
+
   synth:
     name: Python synth + end-to-end
     needs: rust

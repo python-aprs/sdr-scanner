@@ -205,9 +205,9 @@ const HELP = [
       'The **Data** page has everything the scanner decoded that isn’t voice. **All** lists it together, newest first. There are far more APRS packets, other packets and FT8 messages than anything else, so those are counted in one line for each stretch between two other entries. **Show packets** lists them in place.',
       { ul: [
         'The chart on top has a row for each kind over the last 24 hours, or the time you filter by. A brighter mark means more was heard. Click a name to go to its view.',
-        '**APRS**, **Winlink**, **Pictures** and **FT8** each show one kind. **Raw** lists every packet, those that carry Winlink mail included.',
+        '**APRS**, **Winlink**, **Pictures** and **FT8** each show one kind. **Raw** lists every packet, those that carry Winlink mail included, and with **Sent with** set to VARA FM, every VARA link.',
         'The filters stay as you go from one view to another.',
-        'Pictures are decoded from the recordings a little after they were heard, when the scanner has time. While some are waiting, the page says how many and how far behind it is.',
+        'Pictures, VARA and Modem73 are decoded from the recordings a little after they were heard, when the scanner has time. While some are waiting, the page says how many and how far behind it is.',
       ] },
     ],
   },
@@ -220,6 +220,18 @@ const HELP = [
         '**First 60%** means the signal ended or was lost before the picture did. The rest is left grey.',
         'On [Recordings](#/recordings), a recording that holds a picture says so and links to it.',
         'A picture is deleted together with its recording when space runs out, unless the recording is starred.',
+      ] },
+    ],
+  },
+  {
+    id: 'modems', title: 'VARA and Modem73',
+    blocks: [
+      'VARA FM and Modem73 are data modems that stations use in place of 1200 baud packet radio, mostly to pass Winlink mail. The scanner recognizes both in its FM recordings and reads them once the frequency has been quiet for half a minute, so that a whole session is one entry.',
+      { ul: [
+        'Winlink mail sent with them is listed with the rest under [Winlink](#/data?view=winlink). **Sent with** there, and under **Raw**, shows only one kind.',
+        '**Show what was sent** opens a VARA link as a conversation. **[part missing]** stands for what was too damaged to read.',
+        'A VARA link can only be read from its first call on. One whose start wasn’t heard is listed as **Not decoded**.',
+        'VARA FM wide needs a channel recorded with wide audio, an option in the scanner’s config file.',
       ] },
     ],
   },
@@ -245,7 +257,7 @@ const HELP = [
         '**Contains** looks through callsigns, subjects and the text of the mail.',
         'Most sessions are a station checking for mail and finding none. Tick **Show sessions without mail** to list those too.',
       ] },
-      'An AllStar node next to the scanner can be a Winlink gateway itself, for packet stations or for ones that use VARA FM (narrow) or Modem73, one kind at a time. Whoever may give the node commands turns it on from the [Node](#/node) page. The node then says which mode is active and its ID once, and makes no announcements of its own until the gateway is off. Only packet sessions show up here: the scanner doesn’t decode the other two.',
+      'An AllStar node next to the scanner can be a Winlink gateway itself, for packet stations or for ones that use VARA FM (narrow) or Modem73, one kind at a time. Whoever may give the node commands turns it on from the [Node](#/node) page. The node then says which mode is active and its ID once, and makes no announcements of its own until the gateway is off. Its VARA and Modem73 sessions show up here once their recordings have been decoded.',
     ],
   },
   {
@@ -345,6 +357,7 @@ const HELP = [
         ['Lock out', 'Stops the channel being decoded and recorded, for everyone. It asks once more first. To silence a channel only for yourself, use its Mute on the Live page instead.'],
         ['Priority', 'The channel always opens, even when the scanner is already recording as many channels as it allows at once.'],
         ['Wide audio', 'Recorded up to 6.8 kHz instead of 3.4, for data modes that fill the channel. Set in the config file.'],
+        ['No decoding', 'Its recordings aren’t looked through for pictures and other data. Set in the config file.'],
         ['Reset / Remove', 'Undo a change made here and go back to the config file. **Remove** clears a lockout on a frequency that isn’t a listed channel, such as an automatic spur lockout.'],
       ] },
     ],

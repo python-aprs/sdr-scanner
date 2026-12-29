@@ -1160,6 +1160,7 @@ mod tests {
             priority: false,
             record: true,
             wide_audio: false,
+            decode: true,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
@@ -1332,6 +1333,7 @@ mod tests {
         );
         let wide = Slot {
             wide_audio: true,
+            decode: true,
             ..slot(-200e3)
         };
         let (out, _) = collect(&x, &[wide, slot(300e3)], ScannerConfig::default());

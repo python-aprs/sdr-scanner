@@ -36,6 +36,33 @@ pub fn steadiness(samples: &[f32], rate: u32) -> (f64, f64) {
     )
 }
 
+/// How far below the loudest a frame may be to be part of a transmission
+/// (dB); below is a pause, with whatever noise is in it.
+const PAUSE_DB: f32 = 20.0;
+
+/// The same for a recording of several transmissions, pauses between them
+/// left out, and how long they are together (s).
+pub fn steadiness_between_pauses(samples: &[f32], rate: u32) -> (f64, f64) {
+    let n = ((rate as f64 * FRAME) as usize).max(1);
+    let mut db: Vec<f32> = samples
+        .chunks_exact(n)
+        .map(|c| c.iter().map(|v| v * v).sum::<f32>() / n as f32)
+        .filter(|&p| p > 1e-8)
+        .map(|p| 10.0 * p.log10())
+        .collect();
+    db.sort_by(f32::total_cmp);
+    let Some(&loud) = db.get(db.len() * 9 / 10) else {
+        return (0.0, 0.0);
+    };
+    let sent = &db[db.partition_point(|&d| d < loud - PAUSE_DB)..];
+    let median = sent[sent.len() / 2];
+    let near = sent.iter().filter(|&&d| (d - median).abs() <= NEAR_DB);
+    (
+        near.count() as f64 / sent.len() as f64,
+        sent.len() as f64 * FRAME,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,5 +83,18 @@ mod tests {
         half[..rate as usize * 2].fill(0.0);
         assert_eq!(steadiness(&half, rate), (1.0, 0.5));
         assert_eq!(steadiness(&[], rate), (0.0, 0.0));
+        // Pauses with a little noise in them don't count, syllables do.
+        let mut overs: Vec<f32> = (0..rate as usize * 4).map(tone).collect();
+        overs[8000..20_000].iter_mut().for_each(|v| *v *= 0.01);
+        let (steady, secs) = steadiness_between_pauses(&overs, rate);
+        assert!(
+            steady == 1.0 && (secs - 2.5).abs() < 0.05,
+            "{steady} {secs}"
+        );
+        let speech: Vec<f32> = (0..rate as usize * 4)
+            .map(|i| tone(i) * if i / 1000 % 2 == 0 { 1.0 } else { 0.2 })
+            .collect();
+        assert!(steadiness_between_pauses(&speech, rate).0 < 0.7);
+        assert_eq!(steadiness_between_pauses(&[], rate), (0.0, 0.0));
     }
 }

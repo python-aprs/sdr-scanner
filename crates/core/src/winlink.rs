@@ -106,6 +106,24 @@ pub struct Heard {
     pub freq_hz: f64,
     /// The frame without its FCS.
     pub raw: Vec<u8>,
+    /// What it was sent with, when not a packet radio modem: `Modem73`.
+    pub modem: Option<String>,
+}
+
+/// A connection made with a modem that carries bytes rather than packets
+/// (VARA).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stream {
+    pub id: i64,
+    pub modem: String,
+    pub freq_hz: f64,
+    pub start_ns: i64,
+    pub end_ns: i64,
+    /// Who called whom.
+    pub ends: [String; 2],
+    /// What was sent, in order: when, by which of `ends`, and the bytes, or
+    /// `None` where some are missing.
+    pub sent: Vec<(i64, usize, Option<Vec<u8>>)>,
 }
 
 /// A numbered frame, as each time it was heard had it. The decoder repairs
@@ -222,6 +240,7 @@ struct Connection {
     /// The two stations; the first one called, when that was heard.
     ends: [String; 2],
     called: bool,
+    modem: Option<String>,
     freq_hz: f64,
     id: i64,
     start_ns: i64,
@@ -273,6 +292,7 @@ fn connections(heard: &[Heard]) -> Vec<Connection> {
             let c = Connection {
                 ends: [f.source.clone(), f.dest.clone()],
                 called: kind == Kind::Connect,
+                modem: p.modem.clone(),
                 freq_hz: p.freq_hz,
                 id: p.id,
                 start_ns: p.time_ns,
@@ -303,6 +323,38 @@ fn connections(heard: &[Heard]) -> Vec<Connection> {
     done.extend(open.into_values());
     done.sort_by_key(|c| (c.start_ns, c.id));
     done
+}
+
+impl Connection {
+    /// A stream's pieces stand for numbered frames, and one that is missing
+    /// for a number not heard.
+    fn of(s: &Stream) -> Connection {
+        let mut sent: [Direction; 2] = Default::default();
+        for (time_ns, from, bytes) in &s.sent {
+            let d = &mut sent[from & 1];
+            let at = d.high.map_or(0, |h| h + 1);
+            d.high = Some(at);
+            if let Some(b) = bytes {
+                let mut f = Numbered {
+                    time_ns: *time_ns,
+                    versions: Vec::new(),
+                };
+                f.add(b);
+                d.frames.insert(at, f);
+            }
+        }
+        Connection {
+            ends: s.ends.clone(),
+            called: true,
+            modem: Some(s.modem.clone()),
+            freq_hz: s.freq_hz,
+            id: s.id,
+            start_ns: s.start_ns,
+            end_ns: s.end_ns,
+            pending: None,
+            sent,
+        }
+    }
 }
 
 // ----- B2F -----
@@ -825,8 +877,10 @@ pub struct Transfer {
 /// One connection between two stations running Winlink.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Session {
-    /// The first packet's id.
+    /// The first packet's id, or the [`Stream`]'s.
     pub id: i64,
+    /// What it was sent with, when not a packet radio modem.
+    pub modem: Option<String>,
     pub freq_hz: f64,
     pub start_ns: i64,
     pub end_ns: i64,
@@ -856,12 +910,15 @@ struct Pieces {
     bytes: Vec<Option<u8>>,
 }
 
-/// Find the Winlink sessions in `heard` (in the order it was heard), and
-/// read the messages they passed.
-pub fn sessions(heard: &[Heard]) -> Mail {
+/// Find the Winlink sessions in `heard` (in the order it was heard) and in
+/// `streams`, and read the messages they passed.
+pub fn sessions(heard: &[Heard], streams: &[Stream]) -> Mail {
     let mut mail = Mail::default();
     let mut pieces: HashMap<String, Pieces> = HashMap::new();
-    for c in connections(heard) {
+    let mut all = connections(heard);
+    all.extend(streams.iter().map(Connection::of));
+    all.sort_by_key(|c| (c.start_ns, c.id));
+    for c in all {
         let sides = [Side::read(&c.sent[0]), Side::read(&c.sent[1])];
         if !sides.iter().any(|s| s.b2f || !s.offers.is_empty()) {
             continue;
@@ -945,6 +1002,7 @@ pub fn sessions(heard: &[Heard]) -> Mail {
         transfers.sort_by_key(|t| t.time_ns);
         mail.sessions.push(Session {
             id: c.id,
+            modem: c.modem.clone(),
             freq_hz: c.freq_hz,
             start_ns: c.start_ns,
             end_ns: c.end_ns,
@@ -1113,6 +1171,7 @@ mod tests {
                 time_ns: id * 1_000_000_000,
                 freq_hz: 144.92e6,
                 raw,
+                modem: None,
             });
         }
         fn connect(&mut self) {
@@ -1201,7 +1260,7 @@ mod tests {
 
     #[test]
     fn reads_a_message() {
-        let mail = sessions(&example());
+        let mail = sessions(&example(), &[]);
         assert_eq!(mail.sessions.len(), 1);
         let s = &mail.sessions[0];
         assert_eq!((s.caller.as_str(), s.called.as_str()), ("W1AW", "N0CALL"));
@@ -1219,9 +1278,53 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_of_bytes_reads_the_same() {
+        let text = letter("AAAABBBBCCCC", 40);
+        let packed = pack(&text);
+        let offer = format!("FC EM AAAABBBBCCCC {} {} 0\r", text.len(), packed.len());
+        let sent = |cut: bool| {
+            let mut sent = vec![
+                (1, 1, Some(b"[WL2K-5.0-B2FWIHJM$]\rCMS via".to_vec())),
+                (2, 1, Some(b" N0CALL >\r".to_vec())),
+                (3, 0, Some(b"[RMS Express-1.8.6.0-B2FHM$]\r".to_vec())),
+                (4, 0, Some(format!("{offer}F> 00\r").into_bytes())),
+                (5, 1, Some(b"FS Y\r".to_vec())),
+            ];
+            for (i, b) in blocks("Hello", 0, &packed).chunks(200).enumerate() {
+                sent.push((6, 0, (!cut || i != 2).then(|| b.to_vec())));
+            }
+            Stream {
+                id: -4,
+                modem: "VARA FM".into(),
+                freq_hz: 144.96e6,
+                start_ns: 1,
+                end_ns: 9,
+                ends: ENDS.map(String::from),
+                sent,
+            }
+        };
+        let whole = sessions(&example(), &[]);
+        let mail = sessions(&[], &[sent(false)]);
+        assert_eq!(mail.messages, whole.messages);
+        let s = &mail.sessions[0];
+        assert_eq!(
+            (s.caller.as_str(), s.modem.as_deref()),
+            ("W1AW", Some("VARA FM"))
+        );
+        assert_eq!((s.id, s.missed), (-4, 0));
+        // Next to the packets of the same message, a hole does no harm.
+        let mail = sessions(&example(), &[sent(true)]);
+        assert_eq!(
+            mail.sessions.iter().map(|s| s.missed).collect::<Vec<_>>(),
+            [1, 0]
+        );
+        assert_eq!(mail.messages, whole.messages);
+    }
+
+    #[test]
     fn repeats_fill_holes() {
         let mut heard = example();
-        let whole = sessions(&heard);
+        let whole = sessions(&heard, &[]);
         // A data frame missed, then sent again after the two that followed.
         let n = heard.len() - 8;
         let i = (n..).find(|&i| heard[i].raw[14] & 1 == 0).unwrap();
@@ -1232,7 +1335,7 @@ mod tests {
         heard.insert(i + 2, again.clone());
         // And once more.
         heard.push(again);
-        let mail = sessions(&heard);
+        let mail = sessions(&heard, &[]);
         assert_eq!(mail.messages, whole.messages);
         assert_eq!(mail.sessions[0].missed, 0);
     }
@@ -1248,7 +1351,7 @@ mod tests {
         air.say(0, &blocks("Hello", 0, &packed));
         // The sixth data frame isn't heard.
         air.heard.remove(from + 10);
-        let mail = sessions(&air.heard);
+        let mail = sessions(&air.heard, &[]);
         let m = &mail.messages["AAAABBBBCCCC"];
         assert!(!m.complete);
         assert_eq!(mail.sessions[0].missed, 1);
@@ -1261,7 +1364,7 @@ mod tests {
         air.greet();
         air.offer("AAAABBBBCCCC", &text, &packed, "!500");
         air.say(0, &blocks("Hello", 500, &packed));
-        let mail = sessions(&air.heard);
+        let mail = sessions(&air.heard, &[]);
         assert_eq!(mail.sessions.len(), 2);
         assert_eq!(mail.sessions[1].transfers[0].offset, 500);
         assert!(mail.messages["AAAABBBBCCCC"].complete);
@@ -1297,7 +1400,7 @@ mod tests {
         // B's opening frame isn't heard.
         air.heard.remove(from);
         air.say(0, &blocks("Hello", 0, &packed[2]));
-        let mail = sessions(&air.heard);
+        let mail = sessions(&air.heard, &[]);
         assert!(mail.sessions[0].transfers[0].declined);
         assert_eq!(mail.messages[mids[1]].have, 0);
         assert!(mail.messages[mids[2]].complete);
@@ -1311,9 +1414,9 @@ mod tests {
             for at in 14..heard[i].raw.len().min(24) {
                 let mut h = heard.clone();
                 h[i].raw[at] ^= 0xff;
-                sessions(&h);
+                sessions(&h, &[]);
                 h[i].raw.truncate(at);
-                sessions(&h);
+                sessions(&h, &[]);
             }
         }
     }

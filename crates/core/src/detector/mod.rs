@@ -947,6 +947,7 @@ mod tests {
             priority: false,
             record: true,
             wide_audio: false,
+            decode: true,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,

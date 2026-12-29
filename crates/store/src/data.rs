@@ -6,15 +6,17 @@
 //! Files that go with a row (a picture) are kept in the recordings folder as
 //! long as the recording is.
 
-use crate::index::{Index, IndexError, PacketQuery};
+use crate::index::{Index, IndexError, PacketQuery, PacketRow};
 use rusqlite::{OptionalExtension, Row as SqlRow, params};
+use scanner_core::winlink::Stream;
 use std::path::Path;
 
 /// Something decoded from a recording.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Data {
     pub id: i64,
-    /// `picture`.
+    /// `picture`, or `session`: what stations sent each other with a data
+    /// modem, or what one sent to all.
     pub kind: String,
     /// The mode it was sent with, as shown: `SSTV Robot 36`.
     pub mode: Option<String>,
@@ -64,9 +66,21 @@ pub struct Job {
     pub recording: i64,
     pub wav_path: String,
     pub start_ns: i64,
+    pub end_ns: i64,
     pub freq_hz: f64,
     pub audio_rate: u32,
 }
+
+/// A recording as part of a session (see [`Index::next_held`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub job: Job,
+    pub channel: Option<String>,
+}
+
+/// What a session's recordings held: each piece with the recording it began
+/// in, and the packets among it.
+pub type Found<'a> = (&'a [(i64, NewData<'a>)], &'a [PacketRow]);
 
 /// How far the decoder is behind.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
@@ -99,6 +113,8 @@ pub struct Connected {
     pub freq_hz: f64,
     pub source: String,
     pub dest: String,
+    /// What it was sent with, when not a packet radio modem.
+    pub modem: Option<String>,
 }
 
 /// The high-volume kinds that are shown as a [`Run`].
@@ -150,9 +166,97 @@ fn data(r: &SqlRow) -> rusqlite::Result<Data> {
     })
 }
 
+fn job(r: &SqlRow) -> rusqlite::Result<Job> {
+    Ok(Job {
+        recording: r.get(0)?,
+        wav_path: r.get(1)?,
+        start_ns: r.get(2)?,
+        end_ns: r.get::<_, Option<i64>>(3)?.unwrap_or(r.get(2)?),
+        freq_hz: r.get(4)?,
+        audio_rate: r.get(5)?,
+    })
+}
+
+fn insert(
+    db: &rusqlite::Connection,
+    recording: i64,
+    d: &NewData,
+    now_ns: i64,
+) -> rusqlite::Result<()> {
+    let detail = (!d.detail.is_null()).then(|| d.detail.to_string());
+    db.execute(
+        "INSERT INTO data (kind, mode, start_ns, end_ns, freq_hz, channel,
+             transmission_id, text, detail, decoded_ns, file_path, file_bytes)
+         SELECT ?2, ?3, ?4, ?5, freq_hz, channel, id, ?6, ?7, ?8, ?9, ?10
+         FROM transmissions WHERE id = ?1",
+        params![
+            recording,
+            d.kind,
+            d.mode,
+            d.start_ns,
+            d.end_ns,
+            d.text,
+            detail,
+            now_ns,
+            d.file.map(|f| f.0),
+            d.file.map(|f| f.1 as i64),
+        ],
+    )?;
+    Ok(())
+}
+
+/// What two stations sent each other over a link, from its `detail`:
+/// `from` and `to` (who called whom) and `turns`, each with `at` (seconds
+/// from the start), `from` (0 the caller, 1 the called) and `hex`, or no
+/// `hex` where bytes are missing.
+fn stream(d: &Data) -> Option<Stream> {
+    let call = |k: &str| d.detail[k].as_str().map(String::from);
+    let sent = d.detail["turns"].as_array()?.iter().filter_map(|t| {
+        let at = d.start_ns + (t["at"].as_f64()? * 1e9) as i64;
+        let from = t["from"].as_u64()? as usize;
+        Some((at, from, t["hex"].as_str().map(unhex)))
+    });
+    Some(Stream {
+        // Apart from the ids of packets, which other sessions have.
+        id: -d.id,
+        modem: d.mode.clone().unwrap_or_default(),
+        freq_hz: d.freq_hz,
+        start_ns: d.start_ns,
+        end_ns: d.end_ns,
+        ends: [call("from")?, call("to")?],
+        sent: sent.collect(),
+    })
+}
+
+/// Bytes written as hex digits; anything else is left out.
+pub fn unhex(s: &str) -> Vec<u8> {
+    s.as_bytes()
+        .chunks_exact(2)
+        .filter_map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
+        .collect()
+}
+
+/// The text in some bytes, `·` for what isn't.
+pub fn plain(b: &[u8]) -> String {
+    let s = String::from_utf8_lossy(b).replace("\r\n", "\n");
+    s.chars()
+        .map(|c| match c {
+            '\r' | '\n' => '\n',
+            '\t' => '\t',
+            c if c.is_control() || c == '\u{fffd}' => '·',
+            c => c,
+        })
+        .collect()
+}
+
 /// Shortest recording worth looking through (s): the quickest picture takes
 /// longer.
 const MIN_SECS: f64 = 2.0;
+
+/// Recordings of one frequency closer together than this are one session.
+const SESSION_GAP_NS: i64 = 30_000_000_000;
+/// The longest stretch before and after a recording its session may have.
+const SESSION_MAX_NS: i64 = 30 * 60_000_000_000;
 
 /// The recordings that may hold data: FM and SSB ones that aren't a digital
 /// voice call.
@@ -160,6 +264,17 @@ const DECODABLE: &str = "status = 'complete' AND mode IN ('nbfm', 'usb', 'lsb')"
 
 impl Index {
     // ---- the queue ----
+
+    /// Note that a recording is not to be looked through, as its channel is
+    /// set not to be (`decode = false`), so that a backfill leaves it alone.
+    pub fn skip_decode(&self, recording: i64, now_ns: i64) -> Result<(), IndexError> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO decode_jobs (transmission_id, status, backfill, queued_ns)
+             VALUES (?1, 'skipped', 0, ?2)",
+            params![recording, now_ns],
+        )?;
+        Ok(())
+    }
 
     /// Queue a recording for the decoder, if it may hold data.
     pub fn queue_decode(&self, recording: i64, now_ns: i64) -> Result<(), IndexError> {
@@ -204,39 +319,217 @@ impl Index {
         Ok(())
     }
 
-    /// Take the next recording to look through: new ones as they came, then
-    /// old ones, newest first.
-    pub fn next_decode(&self) -> Result<Option<Job>, IndexError> {
-        for (backfill, order) in [(0, "j.queued_ns, t.id"), (1, "t.id DESC")] {
-            let job = self
-                .db
-                .prepare_cached(&format!(
-                    "SELECT t.id, t.wav_path, t.start_ns, t.freq_hz, t.audio_rate
-                     FROM decode_jobs j JOIN transmissions t ON t.id = j.transmission_id
-                     WHERE j.status = 'pending' AND j.backfill = ?1 AND t.status = 'complete'
-                     ORDER BY {order} LIMIT 1"
-                ))?
-                .query_row([backfill], |r| {
-                    Ok(Job {
-                        recording: r.get(0)?,
-                        wav_path: r.get(1)?,
-                        start_ns: r.get(2)?,
-                        freq_hz: r.get(3)?,
-                        audio_rate: r.get(4)?,
-                    })
-                })
-                .optional()?;
-            if let Some(j) = job {
-                self.db.execute(
-                    "UPDATE decode_jobs SET status = 'running', tries = tries + 1
-                     WHERE transmission_id = ?1",
-                    [j.recording],
-                )?;
-                return Ok(Some(j));
+    /// Take the next recording to look through: a new one, in the order they
+    /// came, or an old one (`backfill`), the newest first.
+    pub fn next_decode(&self, backfill: bool) -> Result<Option<Job>, IndexError> {
+        let order = if backfill {
+            "t.id DESC"
+        } else {
+            "j.queued_ns, t.id"
+        };
+        let job = self
+            .db
+            .prepare_cached(&format!(
+                "SELECT t.id, t.wav_path, t.start_ns, t.end_ns, t.freq_hz, t.audio_rate
+                 FROM decode_jobs j JOIN transmissions t ON t.id = j.transmission_id
+                 WHERE j.status = 'pending' AND j.backfill = ?1 AND t.status = 'complete'
+                 ORDER BY {order} LIMIT 1"
+            ))?
+            .query_row([backfill], job)
+            .optional()?;
+        if let Some(j) = &job {
+            self.db.execute(
+                "UPDATE decode_jobs SET status = 'running', tries = tries + 1
+                 WHERE transmission_id = ?1",
+                [j.recording],
+            )?;
+        }
+        Ok(job)
+    }
+
+    /// A recording that was looked through sounds like part of a session:
+    /// take it up again with those around it ([`Self::next_held`]). Only for
+    /// FM recordings.
+    pub fn hold_decode(&self, recording: i64) -> Result<(), IndexError> {
+        self.db.execute(
+            "UPDATE decode_jobs SET status = 'held' WHERE transmission_id = ?1
+                 AND EXISTS (SELECT 1 FROM transmissions WHERE id = ?1 AND mode = 'nbfm')",
+            [recording],
+        )?;
+        Ok(())
+    }
+
+    /// The recordings of the next session to decode, oldest first: one kept
+    /// with [`Self::hold_decode`] and all those around it on its frequency.
+    /// Waits until the frequency has been quiet for a while.
+    pub fn next_held(&self, backfill: bool, now_ns: i64) -> Result<Option<Vec<Part>>, IndexError> {
+        let held: Vec<i64> = self
+            .db
+            .prepare_cached(
+                "SELECT j.transmission_id FROM decode_jobs j
+                 JOIN transmissions t ON t.id = j.transmission_id
+                 WHERE j.status = 'held' AND j.backfill = ?1 AND t.status = 'complete'
+                 ORDER BY t.start_ns",
+            )?
+            .query_map([backfill], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in held {
+            let parts = self.around(id)?;
+            let Some(end) = parts.iter().map(|p| p.job.end_ns).max() else {
+                continue;
+            };
+            let busy: bool = self.db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM transmissions WHERE status = 'recording'
+                     AND ABS(freq_hz - ?1) < 500 AND start_ns BETWEEN ?2 AND ?3)",
+                params![
+                    parts[0].job.freq_hz,
+                    parts[0].job.start_ns,
+                    end + SESSION_GAP_NS
+                ],
+                |r| r.get(0),
+            )?;
+            if busy || now_ns < end + SESSION_GAP_NS {
+                continue;
             }
+            self.set_held(&parts, "running")?;
+            return Ok(Some(parts));
         }
         Ok(None)
     }
+
+    /// The FM recordings of a session: this one and those before and after
+    /// it on its frequency without a longer pause between.
+    fn around(&self, recording: i64) -> Result<Vec<Part>, IndexError> {
+        let all: Vec<Part> = self
+            .db
+            .prepare_cached(
+                "SELECT t.id, t.wav_path, t.start_ns, t.end_ns, t.freq_hz, t.audio_rate,
+                        t.channel
+                 FROM transmissions t JOIN transmissions x ON x.id = ?1
+                 WHERE t.status = 'complete' AND t.mode = 'nbfm' AND t.wav_path > ''
+                   AND ABS(t.freq_hz - x.freq_hz) < 500
+                   AND t.start_ns BETWEEN x.start_ns - ?2 AND x.start_ns + ?2
+                 ORDER BY t.start_ns, t.id",
+            )?
+            .query_map(params![recording, SESSION_MAX_NS], |r| {
+                Ok(Part {
+                    job: job(r)?,
+                    channel: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(at) = all.iter().position(|p| p.job.recording == recording) else {
+            return Ok(Vec::new());
+        };
+        let near = |a: &Part, b: &Part| b.job.start_ns - a.job.end_ns < SESSION_GAP_NS;
+        let (mut lo, mut hi) = (at, at);
+        while lo > 0 && near(&all[lo - 1], &all[lo]) {
+            lo -= 1;
+        }
+        while hi + 1 < all.len() && near(&all[hi], &all[hi + 1]) {
+            hi += 1;
+        }
+        Ok(all[lo..=hi].to_vec())
+    }
+
+    /// Set the state of a session's held or running recordings.
+    fn set_held(&self, parts: &[Part], status: &str) -> Result<(), IndexError> {
+        let mut st = self.db.prepare_cached(
+            "UPDATE decode_jobs SET status = ?2
+             WHERE transmission_id = ?1 AND status IN ('held', 'running')",
+        )?;
+        for p in parts {
+            st.execute(params![p.job.recording, status])?;
+        }
+        Ok(())
+    }
+
+    /// Store what was found in a session's recordings, each piece with the
+    /// one it began in, or why they couldn't be decoded. Takes the place of
+    /// what was found in them before.
+    pub fn finish_session(
+        &self,
+        parts: &[Part],
+        version: i64,
+        found: Result<Found, &str>,
+        now_ns: i64,
+    ) -> Result<(), IndexError> {
+        let (Some(first), Some(end)) = (parts.first(), parts.iter().map(|p| p.job.end_ns).max())
+        else {
+            return Ok(());
+        };
+        let tx = self.db.unchecked_transaction()?;
+        if let Ok((data, packets)) = found {
+            for p in parts {
+                tx.execute(
+                    "DELETE FROM data WHERE transmission_id = ?1 AND kind = 'session'",
+                    [p.job.recording],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM packets WHERE modem IS NOT NULL AND ABS(freq_hz - ?1) < 500
+                     AND time_ns BETWEEN ?2 AND ?3",
+                params![first.job.freq_hz, first.job.start_ns, end],
+            )?;
+            for (recording, d) in data {
+                insert(&tx, *recording, d, now_ns)?;
+            }
+            for p in packets {
+                self.insert_packet(p)?;
+            }
+        }
+        tx.commit()?;
+        for p in parts {
+            self.db.execute(
+                "UPDATE decode_jobs SET status = ?2, version = ?3, done_ns = ?4, error = ?5
+                 WHERE transmission_id = ?1 AND status IN ('held', 'running')",
+                params![
+                    p.job.recording,
+                    if found.is_ok() { "done" } else { "failed" },
+                    version,
+                    now_ns,
+                    found.as_ref().err()
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether the scanner decoded packets on a frequency in this time.
+    pub fn has_packets(
+        &self,
+        freq_hz: f64,
+        start_ns: i64,
+        end_ns: i64,
+    ) -> Result<bool, IndexError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM packets WHERE modem IS NULL
+                 AND ABS(freq_hz - ?1) < 500 AND time_ns BETWEEN ?2 AND ?3)",
+            params![freq_hz, start_ns, end_ns],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The VARA links that passed Winlink mail, for
+    /// [`scanner_core::winlink::sessions`]: the newest
+    /// [`Self::STREAMS_MAX`], oldest first.
+    pub fn winlink_streams(&self) -> Result<Vec<Stream>, IndexError> {
+        let mut all: Vec<Stream> = self
+            .db
+            .prepare_cached(
+                "SELECT * FROM data WHERE kind = 'session'
+                     AND json_extract(detail, '$.winlink') AND json_extract(detail, '$.type') = 'link'
+                 ORDER BY start_ns DESC, id DESC LIMIT ?1",
+            )?
+            .query_map([Self::STREAMS_MAX as i64], data)?
+            .filter_map(|d| d.map(|d| stream(&d)).transpose())
+            .collect::<rusqlite::Result<_>>()?;
+        all.reverse();
+        Ok(all)
+    }
+
+    /// The most links [`Self::winlink_streams`] reads.
+    pub const STREAMS_MAX: usize = 1000;
 
     /// Store what was found in a recording, or why it couldn't be looked
     /// through, in place of what an earlier look found. Returns the files
@@ -260,25 +553,7 @@ impl Index {
             old.retain(|f: &String| !found.iter().any(|d| d.file.is_some_and(|(p, _)| p == f)));
             tx.execute("DELETE FROM data WHERE transmission_id = ?1", [recording])?;
             for d in found {
-                let detail = (!d.detail.is_null()).then(|| d.detail.to_string());
-                tx.execute(
-                    "INSERT INTO data (kind, mode, start_ns, end_ns, freq_hz, channel,
-                         transmission_id, text, detail, decoded_ns, file_path, file_bytes)
-                     SELECT ?2, ?3, ?4, ?5, freq_hz, channel, id, ?6, ?7, ?8, ?9, ?10
-                     FROM transmissions WHERE id = ?1",
-                    params![
-                        recording,
-                        d.kind,
-                        d.mode,
-                        d.start_ns,
-                        d.end_ns,
-                        d.text,
-                        detail,
-                        now_ns,
-                        d.file.map(|f| f.0),
-                        d.file.map(|f| f.1 as i64),
-                    ],
-                )?;
+                insert(&tx, recording, d, now_ns)?;
             }
         }
         tx.execute(
@@ -301,7 +576,7 @@ impl Index {
             "SELECT COALESCE(SUM(j.backfill = 0), 0), MIN(CASE j.backfill WHEN 0 THEN j.queued_ns END),
                     COALESCE(SUM(j.backfill), 0)
              FROM decode_jobs j JOIN transmissions t ON t.id = j.transmission_id
-             WHERE j.status IN ('pending', 'running') AND t.status = 'complete'",
+             WHERE j.status IN ('pending', 'running', 'held') AND t.status = 'complete'",
             [],
             |r| {
                 Ok(Queue {
@@ -354,6 +629,7 @@ impl Index {
                AND (?5 IS NULL OR instr(lower(COALESCE(text, '') || ' ' || COALESCE(mode, '')
                                               || ' ' || COALESCE(channel, '')), lower(?5)) > 0)
                AND (?6 = '[]' OR kind IN (SELECT value FROM json_each(?6)))
+               AND (?8 IS NULL OR substr(COALESCE(mode, ''), 1, length(?8)) = ?8)
              ORDER BY start_ns DESC, id DESC LIMIT ?7",
         )?;
         Ok(st
@@ -365,7 +641,8 @@ impl Index {
                     q.until_ns,
                     q.text,
                     kinds,
-                    q.limit.min(Self::TIMELINE_MAX) as i64
+                    q.limit.min(Self::TIMELINE_MAX) as i64,
+                    q.modem
                 ],
                 data,
             )?
@@ -419,7 +696,7 @@ impl Index {
     /// [`Self::TIMELINE_MAX`].
     pub fn connected(&self, q: &PacketQuery) -> Result<Vec<Connected>, IndexError> {
         let mut st = self.db.prepare_cached(
-            "SELECT time_ns, freq_hz, source, dest FROM packets
+            "SELECT time_ns, freq_hz, source, dest, modem FROM packets
              WHERE ui = 0 AND (?1 IS NULL OR freq_hz >= ?1) AND (?2 IS NULL OR freq_hz <= ?2)
                AND (?3 IS NULL OR time_ns >= ?3) AND (?4 IS NULL OR time_ns < ?4)
                AND (?5 IS NULL OR instr(lower(text), lower(?5)) > 0)
@@ -441,6 +718,7 @@ impl Index {
                         freq_hz: r.get(1)?,
                         source: r.get(2)?,
                         dest: r.get(3)?,
+                        modem: r.get(4)?,
                     })
                 },
             )?
@@ -589,7 +867,11 @@ mod tests {
             (1, Some(20), 2, false)
         );
         let mut order = Vec::new();
-        while let Some(j) = ix.next_decode().unwrap() {
+        let next = || {
+            let new = ix.next_decode(false).unwrap();
+            new.or_else(|| ix.next_decode(true).unwrap())
+        };
+        while let Some(j) = next() {
             order.push(j.recording);
             ix.finish_decode(j.recording, 1, Ok(&[]), 30).unwrap();
         }
@@ -652,12 +934,89 @@ mod tests {
         let id = recording(&ix, 1, "nbfm", 40.0);
         ix.queue_decode(id, 1).unwrap();
         for _ in 0..2 {
-            assert_eq!(ix.next_decode().unwrap().unwrap().recording, id);
-            assert_eq!(ix.next_decode().unwrap(), None, "taken");
+            assert_eq!(ix.next_decode(false).unwrap().unwrap().recording, id);
+            assert_eq!(ix.next_decode(false).unwrap(), None, "taken");
             ix.resume_decode().unwrap();
         }
-        assert_eq!(ix.next_decode().unwrap(), None);
+        assert_eq!(ix.next_decode(false).unwrap(), None);
         assert_eq!(ix.decode_queue().unwrap().waiting, 0);
+    }
+
+    #[test]
+    fn a_session_is_taken_whole_once_it_is_quiet() {
+        const S: i64 = 1_000_000_000;
+        let ix = Index::in_memory().unwrap();
+        // Three overs 10 s apart, the first too short to be queued, and one
+        // from an hour before.
+        let old = recording(&ix, 1000 * S, "nbfm", 5.0);
+        let ids = [(4600, 1.0), (4611, 5.0), (4626, 5.0)]
+            .map(|(t, secs)| recording(&ix, t * S, "nbfm", secs));
+        for id in ids {
+            ix.queue_decode(id, 1).unwrap();
+        }
+        while let Some(j) = ix.next_decode(false).unwrap() {
+            ix.finish_decode(j.recording, 1, Ok(&[]), 1).unwrap();
+            ix.hold_decode(j.recording).unwrap();
+        }
+        assert_eq!(ix.next_held(false, 4640 * S).unwrap(), None, "still going");
+        assert_eq!(ix.next_held(true, 4700 * S).unwrap(), None);
+        assert_eq!(ix.decode_queue().unwrap().waiting, 2);
+        let parts = ix.next_held(false, 4700 * S).unwrap().unwrap();
+        let got: Vec<i64> = parts.iter().map(|p| p.job.recording).collect();
+        assert_eq!(got, ids);
+        assert!(!got.contains(&old));
+        assert_eq!(ix.next_held(false, 4700 * S).unwrap(), None, "taken");
+
+        let link = |winlink: bool| NewData {
+            kind: "session",
+            mode: Some("VARA FM"),
+            start_ns: 4600 * S,
+            end_ns: 4630 * S,
+            detail: serde_json::json!({
+                "type": "link", "from": "N0CALL", "to": "W1AW", "winlink": winlink,
+                "turns": [{"at": 1.5, "from": 1, "hex": "4142"}, {"at": 2.0, "from": 0}],
+            }),
+            ..Default::default()
+        };
+        let packet = PacketRow {
+            id: 0,
+            time_ns: 4612 * S,
+            freq_hz: 145.5e6,
+            channel: None,
+            source: "N0CALL".into(),
+            dest: "W1AW".into(),
+            path: String::new(),
+            text: "N0CALL>W1AW:x".into(),
+            frame: None,
+            modem: Some("Modem73".into()),
+            raw: vec![],
+        };
+        // Twice: the second takes the place of the first.
+        for _ in 0..2 {
+            let data = [(ids[0], link(true)), (ids[1], link(false))];
+            ix.finish_session(&parts, 1, Ok((&data, std::slice::from_ref(&packet))), 9)
+                .unwrap();
+        }
+        let q = PacketQuery {
+            limit: 9,
+            ..Default::default()
+        };
+        assert_eq!(ix.data(&["session"], &q).unwrap().len(), 2);
+        let packets = ix.packets(&q).unwrap();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].modem.as_deref(), Some("Modem73"));
+        assert!(!ix.has_packets(145.5e6, 0, 9000 * S).unwrap());
+        assert_eq!(ix.decode_queue().unwrap().waiting, 0);
+        let s = ix.winlink_streams().unwrap();
+        assert_eq!(s.len(), 1);
+        assert!(s[0].id < 0);
+        assert_eq!(
+            s[0].sent,
+            [
+                (4601 * S + S / 2, 1, Some(b"AB".to_vec())),
+                (4602 * S, 0, None)
+            ]
+        );
     }
 
     #[test]
