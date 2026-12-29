@@ -140,6 +140,8 @@ pub struct Recorder {
     /// Tags read from each recording's audio.
     tags: Vec<AudioTag>,
     retention: Option<Retention>,
+    /// Queue recordings for `scanner decode`.
+    decode: bool,
     notify: Option<Box<dyn FnMut(Stored) + Send>>,
 }
 
@@ -151,6 +153,8 @@ pub enum Stored {
     Recording(i64),
     Packet(i64),
     Ft8(i64),
+    /// What the decoder found in a recording (see [`crate::data`]).
+    Data(i64),
 }
 
 /// `146.5200_20261122T065403.123Z.wav` under `YYYY/MM/DD/`.
@@ -196,6 +200,7 @@ impl Recorder {
             opus: true,
             tags: AudioTag::ALL.to_vec(),
             retention: None,
+            decode: false,
             notify: None,
         })
     }
@@ -249,6 +254,13 @@ impl Recorder {
     /// thread, off the DSP path.
     pub fn with_cw(self, on: bool) -> Self {
         self.with_tag(AudioTag::Cw, on)
+    }
+
+    /// Queue each recording that may hold a data mode for `scanner decode`
+    /// (off by default: without that running, the queue only grows).
+    pub fn with_decode_queue(mut self, on: bool) -> Self {
+        self.decode = on;
+        self
     }
 
     fn with_tag(mut self, tag: AudioTag, on: bool) -> Self {
@@ -445,6 +457,10 @@ impl Recorder {
                             eprintln!("retention: {e}");
                         }
                     }
+                    if self.decode {
+                        self.index
+                            .queue_decode(o.row, scanner_core::clock::now_ns())?;
+                    }
                     self.stats.files += 1;
                     self.stats.bytes += bytes;
                     self.stats.audio_secs += audio_secs;
@@ -502,6 +518,7 @@ mod tests {
             mode: Mode::Nbfm,
             priority: false,
             record: true,
+            wide_audio: false,
             name: Some("NM7R / W7LT".into()),
             origin: SlotOrigin::RepeaterOutput,
             pair: None,
@@ -564,6 +581,7 @@ mod tests {
                 mode: Mode::Nbfm,
                 priority: false,
                 record: true,
+                wide_audio: false,
                 name: None,
                 origin: SlotOrigin::Listed,
                 pair: None,
@@ -610,6 +628,7 @@ mod tests {
                 mode: Mode::Nbfm,
                 priority: true,
                 record: true,
+                wide_audio: false,
                 name: Some("Calling".into()),
                 origin: SlotOrigin::Listed,
                 pair: None,
@@ -699,6 +718,7 @@ mod tests {
                 mode: Mode::Dmr,
                 priority: false,
                 record: true,
+                wide_audio: false,
                 name: Some("DMR simplex".into()),
                 origin: SlotOrigin::Listed,
                 pair: None,
@@ -778,6 +798,7 @@ mod tests {
             mode: Mode::Nbfm,
             priority: false,
             record: true,
+            wide_audio: false,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,

@@ -126,6 +126,9 @@ pub struct ChannelEntry {
     #[serde(default)]
     pub priority: bool,
     pub record: Option<bool>,
+    /// Record FM audio up to about 6.8 kHz instead of 3.4 (see
+    /// [`Slot::wide_audio`]).
+    pub wide_audio: Option<bool>,
     /// CTCSS tone in Hz the channel is known to use, informational for now
     /// (compare with the tone tagged on each recording).
     pub tone: Option<f64>,
@@ -161,6 +164,8 @@ pub struct RepeaterEntry {
     /// Defaults to true. Importers set false for digital-only repeaters
     /// until their decoder exists.
     pub record: Option<bool>,
+    /// As for a channel (see [`ChannelEntry::wide_audio`]).
+    pub wide_audio: Option<bool>,
     /// Informational fields carried through from coordinator lists.
     pub call: Option<String>,
     pub location: Option<String>,
@@ -652,6 +657,7 @@ impl Profile {
             mode,
             priority: false,
             record: true,
+            wide_audio: false,
             name: None,
             origin: SlotOrigin::Grid,
             pair: None,
@@ -697,6 +703,7 @@ impl Profile {
                     mode,
                     priority: c.priority,
                     record: c.record.unwrap_or(true),
+                    wide_audio: c.wide_audio.unwrap_or(false),
                     name: c.name.clone(),
                     origin: SlotOrigin::Listed,
                     pair: None,
@@ -720,6 +727,7 @@ impl Profile {
                 mode,
                 priority: r.priority,
                 record: r.record.unwrap_or(true),
+                wide_audio: r.wide_audio.unwrap_or(false),
                 name: Some(r.name.clone()),
                 origin: SlotOrigin::RepeaterOutput,
                 pair: r.monitor_input.then_some(r.output.0 + r.offset.0),
@@ -776,6 +784,7 @@ impl Profile {
                     mode,
                     priority: false,
                     record: true,
+                    wide_audio: false,
                     name: o.name.clone(),
                     origin: SlotOrigin::Listed,
                     pair: None,
@@ -877,6 +886,9 @@ pub enum SlotOrigin {
     Grid,
 }
 
+/// Audio rate of slots with [`Slot::wide_audio`].
+pub const WIDE_AUDIO_RATE: u32 = 16_000;
+
 impl SlotOrigin {
     /// The name stored in the recordings index.
     pub fn as_str(self) -> &'static str {
@@ -899,6 +911,9 @@ pub struct Slot {
     pub priority: bool,
     /// False for locked-out slots: shown on the spectrum, never recorded.
     pub record: bool,
+    /// FM audio is recorded at [`WIDE_AUDIO_RATE`], for data modes that use
+    /// more than the voice band (VARA FM wide). It takes twice the space.
+    pub wide_audio: bool,
     pub name: Option<String>,
     pub origin: SlotOrigin,
     /// For a repeater with its input monitored too: the other half's
@@ -1076,6 +1091,21 @@ deviation = "2.5 kHz"
         assert!(p.deemphasis);
         assert_eq!(p.mode, Mode::Nbfm);
         assert_eq!(p.offset, Hz(0.0));
+    }
+
+    #[test]
+    fn wide_audio_is_a_channels_own_option() {
+        let wide = EXAMPLE.replacen(
+            "name = \"National simplex\"",
+            "name = \"National simplex\"\nwide_audio = true",
+            1,
+        );
+        let p = ConfigFile::parse(&wide).unwrap().profile("2m-25k").unwrap();
+        let slots: Vec<f64> = (p.channel_plan().slots.iter())
+            .filter(|s| s.wide_audio)
+            .map(|s| s.freq)
+            .collect();
+        assert_eq!(slots, [146.52e6]);
     }
 
     #[test]

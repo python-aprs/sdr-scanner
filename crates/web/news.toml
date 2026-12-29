@@ -12,6 +12,13 @@
 # admin  true if visitors usually can't use it (optional)
 
 [[news]]
+date = "2026-12-29"
+title = "The Data tab, with pictures"
+text = "Packets and FT8 are now one tab, Data, which lists everything decoded together: APRS and other packets counted between the rest, Winlink mail, FT8, and slow-scan TV pictures, which are new. Pictures are found in every FM and SSB recording a little after it ends. Old links to Packets and FT8 still work."
+prs = [0]
+help = "data"
+
+[[news]]
 date = "2026-12-28"
 title = "A quiet node in gateway mode"
 text = "While the AllStar node is a Winlink gateway it no longer sends its ID or reads out links over the packets. It says which mode is active and its ID once, at the start."

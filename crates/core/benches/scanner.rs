@@ -144,6 +144,7 @@ fn plan() -> Vec<Slot> {
                 mode: if afsk { Mode::Afsk1200 } else { Mode::Nbfm },
                 priority: false,
                 record: true,
+                wide_audio: false,
                 name: None,
                 origin: if afsk {
                     SlotOrigin::Listed
@@ -163,6 +164,7 @@ fn plan() -> Vec<Slot> {
             mode: Mode::Ft8,
             priority: false,
             record: true,
+            wide_audio: false,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,

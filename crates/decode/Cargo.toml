@@ -1,0 +1,22 @@
+[package]
+name = "scanner-decode"
+description = "Decodes data modes from sdr-scanner recordings, in the background"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+scanner-core.workspace = true
+scanner-store.workspace = true
+serde_json.workspace = true
+slowrx.workspace = true
+png.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+slowrx = { workspace = true, features = ["test-support"] }

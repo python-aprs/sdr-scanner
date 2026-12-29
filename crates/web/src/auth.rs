@@ -212,6 +212,10 @@ pub static SCHEMA: Schema = Schema {
             description: "a hub's sites",
             up: Up::Sql(crate::hub::registry::V7),
         },
+        Migration {
+            description: "pictures and other data, for all who have the Recordings tab",
+            up: Up::Sql(crate::accounts::DATA_VIEW),
+        },
     ],
 };
 
@@ -862,6 +866,11 @@ mod tests {
         );
         assert_eq!(
             has("SELECT sum(user_id) FROM user_perms WHERE perm = 'nets.view'"),
+            1
+        );
+        // The same goes for what was decoded from the recordings.
+        assert_eq!(
+            has("SELECT sum(user_id) FROM user_perms WHERE perm = 'data.view'"),
             1
         );
     }

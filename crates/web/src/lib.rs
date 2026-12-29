@@ -24,12 +24,17 @@
 //! | `PATCH /api/v1/recordings/{id}` | `recordings.star` (+ CSRF): `{"starred": bool}`; starred recordings are kept by retention |
 //! | `DELETE /api/v1/recordings/{id}` | `recordings.delete` (+ CSRF): delete the recording's files and its row |
 //! | `GET /api/v1/recordings/{id}/audio` | `recordings.play`: the Opus copy, or the WAV with `?format=wav` or when there's no copy |
-//! | `GET /api/v1/packets` | `packets.view`: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `before_id`, `after_id`, `limit`) |
+//! | `GET /api/v1/data` | `data.view`, `packets.view`, `winlink.view` or `ft8.view`, each for its own part: everything decoded, newest first, with APRS packets, other packets and FT8 messages counted together between the rest (see [`data`]; `freq_min`, `freq_max`, `since`, `until`, `q` text, `kind=picture` for those alone, `before` Unix ns from the last answer's `next_before`, `limit`) |
+//! | `GET /api/v1/data/timeline` | same: what was heard when, by kind (`since`, `until` Unix seconds, default the last day) |
+//! | `GET /api/v1/data/{id}` | `data.view`: one picture's entry |
+//! | `GET /api/v1/data/{id}/image` | `data.view`: a picture, as PNG |
+//! | `GET /api/v1/data/queue` | `data.view`: how far the decoder is behind |
+//! | `GET /api/v1/packets` | `packets.view`: decoded AX.25 frames, newest first (`freq_min`, `freq_max`, `since`, `until`, `q` text, `ui=true` for those sent without a connection (APRS) or `false` for the others, `before_id`, `after_id`, `limit`) |
 //! | `GET /api/v1/packets/timeline` | same as the list, same filters: rows like the recordings timeline's |
 //! | `GET /api/v1/winlink` | `winlink.view`: Winlink sessions heard, newest first, with the start of each message (`freq_min`, `freq_max`, `since`, `until`, `q` text, `empty` for those without mail too, `before_id`, `limit`) |
 //! | `GET /api/v1/winlink/messages/{mid}` | same: one message, whole |
-//! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `call`: from or to this callsign) |
-//! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view` or `ft8.view` for the list without lockouts |
+//! | `GET /api/v1/ft8` | `ft8.view`: decoded FT8 messages, newest first (`before_id`, `limit`, `since`, `until`, `call`: from or to this callsign) |
+//! | `GET /api/v1/channels` | `channels.view`; `live.view`, `recordings.view`, `nets.view`, `packets.view`, `ft8.view` or `data.view` for the list without lockouts |
 //! | `GET /api/v1/node` | `node.view`: the AllStarLink node now (keyed, links), its overs and links over the last two weeks with totals, names for the nodes in them, and `nodes`, all there are (see [`node`]); 404 without `serve --node` (`node`: its number, else the first; `limit` overs, `day0` Unix ms of the caller's midnight, `history=false` for the node now alone) |
 //! | `GET /api/v1/node/commands` | anyone: the commands you may give the node (`node`), see [`node::commands`] |
 //! | `POST /api/v1/node/commands/{id}` | signed in, with `node.run.<id>` (+ CSRF): `{"arg": "2560"}` for one that takes a number (`node`) |
@@ -37,7 +42,7 @@
 //! | `GET /api/v1/egress` | `admin.traffic`: bytes sent per class this month and earlier ones (see [`egress`]) |
 //! | `PATCH /api/v1/channels/{freq_hz}` | `channels.edit` (+ CSRF): `{"locked_out": bool, "priority": bool}`, either or both |
 //! | `DELETE /api/v1/channels/{freq_hz}/override` | `channels.edit` (+ CSRF): back to the config file |
-//! | `GET /api/v1/live` (WebSocket) | `live.view`, `recordings.view`, `packets.view` or `ft8.view`, each for its own part; see [`live`] |
+//! | `GET /api/v1/live` (WebSocket) | `live.view`, `recordings.view`, `packets.view`, `ft8.view` or `data.view`, each for its own part; see [`live`] |
 //! | `GET /api/v1/audio` (WebSocket) | `live.listen`; see [`audio`] |
 //! | `GET /`, `/assets/*` | anyone: the browser UI (see [`ui`]) |
 //!
@@ -96,6 +101,7 @@ pub mod turnstile;
 pub mod ui;
 
 mod channels;
+mod data;
 pub mod hub;
 mod nets;
 pub mod news;
@@ -127,6 +133,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use access::*;
 use channels::*;
+use data::*;
 pub use nets::NetCache;
 use nets::*;
 use node::control::*;
@@ -174,6 +181,7 @@ impl Public {
             perm::TONES_VIEW,
             perm::DTMF_VIEW,
             perm::TRANSCRIPTS_VIEW,
+            perm::DATA_VIEW,
             perm::PACKETS_VIEW,
             perm::WINLINK_VIEW,
             perm::FT8_VIEW,
@@ -737,6 +745,11 @@ pub fn router(state: AppState) -> Router {
             get(list_transcripts).post(request_transcripts),
         )
         .route("/api/v1/recordings/{id}/srt", get(get_srt))
+        .route("/api/v1/data", get(list_data))
+        .route("/api/v1/data/timeline", get(data_timeline))
+        .route("/api/v1/data/queue", get(data_queue))
+        .route("/api/v1/data/{id}", get(get_data))
+        .route("/api/v1/data/{id}/image", get(data_image))
         .route("/api/v1/packets", get(list_packets))
         .route("/api/v1/packets/timeline", get(packets_timeline))
         .route("/api/v1/winlink", get(list_winlink))

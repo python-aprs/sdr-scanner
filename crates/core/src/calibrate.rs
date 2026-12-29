@@ -379,6 +379,7 @@ mod tests {
                 mode: Mode::Nbfm,
                 priority: false,
                 record: true,
+                wide_audio: false,
                 name: None,
                 origin: SlotOrigin::Grid,
                 pair: None,

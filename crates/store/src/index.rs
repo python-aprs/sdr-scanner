@@ -174,8 +174,71 @@ pub static SCHEMA: Schema = Schema {
                  );",
             ),
         },
+        Migration {
+            description: "data modes decoded from recordings",
+            up: Up::Sql(
+                "CREATE TABLE data (
+                    id              INTEGER PRIMARY KEY,
+                    kind            TEXT    NOT NULL,
+                    mode            TEXT,
+                    start_ns        INTEGER NOT NULL,
+                    end_ns          INTEGER NOT NULL,
+                    freq_hz         REAL    NOT NULL,
+                    channel         TEXT,
+                    transmission_id INTEGER REFERENCES transmissions(id) ON DELETE CASCADE,
+                    text            TEXT,
+                    detail          TEXT,
+                    decoded_ns      INTEGER NOT NULL,
+                    file_path       TEXT,
+                    file_bytes      INTEGER
+                 );
+                 CREATE INDEX data_start ON data(start_ns);
+                 CREATE INDEX data_transmission ON data(transmission_id);
+                 CREATE TABLE decode_jobs (
+                    transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+                    status          TEXT    NOT NULL,
+                    backfill        INTEGER NOT NULL DEFAULT 0,
+                    queued_ns       INTEGER NOT NULL,
+                    done_ns         INTEGER,
+                    version         INTEGER NOT NULL DEFAULT 0,
+                    tries           INTEGER NOT NULL DEFAULT 0,
+                    error           TEXT
+                 );
+                 CREATE INDEX decode_jobs_pending ON decode_jobs(status, backfill, queued_ns);",
+            ),
+        },
+        Migration {
+            description: "which packets are unconnected ones (APRS)",
+            up: Up::Code(mark_ui),
+        },
     ],
 };
+
+/// Marks the packets sent without a connection (UI frames: APRS, beacons),
+/// so they can be counted without reading each one.
+fn mark_ui(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch("ALTER TABLE packets ADD COLUMN ui INTEGER NOT NULL DEFAULT 1;")?;
+    let mut other = Vec::new();
+    {
+        let mut st = db.prepare("SELECT id, raw FROM packets")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            if !is_ui(r.get_ref(1)?.as_blob().unwrap_or_default()) {
+                other.push(r.get::<_, i64>(0)?);
+            }
+        }
+    }
+    let mut st = db.prepare("UPDATE packets SET ui = 0 WHERE id = ?1")?;
+    for id in other {
+        st.execute([id])?;
+    }
+    Ok(())
+}
+
+/// Whether a stored frame is an unconnected one.
+fn is_ui(raw: &[u8]) -> bool {
+    Frame::parse(raw).is_none_or(|f| Kind::of(f.control) == Kind::Unnumbered)
+}
 
 /// Moves what only some recordings have out of `transmissions` into tables
 /// keyed by the transmission's id: CTCSS/DCS tones and DTMF digits (heard in
@@ -267,7 +330,9 @@ const ROWS: &str = concat!(
         ds.your AS dstar_your, ds.rpt1 AS dstar_rpt1, ds.rpt2 AS dstar_rpt2,
         ds.message AS dstar_message,
         w.text AS cw_text, w.wpm AS cw_wpm, w.tone_hz AS cw_tone_hz,
-        tr.status AS transcript ",
+        tr.status AS transcript,
+        (SELECT json_array(x.id, x.kind, x.mode) FROM data x
+         WHERE x.transmission_id = t.id ORDER BY x.id LIMIT 1) AS data ",
     tagged!()
 );
 
@@ -359,6 +424,9 @@ pub struct Row {
     /// Speech to text: `pending`, `done` or `failed` once asked for (see
     /// [`crate::transcripts`]).
     pub transcript: Option<String>,
+    /// Data decoded from it (see [`crate::data`]), the first if there is
+    /// more.
+    pub data: Option<crate::data::DataTag>,
 }
 
 /// The CW text in a recording, with its speed and pitch.
@@ -581,6 +649,9 @@ pub struct PacketQuery {
     /// Paging the other way: only rows with a larger id, the `limit`
     /// oldest of them (still returned newest first).
     pub after_id: Option<i64>,
+    /// Only packets sent without a connection, APRS most of all (`true`),
+    /// or only those of a connection (`false`).
+    pub ui: Option<bool>,
     pub limit: usize,
 }
 
@@ -588,9 +659,9 @@ pub struct PacketQuery {
 const PACKET_WHERE: &str = "(?1 IS NULL OR freq_hz >= ?1) AND (?2 IS NULL OR freq_hz <= ?2)
     AND (?3 IS NULL OR time_ns >= ?3) AND (?4 IS NULL OR time_ns < ?4)
     AND (?5 IS NULL OR instr(lower(text), lower(?5)) > 0)
-    AND (?6 IS NULL OR id < ?6) AND (?8 IS NULL OR id > ?8)";
+    AND (?6 IS NULL OR id < ?6) AND (?8 IS NULL OR id > ?8) AND (?9 IS NULL OR ui = ?9)";
 
-fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 8] {
+fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::ToSql; 9] {
     [
         &q.freq_min,
         &q.freq_max,
@@ -600,6 +671,7 @@ fn packet_params<'a>(q: &'a PacketQuery, limit: &'a i64) -> [&'a dyn rusqlite::T
         &q.before_id,
         limit,
         &q.after_id,
+        &q.ui,
     ]
 }
 
@@ -820,10 +892,18 @@ impl Index {
 
     pub fn insert_packet(&self, p: &PacketRow) -> Result<i64, IndexError> {
         self.db.execute(
-            "INSERT INTO packets (time_ns, freq_hz, channel, source, dest, path, text, raw)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO packets (time_ns, freq_hz, channel, source, dest, path, text, raw, ui)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
-                p.time_ns, p.freq_hz, p.channel, p.source, p.dest, p.path, p.text, p.raw
+                p.time_ns,
+                p.freq_hz,
+                p.channel,
+                p.source,
+                p.dest,
+                p.path,
+                p.text,
+                p.raw,
+                is_ui(&p.raw)
             ],
         )?;
         Ok(self.db.last_insert_rowid())
@@ -930,19 +1010,23 @@ impl Index {
     }
 
     /// FT8 messages newest first, optionally only those with a smaller id,
-    /// and only those from or to `call` (exact, case-insensitive).
+    /// only those from or to `call` (exact, case-insensitive), and only those
+    /// heard from the first of `times` (ns) until before the second.
     pub fn ft8(
         &self,
         before_id: Option<i64>,
         call: Option<&str>,
+        times: (Option<i64>, Option<i64>),
         limit: usize,
     ) -> Result<Vec<Ft8Row>, IndexError> {
         let mut st = self.db.prepare(
             "SELECT * FROM ft8 WHERE (?1 IS NULL OR id < ?1)
                AND (?2 IS NULL OR call_de = ?2 COLLATE NOCASE OR call_to = ?2 COLLATE NOCASE)
+               AND (?4 IS NULL OR time_ns >= ?4) AND (?5 IS NULL OR time_ns < ?5)
              ORDER BY id DESC LIMIT ?3",
         )?;
-        st.query_map(params![before_id, call, limit.clamp(1, 1000) as i64], |r| {
+        let limit = limit.clamp(1, 1000) as i64;
+        st.query_map(params![before_id, call, limit, times.0, times.1], |r| {
             Ok(Ft8Row {
                 id: r.get("id")?,
                 time_ns: r.get("time_ns")?,
@@ -1368,6 +1452,10 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
             }),
         },
         transcript: r.get("transcript")?,
+        data: r.get::<_, Option<String>>("data")?.and_then(|d| {
+            let (id, kind, mode) = serde_json::from_str(&d).ok()?;
+            Some(crate::data::DataTag { id, kind, mode })
+        }),
     })
 }
 
@@ -1516,12 +1604,12 @@ mod tests {
         ix.insert_ft8(&row("K7ABC W7XYZ -12", "K7ABC", "W7XYZ"))
             .unwrap();
         ix.insert_ft8(&row("CQ N7QQQ CN87", "CQ", "N7QQQ")).unwrap();
-        let all = ix.ft8(None, None, 10).unwrap();
+        let all = ix.ft8(None, None, (None, None), 10).unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].message, "CQ N7QQQ CN87");
-        let k7 = ix.ft8(None, Some("k7abc"), 10).unwrap();
+        let k7 = ix.ft8(None, Some("k7abc"), (None, None), 10).unwrap();
         assert_eq!(k7.len(), 2);
-        let older = ix.ft8(Some(all[0].id), None, 1).unwrap();
+        let older = ix.ft8(Some(all[0].id), None, (None, None), 1).unwrap();
         assert_eq!(older[0].message, "K7ABC W7XYZ -12");
     }
 

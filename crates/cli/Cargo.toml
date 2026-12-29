@@ -26,6 +26,7 @@ clap.workspace = true
 anyhow.workspace = true
 num-complex.workspace = true
 scanner-store.workspace = true
+scanner-decode.workspace = true
 scanner-web.workspace = true
 serde_json.workspace = true
 jiff.workspace = true

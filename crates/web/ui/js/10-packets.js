@@ -1,4 +1,4 @@
-// The Packets page (with its Winlink view) and the FT8 page.
+// The Data page's lists: packets (all, or APRS), Winlink mail and FT8.
 // One part of /assets/app.js: see APP_JS in crates/web/src/ui.rs.
 
 // ----- Packets -----
@@ -20,6 +20,12 @@ function packetQuery(params) {
   if (params.get('q')) q.set('q', params.get('q'));
   return q;
 }
+/** The same for the packet list in its view: APRS alone, or all. */
+function packetViewQuery(params) {
+  const q = packetQuery(params);
+  if (params.get('view') === 'aprs') q.set('ui', 'true');
+  return q;
+}
 
 /** `text` with each match of `needle` (any case) in a <mark>. */
 function marked(text, needle) {
@@ -36,23 +42,12 @@ function marked(text, needle) {
   return out;
 }
 
-/** The All packets / Winlink mail switch; the filters carry over. */
-function packetViews(params) {
-  const link = (view, label) => {
-    const p = new URLSearchParams(params);
-    for (const k of ['view', 'id', 'empty']) p.delete(k);
-    if (view) p.set('view', view);
-    return h('a', { class: 'chip', href: `#/packets?${p}`, 'aria-pressed': String((params.get('view') || '') === view) }, label);
-  };
-  return h('div', { class: 'chips' }, can('packets.view') ? link('', 'All packets') : null, can('winlink.view') ? link('winlink', 'Winlink mail') : null);
-}
-
 /** A packet's text; one without any says what it is for. */
 const packetText = (p, needle) => [...marked(p.text, needle), p.frame ? h('span', { class: 'frame-kind' }, p.frame) : null];
 
-/** The filter form of the Packets page's views. `hint` says what Contains
- * looks through. */
-function packetFilters(params, hint) {
+/** The filter form of the Data page's views. `hint` says what Contains
+ * looks through; `extra` goes at its end. */
+function packetFilters(params, hint, ...extra) {
   const packetChans = state.channels.filter((c) => c.mode === 'afsk1200').sort((a, b) => a.freq_hz - b.freq_hz);
   const freq = h('input', { type: 'number', step: '0.0025', min: '0', placeholder: '144.3900', value: params.get('freq') || '' });
   const tol = h('select', {}, [['0.005', '±5 kHz'], ['0.0125', '±12.5 kHz'], ['0.1', '±100 kHz'], ['1', '±1 MHz']]
@@ -63,8 +58,8 @@ function packetFilters(params, hint) {
   chan.onchange = () => { freq.value = chan.value; apply(); };
   const since = h('input', { type: 'datetime-local', step: '1', value: params.get('since') || '' });
   const until = h('input', { type: 'datetime-local', step: '1', value: params.get('until') || '' });
-  const text = h('input', { type: 'search', placeholder: 'callsign or any text', value: params.get('q') || '', style: 'width:200px', 'aria-label': 'Text the packet contains' });
-  const copy = copyLinkControl('packets', params);
+  const text = h('input', { type: 'search', placeholder: 'callsign or any text', value: params.get('q') || '', style: 'width:200px' });
+  const copy = copyLinkControl('data', params);
   const form = h('form', { class: 'filters', onsubmit: (e) => { e.preventDefault(); apply(); } },
     packetChans.length ? h('label', {}, 'Channel', chan) : null,
     h('label', {}, 'Frequency (MHz)', freq),
@@ -74,11 +69,11 @@ function packetFilters(params, hint) {
     h('label', { title: hint }, 'Contains', text),
     h('button', { type: 'submit', class: 'primary' }, 'Search'),
     h('button', { type: 'button', onclick: clear }, 'Clear'),
-    copy.el);
+    copy.el, extra);
   function clear() {
-    if (!params.get('view')) { clearQuery('packets'); return; }
+    if (!params.get('view')) { clearQuery('data'); return; }
     // Nothing to clear is no change of address: load the page anyway.
-    const bare = `#/packets?view=${params.get('view')}`;
+    const bare = `#/data?view=${params.get('view')}`;
     if (location.hash === bare) route(); else location.hash = bare;
   }
   function apply() {
@@ -88,17 +83,12 @@ function packetFilters(params, hint) {
     if (since.value) p.set('since', since.value);
     if (until.value) p.set('until', until.value);
     if (text.value.trim()) p.set('q', text.value.trim());
-    location.hash = `#/packets${p.toString() ? '?' + p : ''}`;
+    location.hash = `#/data?${p}`;
   }
   return { form, copy };
 }
 
 function viewPackets(root, params) {
-  // Someone may have the mail and not the packets.
-  if (!params.get('view') && !can('packets.view')) params.set('view', 'winlink');
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'Packets'), helpLink(params.get('view') === 'winlink' ? 'winlink' : 'packets'), packetViews(params), h('span', { class: 'muted', id: 'pk-count' })));
-  if (!can(params.get('view') === 'winlink' ? 'winlink.view' : 'packets.view')) { root.append(privateNotice()); return null; }
-  if (params.get('view') === 'winlink') return viewWinlink(root, params);
   const { form, copy } = packetFilters(params, 'Matches anywhere in SRC>DEST,PATH:info, any case');
 
   const needle = params.get('q') || '';
@@ -108,7 +98,7 @@ function viewPackets(root, params) {
   let picked = Number(params.get('id')) || null;
   let linkDone = !picked;
   const timeline = timelinePanel({
-    params, page: 'packets', path: '/packets/timeline', query: packetQuery, dots: true,
+    params, page: 'data', path: '/packets/timeline', query: packetViewQuery, dots: true,
     noun: ['packet', 'packets'], label: 'Timeline of decoded packets, time across and frequency up',
     hint: 'Hover a packet for details, click to show it',
     onPick: pickPacket,
@@ -151,7 +141,7 @@ function viewPackets(root, params) {
   };
   const filtered = [...packetQuery(params).keys()].length > 0;
   async function load(older) {
-    const q = packetQuery(params);
+    const q = packetViewQuery(params);
     q.set('limit', '100');
     if (older && oldest !== null) q.set('before_id', String(oldest));
     if (!older && newest !== 0 && !atPresent) return 0;
@@ -195,7 +185,7 @@ function viewPackets(root, params) {
    * when the filters don't take it in (or it's gone). */
   async function loadAround(id) {
     const seq = ++aroundSeq;
-    const older = packetQuery(params), later = packetQuery(params);
+    const older = packetViewQuery(params), later = packetViewQuery(params);
     older.set('limit', String(AROUND)); older.set('before_id', String(id + 1));
     later.set('limit', String(AROUND)); later.set('after_id', String(id));
     $('#pk-count').textContent = 'Loading around the packet…';
@@ -219,7 +209,7 @@ function viewPackets(root, params) {
   /** "Load newer": the next packets up toward now, until it gets there. */
   async function loadNewer() {
     if (atPresent || newer.disabled) return;
-    const q = packetQuery(params);
+    const q = packetViewQuery(params);
     q.set('limit', '200');
     q.set('after_id', String(newest));
     newer.disabled = true;
@@ -243,7 +233,7 @@ function viewPackets(root, params) {
     picked = id;
     tbody.querySelectorAll('tr.selected').forEach((r) => r.classList.remove('selected'));
     params.set('id', String(id));
-    setQuery('packets', params);
+    setQuery('data', params);
     copy.update();
     let tr = tbody.querySelector(`[data-pk="${id}"]`);
     let loaded = false;
@@ -285,28 +275,9 @@ function viewPackets(root, params) {
 }
 
 // ----- Winlink -----
-/** Winlink sessions and the mail they passed: the same page as Packets,
- * with `view=winlink`. */
-function viewWinlink(root, params) {
-  const { form } = packetFilters(params, 'Matches callsigns, subjects and the text of the mail, any case');
-  const empty = h('input', { type: 'checkbox', checked: params.get('empty') === '1' });
-  empty.onchange = () => {
-    if (empty.checked) params.set('empty', '1'); else params.delete('empty');
-    location.hash = `#/packets?${params}`;
-  };
-  const list = h('div', { class: 'wl-list' });
-  const status = h('div', { class: 'empty', hidden: true });
-  const more = h('button', { type: 'button', hidden: true }, 'Load older');
-  root.append(
-    h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form,
-      h('label', { class: 'check wl-empty', title: 'Most are a station checking for mail and finding none' }, empty, 'Show sessions without mail'))),
-    list, status, h('div', { class: 'more' }, more));
-
-  const needle = params.get('q') || '';
-  const shown = new Map();   // session id -> { json, el }
-  const whole = new Map();   // message id -> the whole message, once asked for
-  let next = null, loaded = false;
-
+/** What draws a session (`sessionEl`) and its mail, with `needle` marked.
+ * `whole` keeps the messages opened in full, by id. */
+function winlinkEls(needle, whole) {
   const names = (list) => (list.length > 4
     ? [...marked(list.slice(0, 3).join(', '), needle), h('span', { class: 'muted', title: list.join(', ') }, ` and ${fmtCount(list.length - 3)} more`)]
     : marked(list.join(', '), needle));
@@ -367,7 +338,7 @@ function viewWinlink(root, params) {
       s.missed ? `${fmtCount(s.missed)} missed` : null,
       fmtSecs((s.end_ns - s.start_ns) / 1e9),
     ].filter(Boolean).join(' · ');
-    const q = new URLSearchParams({ freq: MHZ(s.freq_hz, 4), tol: '0.005', id: String(s.id) });
+    const q = new URLSearchParams({ freq: MHZ(s.freq_hz, 4), tol: '0.005', view: 'raw', id: String(s.id) });
     return h('section', { class: 'panel wl-session', dataset: { wl: s.id } },
       h('div', { class: 'panel-head' },
         h('h2', {}, marked(s.caller, needle), ' → ', marked(s.called, needle)),
@@ -375,11 +346,36 @@ function viewWinlink(root, params) {
         h('span', { class: 'muted' }, `${MHZ(s.freq_hz, 4)}${name ? ` ${name}` : ''}`),
         h('span', { class: 'spacer' }),
         h('span', { class: 'muted' }, facts),
-        h('a', { href: `#/packets?${q}`, title: 'Where this session starts in the packet list' }, 'Packets')),
+        can('packets.view') ? h('a', { href: `#/data?${q}`, title: 'Where this session starts in the packet list' }, 'Packets') : null),
       s.transfers.length
         ? s.transfers.map(messageEl)
         : h('p', { class: 'muted wl-none' }, s.refused ? 'The gateway turned the call away.' : 'No mail passed.'));
   }
+  return { sessionEl, received };
+}
+
+/** Winlink sessions and the mail they passed. */
+function viewWinlink(root, params) {
+  const { form } = packetFilters(params, 'Matches callsigns, subjects and the text of the mail, any case');
+  const empty = h('input', { type: 'checkbox', checked: params.get('empty') === '1' });
+  empty.onchange = () => {
+    if (empty.checked) params.set('empty', '1'); else params.delete('empty');
+    location.hash = `#/data?${params}`;
+  };
+  const list = h('div', { class: 'wl-list' });
+  const status = h('div', { class: 'empty', hidden: true });
+  const more = h('button', { type: 'button', hidden: true }, 'Load older');
+  root.append(
+    h('section', { class: 'panel' }, h('div', { class: 'panel-body' }, form,
+      h('label', { class: 'check wl-empty', title: 'Most are a station checking for mail and finding none' }, empty, 'Show sessions without mail'))),
+    list, status, h('div', { class: 'more' }, more));
+
+  const needle = params.get('q') || '';
+  const shown = new Map();   // session id -> { json, el }
+  const whole = new Map();   // message id -> the whole message, once asked for
+  let next = null, loaded = false;
+
+  const { sessionEl } = winlinkEls(needle, whole);
 
   /** Show sessions as they are now, leaving the unchanged ones alone (an
    * opened attachment stays open). */
@@ -424,7 +420,6 @@ function viewWinlink(root, params) {
 
 // ----- FT8 -----
 function viewFt8(root, params) {
-  root.append(h('div', { class: 'page-title' }, h('h1', {}, 'FT8'), helpLink('ft8'), h('span', { class: 'muted', id: 'ft8-count' })));
   // FT8 decoding runs all the time, so it can be switched off: that locks
   // the FT8 channel out (an override, like any lockout), which stops its
   // demodulation and decoding until it is switched back on.
@@ -454,7 +449,7 @@ function viewFt8(root, params) {
   }
   root.querySelector('.page-title').append(decodeCtl);
   renderDecode();
-  let call = (params && params.get('call')) || '';
+  let call = params.get('call') || '';
   const search = h('input', { type: 'search', placeholder: 'Callsign', 'aria-label': 'Only messages from or to this callsign', value: call });
   const tbody = h('tbody');
   const status = h('div', { class: 'empty', hidden: true });
@@ -476,7 +471,7 @@ function viewFt8(root, params) {
     return m.message.split(' ').flatMap((w, i) => {
       const bare = w.replace(/^<|>$/g, '');
       const word = calls.has(bare)
-        ? h('a', { href: `#/ft8?call=${encodeURIComponent(bare)}`, onclick: (e) => { e.preventDefault(); pick(bare); } }, w)
+        ? h('a', { href: `#/data?view=ft8&call=${encodeURIComponent(bare)}`, onclick: (e) => { e.preventDefault(); pick(bare); } }, w)
         : w;
       return i ? [' ', word] : [word];
     });
@@ -530,7 +525,7 @@ function viewFt8(root, params) {
         topSlot = res.items[0].time_ns;
       }
       const n = tbody.children.length;
-      $('#ft8-count').textContent = n ? `${fmtCount(n)} shown` : '';
+      $('#pk-count').textContent = n ? `${fmtCount(n)} shown` : '';
       status.hidden = n > 0;
       const ft8 = state.channels.filter((c) => c.mode === 'ft8');
       past.hidden = !n || ft8.length > 0;
@@ -546,7 +541,8 @@ function viewFt8(root, params) {
   }
   function setCall(c) {
     call = c.trim().toUpperCase();
-    history.replaceState(null, '', call ? `#/ft8?call=${encodeURIComponent(call)}` : '#/ft8');
+    if (call) params.set('call', call); else params.delete('call');
+    setQuery('data', params);
     tbody.replaceChildren();
     newest = 0; oldest = null; lastSlot = null; topSlot = null;
     load(false);
