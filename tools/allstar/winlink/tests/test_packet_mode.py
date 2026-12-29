@@ -25,6 +25,15 @@ txoffdelay = 60
 txctcssadj = 200
 """
 
+RPT = """[node-main](!)
+idtime = 300000
+telemdefault = 2
+
+[41759](node-main)
+idrecording = |iKF7HVM
+idtime = 540000         ; every 9 minutes
+"""
+
 
 def load(tmp_path):
     loader = importlib.machinery.SourceFileLoader("packet_mode", str(SCRIPT))
@@ -32,6 +41,8 @@ def load(tmp_path):
     pm = importlib.util.module_from_spec(spec)
     loader.exec_module(pm)
     pm.USBRADIO_CONF = str(tmp_path / "usbradio.conf")
+    pm.RPT_CONF = str(tmp_path / "rpt.conf")
+    Path(pm.RPT_CONF).write_text(RPT)
     pm.SAVED = str(tmp_path / "state" / "usbradio-normal")
     pm.RADIO = "41759"
     pm.MODES_DIR = str(tmp_path / "etc")
@@ -52,14 +63,48 @@ def test_round_trip(tmp_path):
         "txctcssfreqs": "167.9",
         "txoffdelay": "15",
     }
+    # No IDs or announcements.
+    rpt = Path(pm.RPT_CONF)
+    quiet = pm.stanza_settings(rpt.read_text(), "41759", pm.QUIET_SETTINGS)
+    assert quiet == {"idtime": "0", "telemdefault": "0"}
+    assert rpt.read_text().startswith(RPT.split("[41759]")[0])
     # The template keeps its own values.
     assert "rxctcssoverride = no" in conf.read_text()
     assert not pm.configure("packet")  # already on: no restart
 
     assert pm.configure(None)
-    assert conf.read_text() == CONF
+    assert conf.read_text() == CONF and rpt.read_text() == RPT
     assert not Path(pm.SAVED).exists()
     assert not pm.configure(None)  # already off
+
+
+def test_restore(tmp_path):
+    """What a crash left behind goes before Asterisk starts, but its restart
+    into a mode keeps it."""
+    pm = load(tmp_path)
+    conf = tmp_path / "usbradio.conf"
+    conf.write_text(CONF)
+    pm.configure("packet")
+    pm.active = lambda: True
+    pm.restore()
+    assert conf.read_text() != CONF and Path(pm.RPT_CONF).read_text() != RPT
+    pm.active = lambda: False
+    pm.restore()
+    assert conf.read_text() == CONF and Path(pm.RPT_CONF).read_text() == RPT
+    pm.restore()
+
+
+def test_switch_says_it_once(tmp_path, monkeypatch):
+    pm = load(tmp_path)
+    (tmp_path / "usbradio.conf").write_text(CONF)
+    did = []
+    monkeypatch.setattr(pm, "restart_asterisk", lambda: did.append("restart"))
+    monkeypatch.setattr(pm, "speak", lambda text, _: did.append(text))
+    monkeypatch.setattr(pm, "rpt", did.append)
+    monkeypatch.setattr(pm, "chosen", lambda: "vara")
+    pm.switch(True)
+    said = ["restart", "Vara gateway active.", "status 11", "cop 19", "ilink 3 1998"]
+    assert did == said
 
 
 def test_between_modes(tmp_path):

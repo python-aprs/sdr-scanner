@@ -13,6 +13,13 @@
 
 [[news]]
 date = "2026-12-28"
+title = "A quiet node in gateway mode"
+text = "While the AllStar node is a Winlink gateway it no longer sends its ID or reads out links over the packets. It says which mode is active and its ID once, at the start."
+prs = [106]
+help = "winlink"
+
+[[news]]
+date = "2026-12-28"
 title = "New numbers for node commands"
 text = "The Node page groups the AllStar node’s commands, and many have new numbers over the air. Reports are *731 network, *732 scanner and *733 phone. After a one-time code, 81 is packet mode, 82 VARA FM and 83 Modem73, and *80 turns any of them off. The voice assistant is *91 on and *90 off. After a code, 95 is echo mode, and 6 and a digit is the phone patch, whose speed dials are listed for people who may use it."
 prs = [105]

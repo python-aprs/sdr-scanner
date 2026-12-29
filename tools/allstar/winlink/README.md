@@ -145,6 +145,23 @@ in `/var/lib/packet-mode/usbradio-normal` until packet mode ends. The tones
 and the stanza come from `PACKET_TONE` and `NODE` (or `RADIO_DEVICE`) in the
 environment of `packet-mode`.
 
+## IDs and announcements
+
+Once a mode is on, the node says "Packet gateway active" (or VARA, Modem 73)
+and its ID, and is then quiet: `packet-mode` sets `idtime = 0` and
+`telemdefault = 0` in the node's stanza in `/etc/asterisk/rpt.conf`, in the
+same way as the tones. What somebody asks for, such as a report or `*711` for
+the ID, is still heard. People who talk on the node in these modes have to
+identify it themselves.
+
+The node adds no ID to any data mode: that is up to the protocol and the
+stations that use it. Packet and Modem73 frames have the gateway's callsign;
+VARA FM sends it only in the greeting.
+
+If the machine goes down in one of these modes, the next start of Asterisk
+puts the normal settings back first (`packet-mode restore`, in
+`asterisk.service.d/packet-mode.conf`).
+
 ## Receive audio
 
 Audio that crosses the 41759 to 1998 link is cut off when 41759's squelch
