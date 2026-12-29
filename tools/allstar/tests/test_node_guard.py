@@ -39,7 +39,9 @@ def guard(tmp_path):
         # A busy machine can take a while to get to the last line.
         files = [tmp_path / n[1:] for n in nodes]
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and any(len(f.read_text().splitlines()) > 1 for f in files):
+        while time.monotonic() < deadline and any(
+            len(f.read_text().splitlines()) > 1 for f in files
+        ):
             time.sleep(0.05)
         time.sleep(1)
         p.kill()
