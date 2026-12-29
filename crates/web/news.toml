@@ -13,6 +13,13 @@
 
 [[news]]
 date = "2026-12-29"
+title = "Hear digital calls from the middle"
+text = "Pinning a channel while a DMR, Fusion or D-STAR call is on it now plays that call right away, as it already did for FM. Before, you heard nothing until the next call."
+prs = [112]
+help = "listen"
+
+[[news]]
+date = "2026-12-29"
 title = "Unidentified data"
 text = "Signals that sound like data but that the scanner can't read are now listed on the Data tab, under Unidentified, with the sound to play back. That shows which modes are worth adding next."
 prs = [111]

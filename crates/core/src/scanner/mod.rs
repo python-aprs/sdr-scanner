@@ -289,6 +289,8 @@ pub struct Scanner {
     paused: bool,
     /// Live audio for listeners, when someone is listening.
     live: Option<Vec<LiveAudio>>,
+    /// The ends of what was playing when live audio was turned off.
+    live_ends: Vec<LiveAudio>,
     /// Spurs found since the last `take_spurs` (frequencies, Hz).
     new_spurs: Vec<f64>,
     /// FT8 slots, demodulated all the time.
@@ -361,6 +363,7 @@ impl Scanner {
             elsewhere: None,
             paused: false,
             live: None,
+            live_ends: Vec::new(),
             new_spurs: Vec::new(),
             ft8,
             cfg,
@@ -475,7 +478,8 @@ impl Scanner {
     }
 
     /// Turn live audio on or off. Off (the default) costs nothing; turning
-    /// it on picks up transmissions already open from where they are.
+    /// it on picks up transmissions already open from where they are, FM
+    /// and digital calls alike, and turning it off ends what was playing.
     pub fn set_live(&mut self, on: bool) {
         match (on, self.live.is_some()) {
             (true, false) => {
@@ -491,20 +495,42 @@ impl Scanner {
                     c.live_sent =
                         Some(c.emitted + c.pending.len().saturating_sub(c.audio_rate as usize / 5));
                 }
+                for c in &mut self.chains {
+                    for rec in c.calls.iter_mut().flatten() {
+                        rec.live = true;
+                        live.push(LiveAudio::Start {
+                            id: rec.id,
+                            freq: c.tuned.freq,
+                            priority: c.tuned.priority,
+                            audio_rate: crate::dmr::vocoder::AUDIO_RATE,
+                        });
+                    }
+                }
                 self.live = Some(live);
             }
             (false, true) => {
-                self.live = None;
+                // Whoever listens next must not be told these are on the air.
+                self.live_ends
+                    .extend(self.live.take().into_iter().flatten());
                 for c in &mut self.chains {
-                    c.live_sent = None;
+                    if c.live_sent.take().is_some() {
+                        self.live_ends.push(LiveAudio::End { id: c.id });
+                    }
+                    for rec in c.calls.iter_mut().flatten() {
+                        if std::mem::take(&mut rec.live) {
+                            self.live_ends.push(LiveAudio::End { id: rec.id });
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
 
-    /// Live audio since the last call (empty while live audio is off).
+    /// Live audio since the last call (while live audio is off, only the
+    /// ends of what was playing).
     pub fn take_live(&mut self, into: &mut Vec<LiveAudio>) {
+        into.append(&mut self.live_ends);
         if let Some(l) = &mut self.live {
             into.append(l);
         }
@@ -2404,6 +2430,60 @@ mod tests {
             );
             assert_eq!((stats.calls, stats.recorded), (1, 1), "{stats:?}");
         }
+    }
+
+    /// Someone who starts listening partway through a digital call is
+    /// given it, and told it is over when they stop.
+    #[test]
+    fn listening_joins_a_digital_call_in_progress() {
+        use crate::dmr::burst::Source;
+        use crate::dmr::tx::{self, TxCall};
+        let fs = params().sample_rate;
+        let bursts = tx::call_bursts(&TxCall::group(99, 3_171_501, 8), Source::Mobile);
+        let bb = tx::modulate(&tx::mobile_symbols(&bursts), fs, 0.1);
+        let mut x = scene(4.0, &[]);
+        let on = (0.4 * fs) as usize;
+        for (i, (v, b)) in x[on..].iter_mut().zip(&bb).enumerate() {
+            let ph = 2.0 * PI * 100e3 * (on + i) as f64 / fs;
+            *v += b * Complex32::from_polar(1.0, ph.rem_euclid(2.0 * PI) as f32);
+        }
+        let plan = digital_plan(100e3, Mode::Dmr, true);
+        let mut s = Scanner::with_params(
+            ScannerConfig::default(),
+            params(),
+            0.0,
+            SystemTime::UNIX_EPOCH,
+            &plan,
+        );
+        let mut out = Vec::new();
+        let mut hear = |s: &mut Scanner, from: f64, to: f64| {
+            let mut live = Vec::new();
+            for c in x[(from * fs) as usize..(to * fs) as usize].chunks(20_000) {
+                s.push(c, &mut out);
+                s.take_live(&mut live);
+            }
+            live
+        };
+        assert!(hear(&mut s, 0.0, 1.0).is_empty(), "nobody listens yet");
+        s.set_live(true);
+        let live = hear(&mut s, 1.0, 1.6);
+        let LiveAudio::Start { id, freq, .. } = live[0] else {
+            panic!("{:?}", live[0])
+        };
+        assert_eq!(freq, 100e3);
+        let heard = live.iter().map(|l| match l {
+            LiveAudio::Audio { id: i, samples } if *i == id => samples.len(),
+            _ => 0,
+        });
+        let heard = heard.sum::<usize>() as f64 / 8000.0;
+        assert!((0.4..0.8).contains(&heard), "{heard:.2} s heard of 0.6 s");
+        s.set_live(false);
+        assert_eq!(hear(&mut s, 1.6, 1.7), [LiveAudio::End { id }]);
+        // And again, to the end of the call.
+        s.set_live(true);
+        let live = hear(&mut s, 1.7, 4.0);
+        assert!(matches!(live[0], LiveAudio::Start { id: i, .. } if i == id));
+        assert_eq!(live.last(), Some(&LiveAudio::End { id }));
     }
 
     #[test]
