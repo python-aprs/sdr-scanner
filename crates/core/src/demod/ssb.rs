@@ -270,6 +270,7 @@ mod tests {
             mode,
             priority: false,
             record: true,
+            wide_audio: false,
             name: None,
             origin: SlotOrigin::Listed,
             pair: None,

@@ -24,13 +24,14 @@ pub(crate) struct WinlinkParams {
     limit: Option<usize>,
 }
 
-fn mail(s: &AppState) -> Result<Mail, ApiError> {
+pub(crate) fn mail(ix: &Index) -> Result<Mail, ApiError> {
     // Everything, whatever the filters: a message can be spread over
     // sessions.
-    Ok(sessions(&s.index()?.winlink_packets().map_err(db_err)?))
+    Ok(sessions(&ix.winlink_packets().map_err(db_err)?))
 }
 
-fn matches(s: &Session, mail: &Mail, needle: &str) -> bool {
+/// Whether a session or its mail contains `needle` (lower case).
+pub(crate) fn matches(s: &Session, mail: &Mail, needle: &str) -> bool {
     let has = |t: &str| t.to_lowercase().contains(needle);
     has(&s.caller)
         || has(&s.called)
@@ -64,6 +65,17 @@ fn preview(m: &Message) -> serde_json::Value {
     v
 }
 
+/// A session with the start of each of its messages.
+pub(crate) fn session_json(x: &Session, mail: &Mail) -> serde_json::Value {
+    let mut v = serde_json::json!(x);
+    if let Some(all) = v["transfers"].as_array_mut() {
+        for (t, j) in x.transfers.iter().zip(all) {
+            j["message"] = mail.messages.get(&t.mid).map(preview).into();
+        }
+    }
+    v
+}
+
 pub(crate) async fn list_winlink(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -72,7 +84,7 @@ pub(crate) async fn list_winlink(
     s.caller(&headers).await?.require(perm::WINLINK_VIEW)?;
     let limit = p.limit.unwrap_or(50).clamp(1, 200);
     blocking(move || {
-        let mail = mail(&s)?;
+        let mail = mail(&s.index()?)?;
         let needle = p.q.as_deref().unwrap_or_default().trim().to_lowercase();
         let secs = |ns: i64| ns as f64 / 1e9;
         let mut found = mail.sessions.iter().rev().filter(|x| {
@@ -86,22 +98,7 @@ pub(crate) async fn list_winlink(
         });
         let page: Vec<&Session> = found.by_ref().take(limit).collect();
         let next = found.next().and(page.last()).map(|x| x.id);
-        let items: Vec<serde_json::Value> = page
-            .iter()
-            .map(|x| {
-                let mut v = serde_json::json!(x);
-                for (t, j) in x.transfers.iter().zip(
-                    v["transfers"]
-                        .as_array_mut()
-                        .map(|a| a.iter_mut())
-                        .into_iter()
-                        .flatten(),
-                ) {
-                    j["message"] = mail.messages.get(&t.mid).map(preview).into();
-                }
-                v
-            })
-            .collect();
+        let items: Vec<serde_json::Value> = page.iter().map(|x| session_json(x, &mail)).collect();
         Ok(Json(
             serde_json::json!({ "items": items, "next_before_id": next }),
         ))
@@ -116,7 +113,7 @@ pub(crate) async fn winlink_message(
 ) -> Result<Json<Message>, ApiError> {
     s.caller(&headers).await?.require(perm::WINLINK_VIEW)?;
     blocking(move || {
-        mail(&s)?
+        mail(&s.index()?)?
             .messages
             .remove(&mid)
             .map(Json)

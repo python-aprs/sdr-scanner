@@ -68,6 +68,7 @@ pub(crate) struct DmrNames {
 pub(crate) struct Sees {
     tones: bool,
     dtmf: bool,
+    data: bool,
     pub(crate) transcripts: bool,
 }
 
@@ -76,6 +77,7 @@ impl Sees {
         Sees {
             tones: c.has(perm::TONES_VIEW),
             dtmf: c.has(perm::DTMF_VIEW),
+            data: c.has(perm::DATA_VIEW),
             transcripts: c.has(perm::TRANSCRIPTS_VIEW),
         }
     }
@@ -105,6 +107,9 @@ pub(crate) fn recording(base: &str, mut r: Row, ids: Option<&DmrIds>, sees: Sees
     }
     if !sees.dtmf {
         r.dtmf = None;
+    }
+    if !sees.data {
+        r.data = None;
     }
     if !sees.transcripts {
         r.transcript = None;

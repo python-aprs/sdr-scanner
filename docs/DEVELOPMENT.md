@@ -12,6 +12,7 @@ crates/
              detector + slot state machine (detector.rs), pipeline (scanner.rs)
   sources/   Source trait, SigMF FileSource, SDRplay and Airspy radios
   store/     WAV and Ogg Opus writers, SQLite databases, recorder thread
+  decode/    decoders that work on recordings (SSTV), and the queue's worker
   cli/       the `scanner` binary
   web/       HTTP API (axum): status, recordings search, audio; accounts and permissions
 tools/synth/ Python synthetic IQ generator + reference DSP
@@ -166,7 +167,7 @@ then weigh space against mark from -6 to +6 dB, to cope with
 pre-emphasis tilt, and each has its own clock recovery, NRZI and HDLC
 deframer. Frames with a good FCS are kept once. Each packet lands in the
 `packets` table of `index.sqlite` (index migration 4) as monitor text
-(`SRC>DEST,PATH:info`), plus the raw frame. The web UI's Packets page
+(`SRC>DEST,PATH:info`), plus the raw frame. The web UI's Data page
 lists them, through `GET /api/v1/packets`. `serve --kiss 127.0.0.1:8001`
 also serves them as KISS over TCP, so APRS software can treat the scanner
 as a receive-only TNC. No APRS field parsing happens here.
@@ -196,6 +197,36 @@ to disable), routes under `/api/v1` (see `crates/web/src/lib.rs`):
 `recordings/{id}/audio` (the Opus copy if there is one, else the WAV;
 `?format=wav` or `?format=opus` to choose; HTTP range requests). Each needs a
 permission; see below.
+
+### Data decoded from recordings (`scanner decode`)
+
+Modes that needn't be decoded as they come in are decoded from the
+recordings afterwards, by a program of its own, so that the live loop does
+only what streams to the web UI. `serve --decode` makes the recorder queue
+each finished FM and SSB recording in the `decode_jobs` table;
+`scanner decode --out <folder>` takes them one at a time at the lowest
+priority, new ones as they came, and stores what it finds in the `data` table
+(`scanner_store::data`). It looks for work every 2 s, and only reads the queue
+when the index changed. `--backfill` also queues the recordings already
+there, for when no new one waits, and `--once` ends when nothing does.
+
+- **SSTV** (`crates/decode/src/sstv.rs`): the `slowrx` crate finds the start
+  code and draws the picture, kept as a PNG next to the recording's WAV. A
+  picture cut short is kept if at least 15 % of it came. Pictures count
+  towards the disk budget and go with their recording.
+- A recording the decoder ended on twice (a crash, or out of memory) is
+  given up on. To change a decoder so that old recordings should be looked
+  through again, raise `scanner_decode::VERSION`; `--backfill` then takes
+  them up, and what it finds replaces what was found before.
+- On the Pi, `tools/decode/scanner-decode.service` runs it with idle CPU and
+  disk priority and a memory limit.
+- A hub gets its sites' `data` rows with the rest of the index and fetches a
+  picture's file when someone first looks at it. Each site decodes its own.
+
+FM audio is recorded up to 3.4 kHz (8 kHz sample rate). A channel or repeater
+with `wide_audio = true` in the config file is recorded up to 6.8 kHz (16 kHz
+sample rate), which data modes that fill the channel need, such as VARA FM
+wide. Its files are twice the size.
 
 ### Accounts and permissions
 
@@ -297,7 +328,7 @@ load can only use what earlier files declare.
   plays the small Opus copy) or download the WAV. Those allowed can star a
   recording (retention never deletes it) or delete one (its WAV, Opus copy
   and index row go at once); "Starred only" lists the starred ones.
-- **Timelines**: above the Recordings and Packets tables, every call (a
+- **Timelines**: above the recordings and packets tables, every call (a
   line) or packet (a dot) matching the filters, time across and frequency
   up, for the past 3 days unless Since says otherwise. They ask for up to
   20,000 rows apart from the table's page, and the server runs calls on one
@@ -320,9 +351,14 @@ load can only use what earlier files declare.
   transcribe itself also needs `transcripts.request`. `scanner nets import
   config/rainier-nets.toml --out <folder>` adds a file's nets, and `scanner
   nets find` prints the search's results.
-- **Packets**: decoded AX.25 frames, filtered by channel or frequency,
-  Since and Until, and text anywhere in the `SRC>DEST,PATH:info` line. Its
-  Winlink view (`#/packets?view=winlink`, `GET /api/v1/winlink`) shows the
+- **Data**: everything decoded that isn't voice (`GET /api/v1/data`,
+  `crates/web/src/data.rs`): pictures and Winlink sessions one by one, and
+  APRS packets, other packets and FT8 messages counted together between them,
+  with a chart of the last day. Its views show one kind each: APRS, Winlink,
+  Pictures, FT8, and Raw, which has every AX.25 frame. They are filtered by
+  frequency, Since and Until, and text anywhere in the `SRC>DEST,PATH:info`
+  line. `#/packets` and `#/ft8`, from before, lead to the views. The
+  Winlink view (`#/data?view=winlink`, `GET /api/v1/winlink`) shows the
   mail stations passed in AX.25 connections. `scanner_core::winlink` works it
   out from the stored frames at each request, so it covers packets from
   before the feature: it puts the numbered frames in order (filling holes

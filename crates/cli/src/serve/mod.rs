@@ -176,6 +176,8 @@ pub struct ServeOptions<'a> {
     pub dtmf: bool,
     /// Decode CW (Morse) in each recording and tag it.
     pub cw: bool,
+    /// Queue the recordings for `scanner decode`.
+    pub decode: bool,
     pub retention: scanner_store::retention::Policy,
     /// Monthly budget for anonymous web traffic; 0 for none.
     pub anon_egress_bytes: u64,
@@ -187,6 +189,38 @@ pub struct ServeOptions<'a> {
     pub feed: Option<std::net::SocketAddr>,
     /// The AllStarLink nodes to look after.
     pub nodes: Vec<scanner_web::node::file::NodeFile>,
+}
+
+/// Tell open pages when `scanner decode`, another program, has stored
+/// something.
+fn tell_of_data(dir: PathBuf, stored: scanner_web::StoredFeed) -> Result<()> {
+    std::thread::Builder::new()
+        .name("data".into())
+        .spawn(move || {
+            let mut ix = None;
+            let (mut seen, mut last) = (None, None);
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                if ix.is_none() {
+                    ix = scanner_store::Index::open_reader(&dir.join("index.sqlite")).ok();
+                }
+                let Some(ix) = &ix else { continue };
+                let version = ix.data_version().ok();
+                if version == seen {
+                    continue;
+                }
+                seen = version;
+                let newest = ix.last_data().ok();
+                if let (Some(a), Some(b)) = (last, newest)
+                    && b > a
+                {
+                    let _ = stored.send(scanner_store::Stored::Data(b));
+                }
+                last = newest.or(last);
+            }
+        })
+        .context("starting the thread that watches for data")?;
+    Ok(())
 }
 
 pub fn serve(o: ServeOptions) -> Result<()> {
@@ -228,11 +262,15 @@ pub fn serve(o: ServeOptions) -> Result<()> {
 
     // Rows as the recorder stores them, for the web UI's open pages.
     let stored = scanner_web::stored_feed();
+    if o.decode {
+        tell_of_data(o.out.to_owned(), stored.clone())?;
+    }
     let notify = stored.clone();
     let recorder = Recorder::new(o.out)?
         .with_opus(o.opus)
         .with_dtmf(o.dtmf)
         .with_cw(o.cw)
+        .with_decode_queue(o.decode)
         .with_retention(o.retention)?
         .with_notify(move |r| {
             let _ = notify.send(r);

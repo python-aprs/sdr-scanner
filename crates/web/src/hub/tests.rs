@@ -204,6 +204,28 @@ async fn a_site_used_through_the_hub() {
         (&"hill".into(), &true.into())
     );
 
+    // A picture decoded there: listed from the copy, its file fetched.
+    {
+        let ix = Index::open(&hill.dir.path().join("index.sqlite")).unwrap();
+        std::fs::write(hill.dir.path().join("2026/12/23/1001.png"), b"pixels").unwrap();
+        let picture = scanner_store::data::NewData {
+            kind: "picture",
+            start_ns: 1_001_000_000_000,
+            end_ns: 1_002_000_000_000,
+            file: Some(("2026/12/23/1001.png", 6)),
+            ..Default::default()
+        };
+        ix.finish_decode(first, 1, Ok(&[picture]), 2).unwrap();
+        let _ = hill.state.stored.send(scanner_store::Stored::Data(1));
+    }
+    let list = admin.until("sites/hill/data", count(1)).await;
+    let url = list["items"][0]["image_url"].as_str().unwrap();
+    assert_eq!(url, "/api/v1/sites/hill/data/1/image");
+    let image = url.strip_prefix("/api/v1/").unwrap();
+    assert_eq!(ann.get(image).await.0, 403);
+    let got = admin.send("GET", image, serde_json::Value::Null).await;
+    assert_eq!(got, (StatusCode::OK, b"pixels".to_vec()));
+
     // Both together, newest first, in pages.
     let all = ann.get("sites/recordings?limit=2").await.1;
     let who: Vec<_> = all["items"]

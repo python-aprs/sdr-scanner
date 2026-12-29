@@ -599,7 +599,7 @@ function viewLive(root) {
   function onPacket(p) {
     const when = nsDate(p.time_ns);
     const head = [MHZ(p.freq_hz, 3), p.channel || channelName(p.freq_hz), timeFmt.format(when)].filter(Boolean).join(' · ');
-    const t = h('a', { class: 'toast', href: '#/packets', title: 'All packets' },
+    const t = h('a', { class: 'toast', href: '#/data?view=raw', title: 'All packets' },
       h('div', { class: 'toast-head' }, head),
       h('div', { class: 'toast-text mono' }, p.text));
     toasts.prepend(t);

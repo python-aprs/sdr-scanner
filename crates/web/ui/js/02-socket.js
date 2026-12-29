@@ -8,7 +8,7 @@ const live = {
   rate: 2,
   listeners: new Set(),   // fn(kind, payload)
   /** Whether there is anything to stream to this user. */
-  allowed: () => ['live.view', 'recordings.view', 'packets.view', 'ft8.view'].some(can),
+  allowed: () => ['live.view', 'recordings.view', 'packets.view', 'ft8.view', 'data.view'].some(can),
   connect() {
     if (this.ws) return;
     if (!this.allowed()) { setLink('down', 'Private'); return; }

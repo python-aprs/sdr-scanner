@@ -4,6 +4,31 @@ CREATE TABLE cw (
     wpm             REAL,
     tone_hz         REAL
 );
+CREATE TABLE data (
+    id              INTEGER PRIMARY KEY,
+    kind            TEXT    NOT NULL,
+    mode            TEXT,
+    start_ns        INTEGER NOT NULL,
+    end_ns          INTEGER NOT NULL,
+    freq_hz         REAL    NOT NULL,
+    channel         TEXT,
+    transmission_id INTEGER REFERENCES transmissions(id) ON DELETE CASCADE,
+    text            TEXT,
+    detail          TEXT,
+    decoded_ns      INTEGER NOT NULL,
+    file_path       TEXT,
+    file_bytes      INTEGER
+);
+CREATE TABLE decode_jobs (
+    transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
+    status          TEXT    NOT NULL,
+    backfill        INTEGER NOT NULL DEFAULT 0,
+    queued_ns       INTEGER NOT NULL,
+    done_ns         INTEGER,
+    version         INTEGER NOT NULL DEFAULT 0,
+    tries           INTEGER NOT NULL DEFAULT 0,
+    error           TEXT
+);
 CREATE TABLE dmr_calls (
     transmission_id INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
     timeslot        INTEGER,
@@ -53,7 +78,7 @@ CREATE TABLE packets (
     path    TEXT    NOT NULL,
     text    TEXT    NOT NULL,
     raw     BLOB    NOT NULL
-);
+, ui INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE qso_summaries (
     qso_id     INTEGER PRIMARY KEY REFERENCES transmissions(id) ON DELETE CASCADE,
     overs      INTEGER NOT NULL,
@@ -106,6 +131,9 @@ CREATE TABLE ysf_calls (
     dg_id           INTEGER,
     amb_bytes       INTEGER
 );
+CREATE INDEX data_start ON data(start_ns);
+CREATE INDEX data_transmission ON data(transmission_id);
+CREATE INDEX decode_jobs_pending ON decode_jobs(status, backfill, queued_ns);
 CREATE INDEX dmr_calls_dst ON dmr_calls(dst_id);
 CREATE INDEX dmr_calls_src ON dmr_calls(src_id);
 CREATE INDEX dstar_calls_my ON dstar_calls(my);

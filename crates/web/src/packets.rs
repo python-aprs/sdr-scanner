@@ -11,6 +11,9 @@ pub(crate) struct PacketParams {
     since: Option<f64>,
     until: Option<f64>,
     q: Option<String>,
+    /// Only packets sent without a connection, such as APRS (`true`), or
+    /// only the others (`false`).
+    ui: Option<bool>,
     before_id: Option<i64>,
     after_id: Option<i64>,
     limit: Option<usize>,
@@ -23,6 +26,7 @@ pub(crate) fn packet_query(p: PacketParams, default_limit: usize) -> PacketQuery
         since_ns: p.since.map(|t| (t * 1e9) as i64),
         until_ns: p.until.map(|t| (t * 1e9) as i64),
         text: p.q.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        ui: p.ui,
         before_id: p.before_id,
         after_id: p.after_id,
         limit: p.limit.unwrap_or(default_limit),
@@ -68,6 +72,8 @@ pub(crate) struct Ft8Params {
     before_id: Option<i64>,
     limit: Option<usize>,
     call: Option<String>,
+    since: Option<f64>,
+    until: Option<f64>,
 }
 
 pub(crate) async fn list_ft8(
@@ -81,9 +87,11 @@ pub(crate) async fn list_ft8(
         .call
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
+    let ns = |t: Option<f64>| t.map(|t| (t * 1e9) as i64);
+    let times = (ns(p.since), ns(p.until));
     let rows = blocking(move || {
         s.index()?
-            .ft8(p.before_id, call.as_deref(), limit)
+            .ft8(p.before_id, call.as_deref(), times, limit)
             .map_err(db_err)
     })
     .await?;

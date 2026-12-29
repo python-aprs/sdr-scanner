@@ -90,6 +90,11 @@ enum Cmd {
     /// Add nets to the web UI's Nets page from a file, and look for regular
     /// ones in the recordings.
     Nets(nets::NetsArgs),
+    /// Look through the recordings for data, such as slow-scan TV pictures,
+    /// for the web UI's Data page: the ones `serve --decode` queues, until
+    /// Ctrl-C. A program of its own, so that decoding never holds up the
+    /// scanner.
+    Decode(DecodeArgs),
     /// Print what a recordings folder heard in the last few hours, as JSON:
     /// the busiest frequencies with their QSOs, and how many calls and
     /// packets.
@@ -233,6 +238,20 @@ struct PulseArgs {
 }
 
 #[derive(clap::Args)]
+struct DecodeArgs {
+    /// The recordings folder (with `index.sqlite`).
+    #[arg(long)]
+    out: PathBuf,
+    /// Also look through every recording already there, newest first, when
+    /// no new one waits.
+    #[arg(long)]
+    backfill: bool,
+    /// Stop once nothing waits.
+    #[arg(long)]
+    once: bool,
+}
+
+#[derive(clap::Args)]
 struct ServeArgs {
     /// `sdrplay` (the first SDRplay radio), `sdrplay:<serial>`, `airspy`
     /// (the first Airspy), `airspy:<hex serial>`, or `replay:<recording>` / `loop:<recording>` (a recording played at its
@@ -320,6 +339,11 @@ struct ServeArgs {
     /// Mistral chat model for QSO summaries (the Summarize button).
     #[arg(long, default_value = scanner_web::transcribe::DEFAULT_SUMMARY_MODEL)]
     summary_model: String,
+    /// Queue the recordings for `scanner decode`, which looks for pictures
+    /// and other data in them. Without that program running, the queue only
+    /// grows.
+    #[arg(long)]
+    decode: bool,
     /// Time zone of the scanner's site, such as America/Los_Angeles: the
     /// Nets page keeps local time. Default: the system's.
     #[arg(long, value_parser = nets::time_zone)]
@@ -629,6 +653,7 @@ fn main() -> Result<()> {
         Cmd::Admin(a) => admin::run(a),
         Cmd::DmrIds(a) => dmr_ids::run(a),
         Cmd::Nets(a) => nets::run(a),
+        Cmd::Decode(a) => decode(a),
         Cmd::Stats(a) => stats::run(a),
         Cmd::Node(a) => node::run(a),
         Cmd::Calibrate(a) => calibrate(a),
@@ -710,6 +735,7 @@ fn main() -> Result<()> {
                 opus: !a.tuning.no_opus,
                 dtmf: !a.tuning.no_dtmf,
                 cw: !a.tuning.no_cw,
+                decode: a.decode,
                 retention: a.tuning.retention(),
                 anon_egress_bytes: (a.anon_egress_gb.max(0.0) * 1e9) as u64,
                 status_every: a
@@ -828,6 +854,35 @@ fn report_calibration(
         None => println!("\nno step was clean enough to suggest (all clipped or overloaded?)"),
     }
     s
+}
+
+/// `scanner decode`.
+fn decode(a: DecodeArgs) -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        ctrlc::set_handler(move || {
+            if stop.swap(true, Ordering::SeqCst) {
+                std::process::exit(130);
+            }
+        })
+        .context("installing Ctrl-C handler")?;
+    }
+    let done = scanner_decode::worker::run(
+        &scanner_decode::worker::Options {
+            dir: a.out,
+            backfill: a.backfill,
+            once: a.once,
+        },
+        &stop,
+    )?;
+    eprintln!(
+        "{} recordings looked through, {} things found, {} failed",
+        done.looked_at, done.found, done.failed
+    );
+    Ok(())
 }
 
 #[cfg(feature = "sdrplay")]

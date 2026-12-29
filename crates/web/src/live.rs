@@ -66,6 +66,9 @@ pub struct ChannelInfo {
     pub priority: bool,
     /// Shown on the spectrum but never recorded.
     pub locked_out: bool,
+    /// Recorded with wide audio (`wide_audio` in the config file).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wide_audio: bool,
     /// For a repeater, the frequency of its other half (input or output)
     /// when that is watched too.
     pub pair_hz: Option<f64>,
@@ -163,6 +166,7 @@ const SHOWN: &[&str] = &[
     perm::RECORDINGS_VIEW,
     perm::PACKETS_VIEW,
     perm::FT8_VIEW,
+    perm::DATA_VIEW,
 ];
 
 fn may_see(perms: &Perms, r: &Stored) -> bool {
@@ -170,6 +174,7 @@ fn may_see(perms: &Perms, r: &Stored) -> bool {
         Stored::Recording(_) => perm::RECORDINGS_VIEW,
         Stored::Packet(_) => perm::PACKETS_VIEW,
         Stored::Ft8(_) => perm::FT8_VIEW,
+        Stored::Data(_) => perm::DATA_VIEW,
     })
 }
 
@@ -359,6 +364,7 @@ impl News {
                 Stored::Recording(id) => ("recordings", id),
                 Stored::Packet(id) => ("packets", id),
                 Stored::Ft8(id) => ("ft8", id),
+                Stored::Data(id) => ("data", id),
             };
             v[kind] = v[kind].as_i64().map_or(id, |o| o.max(id)).into();
         }
