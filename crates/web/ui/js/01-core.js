@@ -220,7 +220,7 @@ function channelAt(hz) {
 const kindLabel = {
   channel: 'Channel', repeater_output: 'Repeater output', repeater_input: 'Repeater input', grid: 'Grid', lockout: 'Lockout',
 };
-/** What to call a channel without a name. A repeater has one, which visitors aren't shown. */
+/** What to call a channel without a name. */
 const unnamed = (c) => (c && c.kind.startsWith('repeater') ? 'Repeater' : 'Not identified');
 function channelName(hz) {
   const c = channelAt(hz);
@@ -229,9 +229,20 @@ function channelName(hz) {
   return '';
 }
 
+/** What goes by a tone that no repeater listed on its frequency has. */
+const UNRECOGNIZED = 'Unrecognized repeater';
+const atRepeater = (hz) => {
+  const c = channelAt(hz);
+  return !!c && !!c.name && c.kind.startsWith('repeater') && Math.abs(c.freq_hz - hz) < 1;
+};
+/** Whose transmission a recording is. The scanner names it by its tone. */
+const recordingName = (r) => r.channel || (r.tone && atRepeater(r.freq_hz) ? UNRECOGNIZED : channelName(r.freq_hz));
+/** Who is on the air: null on a listed repeater's frequency is a tone it doesn't have. The node (no SNR) has no name. */
+const activeName = (a) => a.name || (a.snr_db !== null && atRepeater(a.freq_hz) ? UNRECOGNIZED : null);
+
 /** Whose channel a recording is on, linking to the page about it. */
 function channelLink(r) {
-  const name = r.channel || channelName(r.freq_hz);
+  const name = recordingName(r);
   if (!can('channels.view')) return h('span', { class: name ? 'ch-name' : 'ch-name muted' }, name || kindLabel[r.origin] || r.origin);
   return h('a', { class: `ch-name ch-link${name ? '' : ' muted'}`, href: channelHref(r.freq_hz), title: name ? 'About this channel' : 'What is this? Comments, and naming it', onclick: (e) => e.stopPropagation() }, name || unnamed(channelAt(r.freq_hz)));
 }

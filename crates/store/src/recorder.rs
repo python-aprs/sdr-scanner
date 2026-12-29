@@ -547,6 +547,7 @@ mod tests {
             (1, Some(Tone::Ctcss(103.5))),
             (2, None),
             (3, Some(Tone::Ctcss(82.5))),
+            (4, Some(Tone::Ctcss(100.0))),
         ] {
             r.handle(Output::Open(TxStart {
                 id,
@@ -575,7 +576,11 @@ mod tests {
         let mut rows = r.index().recent(5).unwrap();
         rows.sort_by_key(|r| r.start_ns);
         let names: Vec<_> = rows.iter().map(|r| r.channel.as_deref()).collect();
-        assert_eq!(names, [Some("W7LT"), Some("NM7R / W7LT"), Some("NM7R")]);
+        // The last is a repeater the list doesn't have.
+        assert_eq!(
+            names,
+            [Some("W7LT"), Some("NM7R / W7LT"), Some("NM7R"), None]
+        );
     }
 
     #[test]

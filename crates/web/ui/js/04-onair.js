@@ -31,7 +31,7 @@ const onAir = {
       const key = c && c.kind !== 'grid' ? c.freq_hz : a.freq_hz;
       const r = this.find(key) || this.add(key);
       // Which of the repeaters sharing the channel, once its tone is heard.
-      r.name = a.name || null;
+      r.name = activeName(a);
       Object.assign(r, { freq: a.freq_hz, active: true, last: now, snr: a.snr_db, secs: a.secs, mode: a.mode || r.mode });
       seen.add(r);
     }

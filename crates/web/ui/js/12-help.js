@@ -336,7 +336,7 @@ const HELP = [
       { ul: [
         'The chips filter the list: **Named**, **Repeaters**, **All**, **Grid**, **Priority**, **Locked out**, **Commented**. Search by name, notes, callsign, tone or MHz.',
         'The frequency links to its recordings; the name, or anywhere else on the row, opens its page. So does the channel name on Live and Recordings.',
-        'Where several repeaters share an output frequency, it goes by the first; the others are listed under it with their tones. Live and Recordings name the one whose tone was heard.',
+        'Where several repeaters share an output frequency, it goes by the first; the others are listed under it with their tones. Live and Recordings name the one whose tone was heard, the first if there was no tone, and **Unrecognized repeater** if the tone is none of theirs.',
         '**Pair** links a repeater’s output to its input and back.',
         'Badges: **On air** right now, **Priority**, **Locked out**, **Spur** (locked out automatically), **Overridden** (locked out or prioritized with its button), **Live only** (played but not recorded), **Transcribed**, **Not watched** (in the list, but in a range that is never recorded or outside what the receiver covers).',
       ] },

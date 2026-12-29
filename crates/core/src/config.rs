@@ -161,18 +161,18 @@ pub struct RepeaterEntry {
     pub name: String,
     pub output: Hz,
     pub offset: Hz,
-    /// CTCSS tone in Hz, informational (a recording keeps the tone it
-    /// carried); see `sites` for outputs shared by several repeaters.
+    /// CTCSS tone in Hz. A recording with another one is not this
+    /// repeater's; see `sites` for outputs shared by several.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<f64>,
-    /// DCS code (octal, `"023"`), informational like `tone`.
+    /// DCS code (octal, `"023"`), used like `tone`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dcs: Option<String>,
     /// For an output shared by several repeaters (frequency reuse, or a
     /// linked system whose sites use different tones): each repeater with
     /// its tone. A recording on the slot whose tone matches one site's is
-    /// named after that site; the slot itself, and a recording with no tone
-    /// or one no site lists, is named after the first.
+    /// named after that site; the slot itself, and a recording with no tone,
+    /// is named after the first. A tone no site lists names nobody.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<RepeaterSite>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -871,7 +871,18 @@ impl Profile {
             );
         }
         for r in &self.repeaters {
-            let sharing = &r.sites;
+            // One with its output to itself is a site too, if its tone is
+            // known: another tone there is another repeater's.
+            let alone = [RepeaterSite {
+                name: Some(r.name.clone()),
+                tone: r.tone,
+                dcs: r.dcs.clone(),
+                ..Default::default()
+            }];
+            let sharing = match &r.sites[..] {
+                [] if r.tone.is_some() || r.dcs.is_some() => &alone[..],
+                sites => sites,
+            };
             // Repeaters are FM-family: a segment's mode is not theirs.
             let mode = r.mode.unwrap_or(self.mode);
             let bandwidth = r
@@ -1087,9 +1098,9 @@ pub struct Slot {
     /// For a repeater with its input monitored too: the other half's
     /// frequency (the input for an output slot, and the reverse).
     pub pair: Option<f64>,
-    /// For a repeater output shared by several repeaters (and its input):
-    /// each one with its tone, to tell recordings apart by the tone heard.
-    /// Empty otherwise.
+    /// For a repeater output (and its input): each repeater on it with its
+    /// tone, to tell recordings apart by the tone heard. Empty for one
+    /// repeater alone whose tone isn't known, and for other channels.
     pub sites: Vec<SlotSite>,
 }
 
@@ -1102,10 +1113,15 @@ pub struct SlotSite {
 
 /// Whether a heard tone is the one a site lists: CTCSS within 1 Hz (the
 /// closest standard tones are 2.5 Hz apart), DCS by code in either polarity.
+/// Recordings from before 2026-12-29 can have 118.8 Hz tagged as D074 or
+/// D174 (see [`crate::tone::ToneDetector::detect`]).
 fn tone_matches(heard: &Tone, listed: &Tone) -> bool {
     match (heard, listed) {
         (Tone::Ctcss(a), Tone::Ctcss(b)) => (a - b).abs() < 1.0,
         (Tone::Dcs { code: a, .. }, Tone::Dcs { code: b, .. }) => a == b,
+        (Tone::Dcs { code, .. }, Tone::Ctcss(b)) => {
+            matches!(code, 0o074 | 0o174) && (b - 118.8).abs() < 1.0
+        }
         _ => false,
     }
 }
@@ -1150,18 +1166,21 @@ impl Slot {
     }
 
     /// The channel name for a transmission on this slot that carried
-    /// `tone`. On a slot shared by several repeaters, the first site whose
-    /// tone matches; with no tone heard, or one no site lists, the slot's
-    /// own name, which is its first site's.
+    /// `tone`: the first repeater whose tone it is, or failing that the
+    /// first whose tone isn't known. `None` where every repeater here has
+    /// another tone: it is one the list doesn't have. With no tone heard
+    /// (a repeater may identify without its tone), the slot's own name,
+    /// which is its first repeater's.
     pub fn name_for(&self, tone: Option<&Tone>) -> Option<String> {
-        let heard = |s: &&SlotSite| {
-            let listed = s.tone.as_ref();
-            tone.is_some_and(|t| listed.is_some_and(|l| tone_matches(t, l)))
+        let Some(heard) = tone.filter(|_| !self.sites.is_empty()) else {
+            return self.name.clone();
         };
-        match self.sites.iter().find(heard) {
-            Some(s) => Some(s.name.clone()),
-            None => self.name.clone(),
-        }
+        let matches = |s: &&SlotSite| s.tone.as_ref().is_some_and(|t| tone_matches(heard, t));
+        self.sites
+            .iter()
+            .find(matches)
+            .or_else(|| self.sites.iter().find(|s| s.tone.is_none()))
+            .map(|s| s.name.clone())
     }
 
     pub fn label(&self) -> String {
@@ -1615,16 +1634,23 @@ sites = [
             };
             assert_eq!(name(d(true)).as_deref(), Some("Digital"));
             assert_eq!(name(d(false)).as_deref(), Some("Digital"));
-            // No tone, or one nobody lists: the first.
+            // No tone: the first.
             assert_eq!(name(None), first);
-            assert_eq!(name(Some(Tone::Ctcss(123.0))), first);
-            assert_eq!(
-                name(Some(Tone::Dcs {
+            // One nobody lists: the one whose tone isn't known, if any,
+            // else a repeater the list doesn't have.
+            let mut known = s.clone();
+            known.sites.retain(|s| s.tone.is_some());
+            for t in [
+                Tone::Ctcss(123.0),
+                Tone::Dcs {
                     code: 0o754,
-                    inverted: false
-                })),
-                first
-            );
+                    inverted: false,
+                },
+            ] {
+                assert_eq!(s.name_for(Some(&t)).as_deref(), Some("Unknown"));
+                assert_eq!(known.name_for(Some(&t)), None);
+            }
+            assert_eq!(known.name_for(None), first);
         }
         // A site's own output tone is what the output carries; the input
         // carries the access tone.
@@ -1632,15 +1658,38 @@ sites = [
         let inp = slot_at(&p, 147.78e6);
         let named = |s: &Slot, f: f32| s.name_for(Some(&Tone::Ctcss(f)));
         assert_eq!(named(out, 156.7).as_deref(), Some("Out differs"));
-        assert_eq!(named(out, 88.5), first);
+        assert_eq!(named(out, 88.5).as_deref(), Some("Unknown"));
         assert_eq!(named(inp, 88.5).as_deref(), Some("Out differs"));
-        assert_eq!(named(inp, 156.7), first);
+        assert_eq!(named(inp, 156.7).as_deref(), Some("Unknown"));
         // A slot with no sites is just its name.
         let plain = Slot {
             sites: Vec::new(),
             ..slot_at(&p, 147.18e6).clone()
         };
         assert_eq!(plain.name_for(Some(&Tone::Ctcss(103.5))), first);
+    }
+
+    #[test]
+    fn another_tone_on_a_lone_repeater_is_not_its_own() {
+        let one = |tone: &str| {
+            let text = format!(
+                "{}name = \"W7BU\"\noutput = \"145.45 MHz\"\noffset = \"-600 kHz\"\n{tone}",
+                SHARED.split("name = ").next().unwrap()
+            );
+            let p = ConfigFile::parse(&text).unwrap().profile("p").unwrap();
+            slot_at(&p.channel_plan(), 145.45e6).clone()
+        };
+        let named = |s: &Slot, t: &str| s.name_for(Tone::parse(t).as_ref());
+        let w7bu = Some("W7BU".to_string());
+        let s = one("tone = 118.8");
+        assert_eq!(named(&s, "118.8"), w7bu);
+        assert_eq!(named(&s, "110.9"), None);
+        assert_eq!(s.name_for(None), w7bu);
+        // How 118.8 Hz was sometimes tagged.
+        assert_eq!(named(&s, "D174N"), w7bu);
+        assert_eq!(named(&s, "D023N"), None);
+        // Nobody knows its tone: it may be this one.
+        assert_eq!(named(&one(""), "110.9"), w7bu);
     }
 
     #[test]

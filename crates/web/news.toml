@@ -14,7 +14,7 @@
 [[news]]
 date = "2026-12-29"
 title = "Channels you can edit"
-text = "Each channel now has a page, with notes and comments about who is heard there. With permission you can name an unidentified frequency, fix a name or tone, and add, change or remove channels, without a restart. A channel can be set to only play live, or to have its recordings transcribed. Where several repeaters share a frequency, Live now names the one whose tone is heard. Every change can be undone, and the list can be downloaded or loaded as a file."
+text = "Each channel now has a page, with notes and comments about who is heard there. With permission you can name an unidentified frequency, fix a name or tone, and add, change or remove channels, without a restart. A channel can be set to only play live, or to have its recordings transcribed. Where several repeaters share a frequency, Live now names the one whose tone is heard, and a tone that none of them has shows as an unrecognized repeater. Every change can be undone, and the list can be downloaded or loaded as a file."
 prs = [107]
 help = "channels"
 

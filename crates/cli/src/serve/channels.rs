@@ -200,9 +200,11 @@ fn channel_list(slots: &[WatchedSlot], overrides: &[Override]) -> Vec<ChannelInf
                 spur: overrides
                     .iter()
                     .any(|o| same_freq(o.freq_hz as f64, s.freq) && o.updated_by == SPUR_DETECTOR),
+                // One alone is the name and tone already given.
                 sites: s
                     .sites
                     .iter()
+                    .filter(|_| s.sites.len() > 1)
                     .map(|site| ChannelSite {
                         name: site.name.clone(),
                         tone: site.tone.map(|t| t.label()),

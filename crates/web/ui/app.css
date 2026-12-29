@@ -822,7 +822,10 @@ textarea { width: 100%; font: inherit; color: var(--text); background: var(--pan
 .net-form label[hidden] { display: none; }
 .net-form :is(.check:has(:disabled), input:not([type=checkbox]):disabled) { opacity: .5; cursor: default; }
 .site-rows { display: grid; gap: 8px; font-size: 12.5px; }
-.site-row { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem auto; gap: 8px; }
+.site-row { display: flex; gap: 8px; }
+.site-row input { flex: 0 0 6rem; min-width: 0; }
+.site-row input:first-child { flex: 1 1 0; }
+.site-move { display: flex; gap: 2px; }
 
 /* Tables marked .stack (Packets, Channels, Node, API tokens) turn each
    row into a block on a phone: the short cells side by side and

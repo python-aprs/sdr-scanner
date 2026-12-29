@@ -1139,9 +1139,9 @@ impl Index {
     }
 
     /// Give everything recorded and decoded on `freq` the name the channel
-    /// list has for it now: that of `slot`, or none. Where several repeaters
-    /// share it, a recording gets the one whose tone it carried. Returns how
-    /// many recordings changed.
+    /// list has for it now: that of `slot`, or none. On a repeater's
+    /// frequency a recording goes by the tone it carried (see
+    /// [`Slot::name_for`]). Returns how many recordings changed.
     pub fn rename_channel(&mut self, freq: f64, slot: Option<&Slot>) -> Result<usize, IndexError> {
         let (lo, hi) = (freq - 1.0, freq + 1.0);
         let name = slot.and_then(|s| s.name.as_deref());
@@ -2052,6 +2052,7 @@ mod tests {
             add(147.18e6, Some("103.5")),
             add(147.18e6, None),
             add(147.1825e6, None),
+            add(147.18e6, Some("100.0")),
         ];
         ix.insert_packet(&packet(5, 147.18e6, "hi")).unwrap();
         let plan = ConfigFile::parse(
@@ -2081,12 +2082,15 @@ sites = [{ call = "NM7R", tone = 82.5 }, { call = "W7LT", tone = 103.5 }]
         assert_eq!(ix.rename_channel(147.18e6, Some(slot)).unwrap(), 3);
         assert_eq!(ix.rename_channel(147.18e6, Some(slot)).unwrap(), 0);
         let some = |s: &str| Some(s.to_string());
-        assert_eq!(names(&ix), [some("NM7R"), some("W7LT"), some("NM7R"), None]);
+        assert_eq!(
+            names(&ix),
+            [some("NM7R"), some("W7LT"), some("NM7R"), None, None]
+        );
         let p = &ix.packets(&PacketQuery::default()).unwrap()[0];
         assert_eq!(p.channel.as_deref(), Some("NM7R"));
         // Off the list again.
         assert_eq!(ix.rename_channel(147.18e6, None).unwrap(), 3);
-        assert_eq!(names(&ix), [None, None, None, None]);
+        assert_eq!(names(&ix), [None, None, None, None, None]);
     }
 
     #[test]

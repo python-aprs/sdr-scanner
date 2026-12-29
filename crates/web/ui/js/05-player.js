@@ -70,7 +70,7 @@ const player = {
     liveBar.render();
     $('#player-freq').textContent = `${MHZ(r.freq_hz)} MHz`;
     const when = nsDate(r.start_ns);
-    $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`, r.cw && `CW ${r.cw.text}`]
+    $('#player-meta').textContent = [recordingName(r), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`, r.cw && `CW ${r.cw.text}`]
       .filter(Boolean).join(' · ');
     this.dur = r.audio_secs || 0;
     this.caption = null;

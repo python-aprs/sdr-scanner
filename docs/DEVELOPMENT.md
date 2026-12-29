@@ -56,17 +56,22 @@ it: Goertzel filters at the 51 standard tones over 1 s windows, and for DCS
 the 134.4 bit/s stream sliced at 8 clock phases with every 23-bit window
 checked against the Golay code and the 104 standard codes. A DCS code and
 its inverted partner are the same waveform (023 N is 047 I); the
-normal-polarity name wins.
+normal-polarity name wins. CTCSS is tried first: a long 118.8 or 150 Hz tone
+sliced as bits passes for a few words of D074 or D174.
 
-The tone also picks the repeater on an output several repeaters share. A
+The tone also tells whose a recording on a repeater's frequency is. For an
+output several repeaters share, a
 `[[repeaters]]` entry can list `sites = [{ call, location, tone | dcs }, ...]`
 (plus `tone_out`/`dcs_out` where a site transmits a different tone than it
 takes: output recordings match on that, input recordings on the access tone);
 the slot (output and input) is named after the first, and a recording on it
 whose tone matches one site's (CTCSS within 1 Hz, DCS by code in either
-polarity) has its `channel` set to that site's name. No tone, or one no site
-lists, leaves the first's name. While a transmission is on the air the live
-status carries the name of the site as soon as its tone is heard. The channel
+polarity) has its `channel` set to that site's name. With no tone it keeps
+the first's name (a repeater may identify without its tone). A tone that
+isn't any listed repeater's, on a shared output or not, leaves `channel`
+null, and the UI shows "Unrecognized repeater"; where a repeater there has no
+tone listed, it goes by that one. While a transmission is on the air the live
+status goes by the same rule as soon as the tone is heard. The channel
 list (`/api/v1/channels`) carries `sites`, and the Channels page shows the
 others under the first. `scanner config retag <config>
 <recordings folder>` (`-n` to preview) renames recordings already in the

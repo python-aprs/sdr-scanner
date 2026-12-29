@@ -43,8 +43,9 @@ Rules:
   are merged into one slot, named after the first. Each distinct
   call becomes one of the entry's `sites`, with its own tone, and the
   scanner names each recording on that slot after the site whose tone it
-  carried (on 145.45, `118.8` is W7BU and `110.9` is KB7CNN). With no tone, or a
-  tone no site lists, the recording goes by the first.
+  carried (on 145.45, `118.8` is W7BU and `110.9` is KB7CNN). With no tone
+  the recording goes by the first; one with a tone no site lists shows as an
+  unrecognized repeater.
 - A site's `tone` is its access tone, which stations send on the input. A
   repeater that transmits a different tone on its output gets `tone_out`
   (from WWARA's CTCSS_OUT). Output recordings are

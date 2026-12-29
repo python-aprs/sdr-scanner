@@ -529,7 +529,16 @@ function entryForm(list, old, hz, close, done) {
           delete s.tone; delete s.dcs;
           if (/^d/i.test(v)) s.dcs = v.slice(1); else if (v) s.tone = Number(v);
         };
-        return h('div', { class: 'site-row' }, name, tone, h('button', { type: 'button', class: 'mini', title: 'Take this one out', onclick: () => {
+        // The first is the one the channel goes by.
+        const move = (by, sign, title) => h('button', { type: 'button', class: 'mini', title, 'aria-label': title, disabled: !sites[i + by], onclick: () => {
+          sites.splice(i + by, 0, sites.splice(i, 1)[0]);
+          drawSites();
+          // On to the same row where it went, for another step.
+          const row = sitesBox.querySelectorAll('.site-row')[i + by];
+          (row.querySelector(`.site-move button:nth-child(${by < 0 ? 1 : 2}):enabled`) || row.querySelector('.site-move button:enabled')).focus();
+        } }, sign);
+        return h('div', { class: 'site-row' }, name, tone,
+          full ? h('span', { class: 'site-move' }, move(-1, '↑', 'Move up'), move(1, '↓', 'Move down')) : null, h('button', { type: 'button', class: 'mini', title: 'Take this one out', onclick: () => {
           sites.splice(i, 1);
           // One alone isn't sharing: back to the plain fields.
           if (sites.length === 1) { f.tone.value = sites[0].tone || ''; f.dcs.value = sites[0].dcs || ''; f.name.value = siteName(sites[0]) || f.name.value; sites = []; }
