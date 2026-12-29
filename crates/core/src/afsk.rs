@@ -172,9 +172,9 @@ impl Frame {
     }
 }
 
-/// Clock recovery, NRZI and HDLC for one slicer.
+/// Clock recovery and NRZI for one slicer.
 #[derive(Debug, Clone)]
-struct Slicer {
+struct BitClock {
     gain: f32,
     /// Where in the bit it is sampled (0..1).
     at: f32,
@@ -183,20 +183,101 @@ struct Slicer {
     step: f32,
     last_raw: bool,
     last_bit: bool,
+}
+
+impl BitClock {
+    fn new(gain: f32, at: f32, samples_per_bit: f64) -> Self {
+        BitClock {
+            gain,
+            at,
+            phase: 0.0,
+            step: (1.0 / samples_per_bit) as f32,
+            last_raw: false,
+            last_bit: false,
+        }
+    }
+
+    /// One demodulated sample; returns a bit when one is due.
+    fn sample(&mut self, mark: f32, space: f32) -> Option<bool> {
+        let raw = mark > self.gain * space;
+        let before = self.phase;
+        self.phase += self.step;
+        if raw != self.last_raw {
+            // Pull the clock so transitions land on bit boundaries.
+            let mut err = self.phase;
+            if err >= 0.5 {
+                err -= 1.0;
+            }
+            self.phase -= PLL_GAIN * err;
+            self.last_raw = raw;
+        }
+        let mut out = None;
+        if before < self.at && self.phase >= self.at {
+            // NRZI: no change is a 1.
+            out = Some(raw == self.last_bit);
+            self.last_bit = raw;
+        }
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+        } else if self.phase < 0.0 {
+            self.phase += 1.0;
+        }
+        out
+    }
+}
+
+/// Finds flags and preambles in a slicer's bits.
+#[derive(Debug, Clone, Default)]
+struct Flags {
     sr: u8,
-    ones: u32,
-    collecting: bool,
-    cur: u8,
-    nbits: u32,
-    bytes: Vec<u8>,
     /// Bits since the last flag, and flags in a row 8 bits apart.
     since_flag: u32,
     flag_run: u32,
     /// Zero bits in a row, counted while the audio is mostly the two tones.
     zero_run: u32,
-    tonal: bool,
     /// Set when a run reaches [`PREAMBLE_FLAGS`] or [`PREAMBLE_ZEROS`].
     preamble: bool,
+}
+
+impl Flags {
+    /// One bit; whether it ends a flag.
+    fn bit(&mut self, b: bool, tonal: bool) -> bool {
+        self.sr = (self.sr >> 1) | ((b as u8) << 7);
+        self.since_flag = self.since_flag.saturating_add(1);
+        self.zero_run = if b || !tonal {
+            0
+        } else {
+            self.zero_run.saturating_add(1)
+        };
+        if self.zero_run == PREAMBLE_ZEROS {
+            self.preamble = true;
+        }
+        if self.sr != 0x7e {
+            return false;
+        }
+        self.flag_run = if self.since_flag == 8 {
+            self.flag_run + 1
+        } else {
+            1
+        };
+        self.since_flag = 0;
+        if self.flag_run == PREAMBLE_FLAGS {
+            self.preamble = true;
+        }
+        true
+    }
+}
+
+/// Bits, flags and HDLC frames of one slicer.
+#[derive(Debug, Clone)]
+struct Slicer {
+    clock: BitClock,
+    flags: Flags,
+    ones: u32,
+    collecting: bool,
+    cur: u8,
+    nbits: u32,
+    bytes: Vec<u8>,
     /// Every bit since the last flag (stuffing included), for repair;
     /// `None` once it outgrows [`MAX_RAW_BITS`].
     raw: Option<Vec<bool>>,
@@ -213,84 +294,31 @@ struct Cut {
 impl Slicer {
     fn new(gain: f32, at: f32, samples_per_bit: f64) -> Self {
         Slicer {
-            gain,
-            at,
-            phase: 0.0,
-            step: (1.0 / samples_per_bit) as f32,
-            last_raw: false,
-            last_bit: false,
-            sr: 0,
+            clock: BitClock::new(gain, at, samples_per_bit),
+            flags: Flags::default(),
             ones: 0,
             collecting: false,
             cur: 0,
             nbits: 0,
             bytes: Vec::new(),
-            since_flag: 0,
-            flag_run: 0,
-            zero_run: 0,
-            tonal: false,
-            preamble: false,
             raw: Some(Vec::new()),
         }
     }
 
     /// One demodulated sample; returns a frame (with FCS) when one ends.
     fn sample(&mut self, mark: f32, space: f32, tonal: bool) -> Option<Cut> {
-        self.tonal = tonal;
-        let raw = mark > self.gain * space;
-        let before = self.phase;
-        self.phase += self.step;
-        if raw != self.last_raw {
-            // Pull the clock so transitions land on bit boundaries.
-            let mut err = self.phase;
-            if err >= 0.5 {
-                err -= 1.0;
-            }
-            self.phase -= PLL_GAIN * err;
-            self.last_raw = raw;
-        }
-        let mut out = None;
-        if before < self.at && self.phase >= self.at {
-            // NRZI: no change is a 1.
-            let bit = raw == self.last_bit;
-            self.last_bit = raw;
-            out = self.bit(bit);
-        }
-        if self.phase >= 1.0 {
-            self.phase -= 1.0;
-        } else if self.phase < 0.0 {
-            self.phase += 1.0;
-        }
-        out
+        let bit = self.clock.sample(mark, space)?;
+        self.bit(bit, tonal)
     }
 
-    fn bit(&mut self, b: bool) -> Option<Cut> {
-        self.sr = (self.sr >> 1) | ((b as u8) << 7);
-        self.since_flag = self.since_flag.saturating_add(1);
-        self.zero_run = if b || !self.tonal {
-            0
-        } else {
-            self.zero_run.saturating_add(1)
-        };
-        if self.zero_run == PREAMBLE_ZEROS {
-            self.preamble = true;
-        }
+    fn bit(&mut self, b: bool, tonal: bool) -> Option<Cut> {
         if let Some(raw) = &mut self.raw {
             raw.push(b);
             if raw.len() > MAX_RAW_BITS + 8 {
                 self.raw = None;
             }
         }
-        if self.sr == 0x7e {
-            self.flag_run = if self.since_flag == 8 {
-                self.flag_run + 1
-            } else {
-                1
-            };
-            self.since_flag = 0;
-            if self.flag_run == PREAMBLE_FLAGS {
-                self.preamble = true;
-            }
+        if self.flags.bit(b, tonal) {
             // The flag's first seven bits went into `cur`: a frame that
             // ended on a byte boundary has exactly seven left over.
             let bytes = (self.collecting
@@ -337,6 +365,92 @@ impl Slicer {
             }
         }
         None
+    }
+}
+
+/// The two tones' levels, over a sliding one-bit window.
+#[derive(Debug, Clone)]
+struct Tones {
+    mark: Tone,
+    space: Tone,
+    /// The input's energy over the correlators' window.
+    power: VecDeque<f32>,
+    psum: f32,
+    window: usize,
+    n: u64,
+}
+
+impl Tones {
+    fn new(rate: f64) -> Self {
+        let len = (rate / BAUD).round() as usize;
+        Tones {
+            mark: Tone::new(rate, MARK_HZ, len),
+            space: Tone::new(rate, SPACE_HZ, len),
+            power: VecDeque::with_capacity(len + 1),
+            psum: 0.0,
+            window: len,
+            n: 0,
+        }
+    }
+
+    /// The levels of mark and space after this sample, and whether the
+    /// input is mostly those two tones.
+    fn push(&mut self, v: f32) -> (f32, f32, bool) {
+        let m = self.mark.push(v);
+        let s = self.space.push(v);
+        self.power.push_back(v * v);
+        self.psum += v * v;
+        if self.power.len() > self.window {
+            self.psum -= self.power.pop_front().unwrap();
+        }
+        // A pure tone's magnitude over the window is A L / 2 and its
+        // energy A^2 L / 2; alternating tones split that between them.
+        let tonal = m * m + s * s > TONAL * self.psum * self.window as f32 / 2.0;
+        self.n += 1;
+        if self.n % 4096 == 0 {
+            self.mark.renormalize();
+            self.space.renormalize();
+            self.psum = self.power.iter().sum();
+        }
+        (m, s, tonal)
+    }
+}
+
+/// Hears the preamble of a packet burst without reading the packet: what
+/// the live loop needs to mute it, for less than [`AfskDecoder`] costs. It
+/// samples each bit once, which misses a few of the weakest.
+#[derive(Debug, Clone)]
+pub struct PreambleDetector {
+    tones: Tones,
+    slicers: Vec<(BitClock, Flags)>,
+    /// Counts up when a preamble is heard, as [`AfskDecoder::preambles`].
+    pub preambles: u64,
+}
+
+impl PreambleDetector {
+    pub fn new(rate: f64) -> Self {
+        PreambleDetector {
+            tones: Tones::new(rate),
+            slicers: SPACE_GAINS
+                .iter()
+                .map(|&g| (BitClock::new(g, 0.5, rate / BAUD), Flags::default()))
+                .collect(),
+            preambles: 0,
+        }
+    }
+
+    pub fn push(&mut self, x: &[f32]) {
+        for &v in x {
+            let (m, s, tonal) = self.tones.push(v);
+            let mut preamble = false;
+            for (clock, flags) in &mut self.slicers {
+                if let Some(b) = clock.sample(m, s) {
+                    flags.bit(b, tonal);
+                    preamble |= std::mem::take(&mut flags.preamble);
+                }
+            }
+            self.preambles += preamble as u64;
+        }
     }
 }
 
@@ -646,13 +760,8 @@ pub struct Decoded {
 /// (no de-emphasis) at any rate of at least ~8 kHz.
 #[derive(Debug, Clone)]
 pub struct AfskDecoder {
-    mark: Tone,
-    space: Tone,
+    tones: Tones,
     slicers: Vec<Slicer>,
-    /// The input's energy over the correlators' window.
-    power: VecDeque<f32>,
-    psum: f32,
-    window: usize,
     n: u64,
     /// Recent frames, to drop the same frame from other slicers.
     recent: VecDeque<(u64, Vec<u8>)>,
@@ -679,17 +788,12 @@ pub struct AfskDecoder {
 impl AfskDecoder {
     pub fn new(rate: f64) -> Self {
         let spb = rate / BAUD;
-        let len = spb.round() as usize;
         AfskDecoder {
-            mark: Tone::new(rate, MARK_HZ, len),
-            space: Tone::new(rate, SPACE_HZ, len),
+            tones: Tones::new(rate),
             slicers: SAMPLE_AT
                 .iter()
                 .flat_map(|&a| SPACE_GAINS.iter().map(move |&g| Slicer::new(g, a, spb)))
                 .collect(),
-            power: VecDeque::with_capacity(len + 1),
-            psum: 0.0,
-            window: len,
             n: 0,
             recent: VecDeque::new(),
             dedup_samples: rate as u64,
@@ -706,28 +810,14 @@ impl AfskDecoder {
 
     pub fn push(&mut self, x: &[f32]) {
         for &v in x {
-            let m = self.mark.push(v);
-            let s = self.space.push(v);
-            self.power.push_back(v * v);
-            self.psum += v * v;
-            if self.power.len() > self.window {
-                self.psum -= self.power.pop_front().unwrap();
-            }
-            // A pure tone's magnitude over the window is A L / 2 and its
-            // energy A^2 L / 2; alternating tones split that between them.
-            let tonal = m * m + s * s > TONAL * self.psum * self.window as f32 / 2.0;
+            let (m, s, tonal) = self.tones.push(v);
             self.n += 1;
-            if self.n % 4096 == 0 {
-                self.mark.renormalize();
-                self.space.renormalize();
-                self.psum = self.power.iter().sum();
-            }
             let mut preamble = false;
             for k in 0..self.slicers.len() {
                 if let Some(cut) = self.slicers[k].sample(m, s, tonal) {
                     self.frame(cut);
                 }
-                preamble |= std::mem::take(&mut self.slicers[k].preamble);
+                preamble |= std::mem::take(&mut self.slicers[k].flags.preamble);
             }
             // Slicers at different weights hear the same preamble.
             if preamble {
@@ -1008,6 +1098,37 @@ pub(crate) mod tests {
             let mut d = AfskDecoder::new(rate);
             d.push(&x);
             assert_eq!(d.preambles, 0, "{f} Hz");
+        }
+    }
+
+    /// At least eight in ten of the bursts the full decoder hears, down to where it
+    /// hears none.
+    #[test]
+    fn the_preamble_detector_hears_what_the_decoder_hears() {
+        let rate = 25000.0;
+        let f = ui_frame("KF7HVM", "APRS", &[], b">a status report");
+        let mut seed = 5u32;
+        for zeros in [false, true] {
+            for (ma, sa) in [(0.6f32, 0.6f32), (0.4, 0.8), (0.8, 0.4)] {
+                let (mut full, mut light) = (0, 0);
+                for level in 0..60 {
+                    let mut x = if zeros {
+                        tones(&zeros_preamble(&f), rate, ma, sa, None)
+                    } else {
+                        afsk_audio(&f, rate, ma, sa)
+                    };
+                    let n = noise(&mut seed, x.len(), 0.5 + level as f32 * 0.05);
+                    x.iter_mut().zip(n).for_each(|(v, n)| *v += n);
+                    let mut d = AfskDecoder::new(rate);
+                    let mut p = PreambleDetector::new(rate);
+                    d.push(&x);
+                    p.push(&x);
+                    full += (d.preambles > 0) as usize;
+                    light += (p.preambles > 0) as usize;
+                }
+                assert!(full >= 5, "{full}");
+                assert!(light * 10 >= full * 8, "{light} of {full}");
+            }
         }
     }
 

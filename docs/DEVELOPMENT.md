@@ -172,6 +172,16 @@ lists them, through `GET /api/v1/packets`. `serve --kiss 127.0.0.1:8001`
 also serves them as KISS over TCP, so APRS software can treat the scanner
 as a receive-only TNC. No APRS field parsing happens here.
 
+`serve` reads packets on a thread of their own (`scanner/packets.rs`,
+`ScannerConfig::packets_apart`): the scanning loop copies the discriminator
+output of each channel that may carry packets to it, 0.1 s at a time, and
+gets the frames back a moment later. The audio waits in memory only. In the
+loop a `PreambleDetector` stays, so that bursts are muted for live listeners.
+It is the same decoder on the same samples, so it finds the same packets; a
+test compares the two. `serve --packets-in-loop` goes back to the old way.
+`scan` always reads in the loop, so that its output comes in the same order
+every time.
+
 `serve --feed 127.0.0.1:8002` lets a radio next to the scanner's antenna,
 such as an AllStarLink node, pause the scanner while it transmits and send
 its own channel's audio (`crates/cli/src/serve/feed.rs` has the wire format,

@@ -18,11 +18,18 @@
 //! bit, at the start of every burst) until
 //! the carrier drops. Live listeners hear only the first few tens of ms,
 //! and a burst that never decodes is not recorded as FM.
+//!
+//! With [`ScannerConfig::packets_apart`] packets are read on another thread
+//! (see [`crate::scanner::packets`]). Only a preamble detector runs here
+//! then, and what the decoder found is told a moment later.
 
-use super::{AfskPacket, Call, Demod, DmrVoice, DstarVoice, Input, NbfmVoice, Tags, YsfVoice};
+use super::{
+    AfskPacket, Call, Demod, DmrVoice, DstarVoice, Input, NbfmVoice, PacketTap, Tags, YsfVoice,
+};
 use crate::afsk::Decoded;
 use crate::config::{Mode, Slot};
 use crate::scanner::ScannerConfig;
+use crate::scanner::packets::Heard;
 
 /// Unmuted FM audio before a detection that makes the FM recording worth
 /// keeping. A digital signal opens the FM squelch for its first few
@@ -43,6 +50,10 @@ const PREAMBLE_LEAD_IN_SECS: f64 = 0.1;
 /// block or two of fading; packets sent back to back each have their own
 /// preamble.
 const BURST_END_SECS: f64 = 0.1;
+
+/// A preamble the packet decoder reports from its own thread counts if none
+/// was heard here in this long: otherwise it is the same one, a bit late.
+const SAME_PREAMBLE_SECS: f64 = 0.5;
 
 /// Longest a preamble mutes FM without another one: a full-length AX.25
 /// frame at 1200 baud is about 2.5 s. Should voice ever pass for a
@@ -69,7 +80,14 @@ pub struct AutoDetect {
     /// Channel samples since the last preamble, and the most a burst lasts.
     burst_len: usize,
     burst_max: usize,
+    same_preamble: usize,
+    /// Told of a preamble or a frame since the last block.
+    told_preamble: bool,
+    told_frame: bool,
 }
+
+/// Where the packet receiver is in [`AutoDetect::digital`].
+const PACKET: usize = 3;
 
 impl AutoDetect {
     pub fn new(slot: &Slot, rate: f64, cfg: &ScannerConfig) -> Self {
@@ -79,7 +97,11 @@ impl AutoDetect {
                 Box::new(DmrVoice::new(rate)),
                 Box::new(YsfVoice::new(rate)),
                 Box::new(DstarVoice::new(rate)),
-                Box::new(AfskPacket::new(slot, rate)),
+                if cfg.packets_apart {
+                    Box::new(PacketTap::new(slot, rate, true))
+                } else {
+                    Box::new(AfskPacket::new(slot, rate))
+                },
             ],
             found: None,
             fm_secs: 0.0,
@@ -89,8 +111,24 @@ impl AutoDetect {
             burst: false,
             closed: 0,
             burst_end: (BURST_END_SECS * rate) as usize,
-            burst_len: 0,
+            burst_len: (BURST_MAX_SECS * rate) as usize,
             burst_max: (BURST_MAX_SECS * rate) as usize,
+            same_preamble: (SAME_PREAMBLE_SECS * rate) as usize,
+            told_preamble: false,
+            told_frame: false,
+        }
+    }
+
+    /// Mode `i` was found: the others may have half-built calls; a channel
+    /// carries one mode at a time.
+    fn stop_others(&mut self, i: usize) {
+        for (j, d) in self.digital.iter_mut().enumerate() {
+            if j != i {
+                d.flush(&mut Vec::new());
+                d.take_calls();
+                d.take_frames();
+                d.take_packet_audio(0);
+            }
         }
     }
 
@@ -102,7 +140,7 @@ impl AutoDetect {
 impl Demod for AutoDetect {
     fn process(&mut self, input: &mut Input, open: bool, audio: &mut Vec<f32>) {
         let n = input.iq().len();
-        let was_found = self.found.is_some();
+        let was_found = self.found.is_some() && !std::mem::take(&mut self.told_frame);
         match self.found {
             Some(i) => self.digital[i].process(input, open, &mut Vec::new()),
             None => {
@@ -116,22 +154,16 @@ impl Demod for AutoDetect {
                     }
                 }
                 if let Some(i) = self.found {
-                    // The others may have half-built calls; a channel
-                    // carries one mode at a time.
-                    for (j, d) in self.digital.iter_mut().enumerate() {
-                        if j != i {
-                            d.flush(&mut Vec::new());
-                            d.take_calls();
-                            d.take_frames();
-                        }
-                    }
+                    self.stop_others(i);
                 }
             }
         }
         let was_burst = self.burst;
         if self.found.is_none() {
             let heard: u64 = self.digital.iter().map(|d| d.preambles()).sum();
-            if heard > self.preambles {
+            let told =
+                std::mem::take(&mut self.told_preamble) && self.burst_len > self.same_preamble;
+            if heard > self.preambles || told {
                 self.preambles = heard;
                 self.burst = true;
                 self.burst_len = 0;
@@ -201,6 +233,24 @@ impl Demod for AutoDetect {
             self.frames.extend(self.digital[i].take_frames());
         }
         std::mem::take(&mut self.frames)
+    }
+
+    fn take_packet_audio(&mut self, at_least: usize) -> Vec<f32> {
+        self.digital[PACKET].take_packet_audio(at_least)
+    }
+
+    fn packet_heard(&mut self, what: &Heard) {
+        match what {
+            Heard::Preamble => self.told_preamble = true,
+            Heard::Frame { .. } if self.found.is_none() => {
+                self.digital[PACKET].packet_heard(what);
+                self.found = Some(PACKET);
+                self.told_frame = true;
+                self.fm_secs = self.fm.played_secs();
+                self.stop_others(PACKET);
+            }
+            _ => {}
+        }
     }
 
     fn take_calls(&mut self) -> Vec<Call> {
