@@ -27,11 +27,13 @@ Load the new file into the scanner's channel list: on the Channels page
 have corrected there with the file's, so look through the changes it shows, or
 choose to only add new ones.
 
-Frequencies the lists miss (N7DEM 145.13, 146.415) live in
-`config/rainier-custom.toml`, which `rainier.toml` pulls in with
-`include = ["rainier-custom.toml"]`. A regeneration doesn't touch it. Its
-channels, repeaters and lockouts add to the same-named profiles; settings
-such as `span` stay in the main file.
+`rainier.toml` pulls in two more files with its `include` line, and a
+regeneration touches neither. `config/rainier-heard.toml` has the repeaters
+identified from what the scanners recorded (Morse IDs, tones, digital calls);
+leave the outputs it has out of the generated entries. Odd frequencies such as
+146.415 live in `config/rainier-custom.toml`. Their channels, repeaters and
+lockouts add to the same-named profiles; settings such as `span` stay in the
+main file.
 
 Rules:
 

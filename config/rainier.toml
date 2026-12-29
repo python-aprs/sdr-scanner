@@ -2,10 +2,12 @@
 #
 # The repeater entries below are generated with tools/channels/import_repeaters.py
 # (see tools/channels/README.md) from the WWARA and ORRC coordinator lists.
-# Replace them when regenerating.
-# Hand-kept channels and lockouts live at the top of each profile, and
-# local additions (repeaters the lists lack, odd simplex frequencies) in
-# rainier-custom.toml, which is merged in by the include below.
+# Replace them when regenerating, leaving out the outputs that
+# rainier-heard.toml has. That file has the repeaters identified from the
+# scanners' own recordings: all of 2 m, and what the lists lack or have wrong
+# on 70 cm. Hand-kept channels and lockouts live at the top of each profile,
+# and odd simplex frequencies in rainier-custom.toml. The include below merges
+# both in.
 #
 # The channels, repeaters and lockouts here only fill a new scanner's channel
 # list. After that it is edited on the Channels page, and this file can be
@@ -13,7 +15,7 @@
 #
 # Check with:  scanner config check config/rainier.toml --slots
 
-include = ["rainier-custom.toml"]
+include = ["rainier-heard.toml", "rainier-custom.toml"]
 
 [profiles.rainier-2m]
 span       = { start = "144.000 MHz", stop = "148.000 MHz" }
@@ -167,15 +169,6 @@ tone     = 103.5
 modes    = ["FM"]
 
 [[profiles.rainier-70cm.repeaters]]
-name     = "K0HSU Portland, OR"
-call     = "K0HSU"
-location = "Portland, OR"
-source   = "ORRC"
-output   = "440.4750 MHz"
-offset   = "5000 kHz"
-modes    = ["FM"]
-
-[[profiles.rainier-70cm.repeaters]]
 name     = "AB7BS PORTLAND, OR"
 call     = "AB7BS"
 location = "PORTLAND, OR"
@@ -207,15 +200,6 @@ sites    = [
     { call = "NM7R", location = "Naselle Ridge, WA", tone = 118.8 },
     { call = "WB2QHS", location = "Portland, OR", tone = 136.5 },
 ]
-modes    = ["FM"]
-
-[[profiles.rainier-70cm.repeaters]]
-name     = "W7DTV Molalla, OR"
-call     = "W7DTV"
-location = "Molalla, OR"
-source   = "ORRC"
-output   = "440.7000 MHz"
-offset   = "5000 kHz"
 modes    = ["FM"]
 
 # 100 km
@@ -301,31 +285,8 @@ output   = "441.3250 MHz"
 offset   = "5000 kHz"
 modes    = ["FM"]
 
-[[profiles.rainier-70cm.repeaters]]
-name     = "AB7BS Portland, OR"
-call     = "AB7BS"
-location = "Portland, OR"
-source   = "ORRC"
-output   = "441.3500 MHz"
-offset   = "5000 kHz"
-dcs      = "023"
-modes    = ["FM"]
-
 # 85 km
 # shared output: NT7H Olympia, WA; WB6EGS Colton, OR
-[[profiles.rainier-70cm.repeaters]]
-name     = "NT7H Olympia, WA"
-call     = "NT7H"
-location = "Olympia, WA"
-source   = "WWARA+ORRC"
-output   = "441.4000 MHz"
-offset   = "5000 kHz"
-sites    = [
-    { call = "NT7H", location = "Olympia, WA", tone = 103.5 },
-    { call = "WB6EGS", location = "Colton, OR", tone = 88.5 },
-]
-modes    = ["FM"]
-
 [[profiles.rainier-70cm.repeaters]]
 name     = "KE7AWR Gresham, OR"
 call     = "KE7AWR"
@@ -961,19 +922,6 @@ modes    = ["FM"]
 # 49 km
 # shared output: KD7HTE Baw Faw Peak, WA; K7CFD Canby, OR
 # a site has no tone listed: add it with --tone so recordings can be told apart
-[[profiles.rainier-70cm.repeaters]]
-name     = "KD7HTE Baw Faw Peak, WA"
-call     = "KD7HTE"
-location = "Baw Faw Peak, WA"
-source   = "WWARA+ORRC"
-output   = "444.4500 MHz"
-offset   = "5000 kHz"
-sites    = [
-    { call = "KD7HTE", location = "Baw Faw Peak, WA", tone = 100 },
-    { call = "K7CFD", location = "Canby, OR" },
-]
-modes    = ["FM"]
-
 # 23 km
 [[profiles.rainier-70cm.repeaters]]
 name     = "K7LJ Woodland, WA"
@@ -1112,16 +1060,6 @@ tone     = 123
 modes    = ["FM"]
 
 # 90 km
-[[profiles.rainier-70cm.repeaters]]
-name     = "AB7F Randle, WA"
-call     = "AB7F"
-location = "Randle, WA"
-source   = "WWARA"
-output   = "444.8750 MHz"
-offset   = "5000 kHz"
-tone     = 100
-modes    = ["FM"]
-
 # 11 km
 [[profiles.rainier-70cm.repeaters]]
 name     = "W7DG Longview, WA"

@@ -78,8 +78,9 @@ A config file can pull in others with a top-level `include = ["file.toml"]`
 (relative to the including file, resolved by `ConfigFile::load`). Their
 profiles' channels, repeaters and lockouts add to the same-named profile;
 a setting such as `span` may come from only one of the files. `rainier.toml`
-uses it for `rainier-custom.toml`, the hand-kept entries that survive a
-regeneration of the generated repeater lists.
+uses it for `rainier-heard.toml`, the repeaters identified from recordings, and
+`rainier-custom.toml`, other hand-kept entries. Both survive a regeneration of
+the generated repeater lists.
 
 ### The channel list
 
