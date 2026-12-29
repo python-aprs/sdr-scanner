@@ -6,7 +6,7 @@
 //! `next_before` (`null` when nothing older is left). Its `items`, newest
 //! first, each have a `type`:
 //!
-//! - `data`: a picture or a session of a data modem (see
+//! - `data`: a picture, a session of a data modem or unidentified data (see
 //!   [`scanner_store::data::Data`]), with `image_url`, `null` once the
 //!   picture was deleted to make space. What a session's stations sent is
 //!   left out here and comes with `GET /api/v1/data/{id}`. One that passed
@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 const DAYS: i64 = 3;
 
 /// The kinds of [`Data`] that can be asked for alone.
-const KINDS: &[&str] = &["picture", "session"];
+const KINDS: &[&str] = &["picture", "session", "unidentified"];
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct DataParams {
@@ -34,7 +34,7 @@ pub(crate) struct DataParams {
     since: Option<f64>,
     until: Option<f64>,
     q: Option<String>,
-    /// `picture` or `session`: only those.
+    /// `picture`, `session` or `unidentified`: only those.
     kind: Option<String>,
     /// Only what was sent with a mode that starts with this.
     modem: Option<String>,
@@ -240,7 +240,7 @@ pub(crate) async fn list_data(
         Some(k) => {
             let known = KINDS.iter().find(|x| **x == k);
             Some(*known.ok_or_else(|| {
-                let m = "kind is picture or session, or left out";
+                let m = "kind is picture, session or unidentified, or left out";
                 ApiError(StatusCode::BAD_REQUEST, m.into())
             })?)
         }
@@ -444,7 +444,7 @@ pub(crate) async fn data_timeline(
         if parts.data {
             for kind in KINDS {
                 let rows = ix.data(&[kind], &q).map_err(db_err)?;
-                if rows.is_empty() && *kind == "session" {
+                if rows.is_empty() && *kind != "picture" {
                     continue;
                 }
                 let spans = rows.iter().map(|d| [d.start_ns / MS, d.end_ns / MS]);

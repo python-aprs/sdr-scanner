@@ -1392,6 +1392,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "png",
+ "rustfft",
  "scanner-core",
  "scanner-store",
  "serde_json",
