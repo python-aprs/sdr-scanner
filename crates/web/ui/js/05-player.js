@@ -70,7 +70,7 @@ const player = {
     liveBar.render();
     $('#player-freq').textContent = `${MHZ(r.freq_hz)} MHz`;
     const when = nsDate(r.start_ns);
-    $('#player-meta').textContent = [r.channel || channelName(r.freq_hz), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`, r.cw && `CW ${r.cw.text}`]
+    $('#player-meta').textContent = [recordingName(r), `${dayLabel(when)} ${timeFmt.format(when)}`, callLabel(r), r.tone && `Tone ${r.tone}`, r.dtmf && `DTMF ${r.dtmf}`, r.cw && `CW ${r.cw.text}`]
       .filter(Boolean).join(' · ');
     this.dur = r.audio_secs || 0;
     this.caption = null;
@@ -297,7 +297,7 @@ const liveBar = {
     setHp(e.hp, e.key, !listen.muted);
     setChMute(e.mute, e.key);
     e.freq.textContent = MHZ(st.freq, 4);
-    e.name.textContent = channelName(st.freq) || (c ? kindLabel[c.kind] : '');
+    e.name.textContent = (r && r.name ? `${r.name}${c && c.kind === 'repeater_input' ? ' (input)' : ''}` : channelName(st.freq)) || (c ? kindLabel[c.kind] : '');
     const snr = r && r.active && r.snr !== null ? r.snr : null;
     const secs = st.started !== null ? (now - st.started) / 1000 : r && r.secs;
     e.t.textContent = [snr !== null && snr > 0 ? fmtDb(snr) : null, secs != null ? fmtSecs(secs) : null].filter(Boolean).join(' · ');

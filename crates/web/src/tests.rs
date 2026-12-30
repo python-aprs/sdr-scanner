@@ -692,6 +692,8 @@ async fn qsos_group_the_list_a_window_at_a_time() {
         bandwidth_hz: 12_500.0,
         priority: false,
         locked_out: false,
+        record: true,
+        transcribe: false,
         wide_audio: false,
         no_decode: false,
         pair_hz: Some(146.52e6),
@@ -1593,6 +1595,8 @@ async fn channels_and_session_report_what_the_ui_needs() {
         bandwidth_hz: 16e3,
         priority: true,
         locked_out: false,
+        record: true,
+        transcribe: false,
         wide_audio: false,
         no_decode: false,
         pair_hz: None,
@@ -1650,6 +1654,8 @@ async fn channel_edits_need_admin_persist_and_reach_the_scanner() {
         bandwidth_hz: 16e3,
         priority: false,
         locked_out: false,
+        record: true,
+        transcribe: false,
         wide_audio: false,
         no_decode: false,
         pair_hz: None,
@@ -1669,7 +1675,10 @@ async fn channel_edits_need_admin_persist_and_reach_the_scanner() {
     let applied = Arc::new(Mutex::new(Vec::new()));
     let seen = applied.clone();
     std::thread::spawn(move || {
-        while let Ok(Control::Overrides { list, done }) = rx.recv() {
+        while let Ok(c) = rx.recv() {
+            let Control::Overrides { list, done } = c else {
+                panic!("only overrides are set here");
+            };
             let mut g = channels.write().unwrap();
             for c in g.iter_mut() {
                 let o = list.iter().find(|o| o.freq_hz as f64 == c.freq_hz);
@@ -2322,6 +2331,9 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
     let commands =
         r#"command = [{id = "say", label = "Say", arg = "Number", run = ["/bin/false", "{N}"]}]"#;
     state.nodes = vec![a_node(commands)];
+    state.settings = Some(Arc::new(Settings::in_memory().unwrap()));
+    state.band = Some(Arc::new(a_band()));
+    let label = &[perm::CHANNELS_LABEL, perm::CHANNELS_EDIT][..];
     let names = &[
         perm::CHANNELS_VIEW,
         perm::LIVE_VIEW,
@@ -2378,6 +2390,21 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         ("GET", "/ft8", &[perm::FT8_VIEW]),
         ("PATCH", "/channels/1", &[perm::CHANNELS_EDIT]),
         ("DELETE", "/channels/1/override", &[perm::CHANNELS_EDIT]),
+        ("GET", "/channels/entries", &[perm::CHANNELS_VIEW]),
+        ("POST", "/channels/entries", label),
+        ("PUT", "/channels/entries/99", label),
+        ("DELETE", "/channels/entries/99", &[perm::CHANNELS_EDIT]),
+        ("GET", "/channels/history", label),
+        ("POST", "/channels/history/99/undo", label),
+        ("GET", "/channels/comments?freqs=1", &[perm::CHANNELS_VIEW]),
+        ("POST", "/channels/comments", &[perm::CHANNELS_COMMENT]),
+        (
+            "DELETE",
+            "/channels/comments/99",
+            &[perm::CHANNELS_COMMENT, perm::CHANNELS_EDIT],
+        ),
+        ("GET", "/channels/export", &[perm::CHANNELS_VIEW]),
+        ("POST", "/channels/import?mode=add", &[perm::CHANNELS_EDIT]),
         ("GET", "/node", &[perm::NODE_VIEW]),
         ("POST", "/node/commands/say", &["node.run.say"]),
         ("GET", "/auth/codes", &[perm::NODE_CODES]),
@@ -2415,6 +2442,9 @@ async fn each_route_needs_its_permission_and_no_other_will_do() {
         "/auth/codes" if method == "PUT" => serde_json::json!({"code": "000000"}),
         "/auth/codes" | "/auth/codes/backup" => serde_json::json!({"password": "wrong"}),
         "/recordings/99" => serde_json::json!({"starred": true}),
+        "/channels/entries/99" => serde_json::json!({"entry": {"kind": "channel",
+            "freq": "146.52 MHz", "name": "x"}, "version": "0"}),
+        "/channels/comments" => serde_json::json!({"freq_hz": 1, "text": ""}),
         "/transcripts" | "/qsos/99/summary" => serde_json::json!({"ids": [99]}),
         "/auth/tokens" => serde_json::json!({"name": "t"}),
         "/admin/users" => serde_json::json!({"username": "x", "password": "short"}),
@@ -3257,4 +3287,329 @@ async fn codes_are_set_up_with_the_password_and_a_right_code() {
     );
     assert_eq!(send(&state, req).await.status, StatusCode::NO_CONTENT);
     assert_eq!(auth.code_status(id).unwrap(), None);
+}
+
+fn a_band() -> scanner_core::config::Profile {
+    let text = include_str!("../../../config/example-2m.toml");
+    let file = scanner_core::config::ConfigFile::parse(text).unwrap();
+    let name = file.profiles.keys().next().unwrap().clone();
+    file.profile(&name).unwrap()
+}
+
+/// A scanner with a channel list of two entries: the calling frequency and
+/// a repeater. The lists the "scanner" is told to watch go into the mutex.
+type Told = Arc<Mutex<Vec<Vec<scanner_core::config::Slot>>>>;
+
+fn with_a_list(public: Public) -> (tempfile::TempDir, AppState, i64, Told) {
+    let (dir, mut state, id, _) = setup(public);
+    let file = scanner_core::config::ConfigFile::parse(
+        r#"
+        [profiles.test]
+        span = { start = "144 MHz", stop = "148 MHz" }
+        spacing = "25 kHz"
+        bandwidth = "16 kHz"
+        deviation = "5 kHz"
+        channels = [{ freq = "146.52 MHz", name = "Calling" }]
+        repeaters = [{ output = "146.82 MHz", offset = "-600 kHz", name = "K7RPT" }]
+        "#,
+    )
+    .unwrap();
+    let settings = Settings::in_memory().unwrap();
+    let band = file.profile("test").unwrap();
+    settings
+        .load_channels("test", band.lists(), now_ns())
+        .unwrap();
+    state.settings = Some(Arc::new(settings));
+    state.band = Some(Arc::new(band));
+    let (tx, rx) = std::sync::mpsc::channel::<Control>();
+    state.control = Some(tx);
+    let told: Told = Default::default();
+    let seen = told.clone();
+    std::thread::spawn(move || {
+        while let Ok(c) = rx.recv() {
+            if let Control::Plan { plan, done } = c {
+                seen.lock().unwrap().push(plan);
+                let _ = done.send(());
+            }
+        }
+    });
+    (dir, state, id, told)
+}
+
+/// Requests as one signed-in person.
+struct Me<'a>(&'a AppState, String, String);
+
+impl<'a> Me<'a> {
+    fn new(state: &'a AppState, name: &str, perms: &[&str]) -> Self {
+        let (_, cookie, csrf) = account(state, name, perms);
+        Me(state, cookie, csrf)
+    }
+
+    async fn ask(&self, method: &str, route: &str, body: serde_json::Value) -> Reply {
+        let uri = format!("/api/v1/channels/{route}");
+        let r = json_req(method, &uri, body, Some(&self.1), Some(&self.2));
+        send(self.0, r).await
+    }
+
+    /// The list entry on a frequency.
+    async fn entry(&self, freq_hz: i64) -> serde_json::Value {
+        let r = self.ask("GET", "entries", serde_json::json!(null)).await;
+        let v = r.json();
+        let all = v["entries"].as_array().unwrap();
+        let e = all.iter().find(|e| e["freq_hz"] == freq_hz);
+        e.cloned().unwrap_or_default()
+    }
+
+    /// Change fields of the entry on a frequency.
+    async fn edit(&self, freq_hz: i64, set: serde_json::Value) -> Reply {
+        let mut e = self.entry(freq_hz).await;
+        for (k, v) in set.as_object().unwrap() {
+            e["entry"][k] = v.clone();
+        }
+        let body = serde_json::json!({"entry": e["entry"], "version": e["version"]});
+        self.ask("PUT", &format!("entries/{}", e["id"]), body).await
+    }
+}
+
+#[tokio::test]
+async fn labelling_a_channel_names_it_everywhere_and_can_be_undone() {
+    let (_dir, state, id, told) = with_a_list(CLOSED);
+    let me = Me::new(&state, "lee", &[perm::CHANNELS_VIEW, perm::CHANNELS_LABEL]);
+    let recorded = || {
+        let ix = state.index().unwrap();
+        ix.get(id).unwrap().unwrap()
+    };
+    let freq = recorded().freq_hz as i64;
+    let ed = Me::new(&state, "ed", &[perm::CHANNELS_VIEW, perm::CHANNELS_EDIT]);
+    let listed = format!("entries/{}", ed.entry(freq).await["id"]);
+    ed.ask("DELETE", &listed, serde_json::json!(null)).await;
+    assert_eq!(recorded().channel, None);
+    // Now it's a frequency nobody has listed.
+    let new = serde_json::json!({"kind": "channel", "freq": freq,
+        "name": " Tacoma net ", "notes": "Heard on Mondays"});
+    let r = me.ask("POST", "entries", new.clone()).await;
+    let text = String::from_utf8_lossy(&r.body).into_owned();
+    assert_eq!(r.status, StatusCode::OK, "{text}");
+    assert_eq!(recorded().channel.as_deref(), Some("Tacoma net"));
+    let watched = told.lock().unwrap().last().unwrap().clone();
+    assert!(
+        watched
+            .iter()
+            .any(|s| s.name.as_deref() == Some("Tacoma net"))
+    );
+    assert_eq!(me.entry(freq).await["updated_by"], "lee");
+    let r = me.ask("POST", "entries", new).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "listed twice");
+
+    // Another name.
+    let r = me
+        .edit(freq, serde_json::json!({"name": "Olympia net"}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(recorded().channel.as_deref(), Some("Olympia net"));
+
+    // It can be taken back, latest first.
+    let log = me
+        .ask("GET", "history?limit=9", serde_json::json!(null))
+        .await;
+    let log = log.json()["items"].clone();
+    assert_eq!(log[0]["before"]["name"], "Tacoma net");
+    assert_eq!(log[0]["after"]["name"], "Olympia net");
+    let undo = async |i: usize| {
+        let route = format!("history/{}/undo", log[i]["id"]);
+        me.ask("POST", &route, serde_json::json!(null)).await.status
+    };
+    assert_eq!(undo(1).await, StatusCode::CONFLICT);
+    assert_eq!(undo(0).await, StatusCode::OK);
+    assert_eq!(recorded().channel.as_deref(), Some("Tacoma net"));
+    // Taking the entry out again is more than a label.
+    assert_eq!(undo(1).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn labels_dont_let_anyone_change_what_is_recorded() {
+    let (_dir, state, _, told) = with_a_list(CLOSED);
+    let me = Me::new(&state, "lee", &[perm::CHANNELS_VIEW, perm::CHANNELS_LABEL]);
+    for set in [
+        serde_json::json!({"record": false}),
+        serde_json::json!({"priority": true}),
+        serde_json::json!({"freq": "146.54 MHz"}),
+        serde_json::json!({"bandwidth": "12.5 kHz"}),
+    ] {
+        let r = me.edit(146_520_000, set.clone()).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{set}");
+    }
+    let lockout = serde_json::json!({"kind": "lockout", "start": "145.0 MHz", "stop": "145.1 MHz"});
+    let r = me.ask("POST", "entries", lockout.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let id = me.entry(146_520_000).await["id"].clone();
+    let r = me
+        .ask("DELETE", &format!("entries/{id}"), serde_json::json!(null))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(told.lock().unwrap().is_empty());
+
+    let ed = Me::new(&state, "ed", &[perm::CHANNELS_VIEW, perm::CHANNELS_EDIT]);
+    let stale = ed.entry(146_520_000).await;
+    let r = ed
+        .edit(146_520_000, serde_json::json!({"priority": true}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        ed.ask("POST", "entries", lockout).await.status,
+        StatusCode::OK
+    );
+    // An edit of what it was before that is refused.
+    let r = ed
+        .ask(
+            "PUT",
+            &format!("entries/{id}"),
+            serde_json::json!({"entry": stale["entry"], "version": stale["version"]}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    // So is one that makes no sense.
+    for set in [
+        serde_json::json!({"freq": "440.0 MHz"}),
+        serde_json::json!({"nmae": "typo"}),
+        serde_json::json!({"freq": "146.82 MHz"}),
+    ] {
+        let r = ed.edit(146_520_000, set.clone()).await;
+        assert!(r.status.is_client_error(), "{set}");
+    }
+    let r = ed
+        .ask("DELETE", &format!("entries/{id}"), serde_json::json!(null))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let watched = told.lock().unwrap().last().unwrap().clone();
+    assert!(!watched.iter().any(|s| s.name.as_deref() == Some("Calling")));
+}
+
+#[tokio::test]
+async fn transcribing_a_channel_takes_the_permission_to_ask_for_it() {
+    let (_dir, state, _, told) = with_a_list(CLOSED);
+    let edit = [perm::CHANNELS_VIEW, perm::CHANNELS_EDIT];
+    let ed = Me::new(&state, "ed", &edit);
+    let all = [edit[0], edit[1], perm::TRANSCRIPTS_REQUEST];
+    let ann = Me::new(&state, "ann", &all);
+    let new = serde_json::json!({"kind": "channel", "freq": "146.58 MHz", "transcribe": true});
+    let r = ed.ask("POST", "entries", new.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(ann.ask("POST", "entries", new).await.status, StatusCode::OK);
+    // On already, others may edit the rest, and turn it off.
+    let quiet = serde_json::json!({"record": false, "locked_out": true});
+    assert_eq!(ed.edit(146_580_000, quiet).await.status, StatusCode::OK);
+    let plan = told.lock().unwrap().last().unwrap().clone();
+    let slot = plan.iter().find(|s| s.freq == 146.58e6).unwrap();
+    assert!(slot.locked_out && !slot.record && slot.transcribe);
+}
+
+#[tokio::test]
+async fn comments_are_their_authors_to_delete() {
+    let (_dir, state, ..) = with_a_list(CLOSED);
+    let may = [perm::CHANNELS_VIEW, perm::CHANNELS_COMMENT];
+    let (lee, kim) = (Me::new(&state, "lee", &may), Me::new(&state, "kim", &may));
+    let ed = Me::new(&state, "ed", &[perm::CHANNELS_VIEW, perm::CHANNELS_EDIT]);
+    let say = serde_json::json!({"freq_hz": 146_580_000, "text": " Loggers, mornings "});
+    let a = lee.ask("POST", "comments", say.clone()).await;
+    assert_eq!(a.status, StatusCode::OK);
+    let b = lee.ask("POST", "comments", say).await.json()["id"].clone();
+    let null = || serde_json::json!(null);
+    let seen = kim
+        .ask("GET", "comments?freqs=146580000", null())
+        .await
+        .json();
+    assert_eq!(seen[0]["text"], "Loggers, mornings");
+    assert_eq!(
+        (&seen[0]["by"], &seen[0]["may_delete"]),
+        (&"lee".into(), &false.into())
+    );
+    let one = format!("comments/{}", a.json()["id"]);
+    assert_eq!(
+        kim.ask("DELETE", &one, null()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        lee.ask("DELETE", &one, null()).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let other = format!("comments/{b}");
+    assert_eq!(
+        ed.ask("DELETE", &other, null()).await.status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn visitors_see_comments_but_not_who_wrote_them() {
+    let (_dir, state, ..) = with_a_list(Public::default());
+    let lee = Me::new(
+        &state,
+        "lee",
+        &[perm::CHANNELS_VIEW, perm::CHANNELS_COMMENT],
+    );
+    let say = serde_json::json!({"freq_hz": 146_580_000, "text": "Loggers"});
+    lee.ask("POST", "comments", say).await;
+    let (status, body) = get(
+        &state,
+        "/api/v1/channels/comments?freqs=146580000",
+        None,
+        None,
+    )
+    .await;
+    let text = String::from_utf8(body).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.contains("Loggers") && !text.contains("lee"), "{text}");
+    let (_, body) = get(&state, "/api/v1/channels/entries", None, None).await;
+    assert!(!String::from_utf8(body).unwrap().contains("updated_by"));
+}
+
+#[tokio::test]
+async fn the_list_goes_out_as_a_file_and_comes_back() {
+    let (_dir, state, ..) = with_a_list(CLOSED);
+    let ed = Me::new(&state, "ed", &[perm::CHANNELS_VIEW, perm::CHANNELS_EDIT]);
+    let load = async |mode: &str, text: &str| {
+        let req = Request::post(format!("/api/v1/channels/import?mode={mode}"))
+            .header(header::COOKIE, format!("{SESSION_COOKIE}={}", ed.1))
+            .header(CSRF_HEADER, &ed.2)
+            .body(Body::from(text.to_string()))
+            .unwrap();
+        let r = send(&state, req).await;
+        assert_eq!(
+            r.status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&r.body)
+        );
+        r.json()
+    };
+    let r = ed.ask("GET", "export", serde_json::json!(null)).await;
+    let file = String::from_utf8(r.body).unwrap();
+    assert!(file.contains("Calling") && file.contains("K7RPT"), "{file}");
+    // Loading it back changes nothing.
+    assert_eq!(
+        load("replace", &file).await["changes"],
+        serde_json::json!([])
+    );
+
+    let more = r#"
+        [profiles.other]
+        span = { start = "144 MHz", stop = "148 MHz" }
+        channels = [
+            { freq = "146.52 MHz", name = "National calling" },
+            { freq = "146.58 MHz", name = "Loggers" },
+            { freq = "440.0 MHz", name = "Not on this band" },
+        ]"#;
+    let v = load("add&dry_run=true", more).await;
+    assert_eq!(v["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(v["left_out"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(ed.entry(146_580_000).await, serde_json::Value::Null);
+    load("update", more).await;
+    assert_eq!(
+        ed.entry(146_520_000).await["entry"]["name"],
+        "National calling"
+    );
+    assert_eq!(ed.entry(146_820_000).await["entry"]["name"], "K7RPT");
+    load("replace", more).await;
+    assert_eq!(ed.entry(146_820_000).await, serde_json::Value::Null);
 }

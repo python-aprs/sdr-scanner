@@ -1,0 +1,595 @@
+# Repeaters the scanners at Rainier, OR hear, put together from their own
+# recordings of 2026-11-22 to 2026-12-29 (70 cm from 2026-12-14): the callsigns
+# repeaters send in Morse or in digital calls, their tones, and what is said
+# on them. Places come from the clubs' own sites and the coordinators' lists.
+# Each entry's notes say what it rests on.
+#
+# Merged into rainier.toml by its `include` line.
+
+[[profiles.rainier-2m.repeaters]]
+name   = "N7DEM Rainier, OR"
+call   = "N7DEM"
+location = "Rainier, OR"
+output = "145.1300 MHz"
+offset = "-600 kHz"
+tone   = 114.8
+modes  = ["FM", "YSF"]
+notes  = "Morse ID heard: 70 times."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "WA7ABU Gates, OR"
+call   = "WA7ABU"
+location = "Gates, OR"
+output = "145.1900 MHz"
+offset = "-600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "Morse ID read in pieces (A7ABU/R), weak. Place from wa7abu.com."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7LJ Portland, OR"
+call   = "K7LJ"
+location = "Portland, OR"
+output = "145.2300 MHz"
+offset = "-600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 49 times. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "KJ7IY Timber, OR"
+call   = "KJ7IY"
+location = "Timber, OR"
+output = "145.2700 MHz"
+offset = "-600 kHz"
+tone   = 107.2
+modes  = ["FM"]
+notes  = "Morse ID heard: 254 times. Place from worc.info."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "WA7ABU Silver Creek Falls, OR"
+call   = "WA7ABU"
+location = "Silver Creek Falls, OR"
+output = "145.2900 MHz"
+offset = "-600 kHz"
+modes  = ["FM"]
+notes  = "No ID heard. The frequency and the lack of a tone match. Place from wa7abu.com."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "AB7BS Portland, OR"
+call   = "AB7BS"
+location = "Portland, OR"
+output = "145.3100 MHz"
+offset = "-600 kHz"
+tone   = 136.5
+modes  = ["FM"]
+notes  = "Morse ID heard: 345 times. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7NWS Tiger Mountain, WA"
+call   = "K7NWS"
+location = "Tiger Mountain, WA"
+output = "145.3300 MHz"
+offset = "-600 kHz"
+tone   = 179.9
+modes  = ["FM"]
+notes  = "No ID heard. The tone matches; weak. Place from the WWARA coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "AB7F Vancouver, WA"
+call   = "AB7F"
+location = "Vancouver, WA"
+output = "145.3700 MHz"
+offset = "-600 kHz"
+tone   = 123.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 322 times. Place from ab7f.com."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7LJ Portland, OR"
+call   = "K7LJ"
+location = "Portland, OR"
+output = "145.3900 MHz"
+offset = "-600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 73 times. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "N7LF Corbett, OR"
+call   = "N7LF"
+location = "Corbett, OR"
+output = "145.4100 MHz"
+offset = "-600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 339 times. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "KJ7IY Sandy, OR"
+call   = "KJ7IY"
+location = "Sandy, OR"
+output = "145.4300 MHz"
+offset = "-600 kHz"
+tone   = 107.2
+modes  = ["FM"]
+notes  = "Morse ID heard: 170 times. Place from worc.info."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7BU Megler Mountain, WA"
+call   = "W7BU"
+location = "Megler Mountain, WA"
+output = "145.4500 MHz"
+offset = "-600 kHz"
+tone   = 118.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 27 times. Also says so by voice. Place from archcape.com."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7CPR Capitol Peak, WA"
+call   = "K7CPR"
+location = "Capitol Peak, WA"
+output = "145.4700 MHz"
+offset = "-600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 13 times. Place from 47repeater.com."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "Cathlamet, WA DMR"
+output = "146.4500 MHz"
+offset = "1000 kHz"
+modes  = ["DMR"]
+mode   = "dmr"
+bandwidth = "11 kHz"
+notes  = "Color code 1 with PNW talkgroups. Callsign not heard. Place from pnwdigital.net."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "WA7DMR Baw Faw Mountain, WA"
+call   = "WA7DMR"
+location = "Baw Faw Mountain, WA"
+output = "146.5000 MHz"
+offset = "1000 kHz"
+modes  = ["DMR"]
+mode   = "dmr"
+bandwidth = "11 kHz"
+notes  = "Morse ID heard: 7 times. Color code 1. Place from pnwdigital.net."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "WB7DZG Gaston, OR"
+call   = "WB7DZG"
+location = "Gaston, OR"
+output = "146.6200 MHz"
+offset = "-600 kHz"
+modes  = ["DSTAR"]
+mode   = "dstar"
+bandwidth = "11 kHz"
+notes  = "Hardly heard itself; stations calling through it are heard on 146.02. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7BU Astoria, OR"
+call   = "W7BU"
+location = "Astoria, OR"
+output = "146.6600 MHz"
+offset = "-600 kHz"
+tone   = 118.8
+modes  = ["FM"]
+notes  = "No ID heard. Stations with its tone are heard on the input. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "N7EI St. Helens, OR"
+call   = "N7EI"
+location = "St. Helens, OR"
+output = "146.6800 MHz"
+offset = "-600 kHz"
+tone   = 114.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 9 times. Linked with 146.88. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "KE7AWR Portland, OR"
+call   = "KE7AWR"
+location = "Portland, OR"
+output = "146.7000 MHz"
+offset = "-600 kHz"
+tone   = 100.0
+modes  = ["FM", "YSF"]
+notes  = "Named in its Fusion calls, and in pieces in Morse. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7RPT Astoria, OR"
+call   = "K7RPT"
+location = "Astoria, OR"
+output = "146.7200 MHz"
+offset = "-600 kHz"
+tone   = 114.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 151 times. Place from arrg.org."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "KB7APU SARDMR Vancouver, WA"
+call   = "KB7APU"
+location = "Vancouver, WA"
+output = "146.7300 MHz"
+offset = "-600 kHz"
+modes  = ["DMR"]
+mode   = "dmr"
+bandwidth = "11 kHz"
+notes  = "Color code 1, carries the Oregon Regional DMR Net. The Vancouver VHF repeater of sardmr.com."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7KFM Chehalis, WA"
+call   = "K7KFM"
+location = "Chehalis, WA"
+output = "146.7400 MHz"
+offset = "-600 kHz"
+tone   = 110.9
+modes  = ["FM"]
+notes  = "Morse ID heard: 2 times. Place from the WWARA coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7BU Nicolai Mountain, OR"
+call   = "W7BU"
+location = "Nicolai Mountain, OR"
+output = "146.7600 MHz"
+offset = "-600 kHz"
+tone   = 118.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 284 times. Also says so by voice. Place from archcape.com."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "KJ7IY Clackamas, OR"
+output = "146.8000 MHz"
+offset = "-600 kHz"
+sites  = [
+    { call = "KJ7IY", location = "Clackamas, OR", tone = 107.2 },
+    { call = "KC7CKO", tone = 110.9 },
+]
+modes  = ["FM"]
+notes  = "Morse ID heard: KJ7IY 151 times, KC7CKO 6 times. Place from worc.info."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7LT Larch Mountain, WA"
+call   = "W7LT"
+location = "Larch Mountain, WA"
+output = "146.8400 MHz"
+offset = "-600 kHz"
+modes  = ["FM"]
+notes  = "Morse ID heard: 452 times. Place from w7lt.org."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "N7EI Deer Island, OR"
+call   = "N7EI"
+location = "Deer Island, OR"
+output = "146.8800 MHz"
+offset = "-600 kHz"
+tone   = 114.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 951 times. Also says so by voice. Linked with 146.68. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "NW7RA Rainier, OR"
+call   = "NW7RA"
+location = "Rainier, OR"
+output = "146.9000 MHz"
+offset = "-600 kHz"
+tone   = 82.5
+modes  = ["FM", "DSTAR"]
+notes  = "Morse ID heard: 44 times. Owned and managed by Glen N7UIG. On the same tower as the scanner."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7LT Mount Scott, OR"
+call   = "W7LT"
+location = "Mount Scott, OR"
+output = "146.9400 MHz"
+offset = "-600 kHz"
+tone   = 192.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 58 times. Place from w7lt.org."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7OTV Goat Mountain, OR"
+call   = "W7OTV"
+location = "Goat Mountain, OR"
+output = "146.9600 MHz"
+offset = "-600 kHz"
+tone   = 127.3
+modes  = ["FM"]
+notes  = "Morse ID heard: 794 times. Its net gives the frequency and tone. Place from otvarc.org."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "AB7BS Portland, OR"
+call   = "AB7BS"
+location = "Portland, OR"
+output = "146.9800 MHz"
+offset = "-600 kHz"
+dcs = "023"
+modes  = ["FM"]
+notes  = "Morse ID read in pieces (B7BS); the DCS code is heard. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "N7XAC Grays River, WA"
+call   = "N7XAC"
+location = "Grays River, WA"
+output = "147.0200 MHz"
+offset = "600 kHz"
+tone   = 118.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 3 times. Place from the BeachNet site (qsl.net/nm7r)."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7RPT Portland, OR"
+call   = "K7RPT"
+location = "Portland, OR"
+output = "147.0400 MHz"
+offset = "600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 42 times. Place from arrg.org."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7PG Baw Faw Peak, WA"
+call   = "K7PG"
+location = "Baw Faw Peak, WA"
+output = "147.0600 MHz"
+offset = "600 kHz"
+tone   = 110.9
+modes  = ["FM"]
+notes  = "Morse ID heard: 10 times. Place from the WWARA coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7BPR Vancouver, WA"
+call   = "K7BPR"
+location = "Vancouver, WA"
+output = "147.0800 MHz"
+offset = "600 kHz"
+tone   = 107.2
+modes  = ["FM", "YSF"]
+notes  = "Morse ID heard: 135 times. The tone is heard on the input only. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7DG Longview, WA"
+call   = "W7DG"
+location = "Longview, WA"
+output = "147.1000 MHz"
+offset = "600 kHz"
+tone   = 114.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 99 times. The LCARA club repeater, at its clubhouse (w7dg.com)."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7AC Portland, OR"
+call   = "W7AC"
+location = "Portland, OR"
+output = "147.1400 MHz"
+offset = "600 kHz"
+modes  = ["FM"]
+notes  = "Morse ID heard: 119 times. No tone heard. Place from the ORRC coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "NM7R Megler Mountain, WA"
+output = "147.1800 MHz"
+offset = "600 kHz"
+sites  = [
+    { call = "NM7R", location = "Megler Mountain, WA", tone = 82.5 },
+    { call = "W7LT", location = "Mount Scott, OR", tone = 103.5 },
+]
+modes  = ["FM"]
+notes  = "Morse ID heard: NM7R 29 times, W7LT 288 times. NM7R sends no tone, so recordings without one are its. It also identifies as N7XAC, whose BeachNet network it is part of (325 times). Place from the BeachNet site (qsl.net/nm7r)."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "Tillamook, OR 147.220"
+output = "147.2200 MHz"
+offset = "600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "No ID heard. The tone matches the Oregon ARES plan (Tillamook Primary)."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "W7AIA Livingston, WA"
+call   = "W7AIA"
+location = "Livingston, WA"
+output = "147.2400 MHz"
+offset = "600 kHz"
+tone   = 94.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 96 times. Place from w7aia.org."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "N7DEM Longview, WA"
+call   = "N7DEM"
+location = "Longview, WA"
+output = "147.2600 MHz"
+offset = "600 kHz"
+tone   = 114.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 340 times. Its net says where it is."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "WB7QIW Portland, OR"
+call   = "WB7QIW"
+location = "Portland, OR"
+output = "147.2800 MHz"
+offset = "600 kHz"
+tone   = 167.9
+modes  = ["FM"]
+notes  = "Not heard itself; stations with its tone are heard on the input. Place from the KD7UZD Portland list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "K7RPT South Saddle Mountain, OR"
+call   = "K7RPT"
+location = "South Saddle Mountain, OR"
+output = "147.3200 MHz"
+offset = "600 kHz"
+tone   = 100.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 11 times. Place from arrg.org."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "NT7H Olympia, WA"
+call   = "NT7H"
+location = "Olympia, WA"
+output = "147.3600 MHz"
+offset = "600 kHz"
+tone   = 103.5
+modes  = ["FM"]
+notes  = "Not heard itself; stations with its tone are heard on the input (994 recordings). Place from the WWARA coordination list."
+
+[[profiles.rainier-2m.repeaters]]
+name   = "Ariel, WA DMR"
+output = "147.4125 MHz"
+offset = "-1000 kHz"
+modes  = ["DMR"]
+mode   = "dmr"
+bandwidth = "11 kHz"
+notes  = "Color code 1 with PNW talkgroups. Callsign not heard. Place from pnwdigital.net."
+
+# ------------------------------------------------------------ 70 cm
+# Only what the coordinators' lists in rainier.toml lack or have wrong.
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "K7KSN"
+call   = "K7KSN"
+output = "440.1500 MHz"
+offset = "5000 kHz"
+modes  = ["FM", "DMR"]
+notes  = "Morse ID heard: 2 times. Many more Morse IDs read in pieces (7KSN/R). Color code 5. Place not known."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "W7OTV Goat Mountain, OR"
+call   = "W7OTV"
+location = "Goat Mountain, OR"
+output = "440.2500 MHz"
+offset = "5000 kHz"
+tone   = 127.3
+modes  = ["FM"]
+notes  = "Morse ID heard: once. Place from otvarc.org."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "AB7F Longview, WA"
+call   = "AB7F"
+location = "Longview, WA"
+output = "440.3750 MHz"
+offset = "5000 kHz"
+tone   = 123.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 20 times. Place from ab7f.com."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "K0HSU Portland, OR"
+call   = "K0HSU"
+location = "Portland, OR"
+output = "440.4750 MHz"
+offset = "5000 kHz"
+tone   = 123.0
+modes  = ["FM"]
+notes  = "Morse ID read in pieces. Place from the ORRC coordination list."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "K7PP Ko Peak, WA"
+call   = "K7PP"
+location = "Ko Peak, WA"
+output = "441.3000 MHz"
+offset = "5000 kHz"
+tone   = 151.4
+modes  = ["FM"]
+notes  = "Morse ID heard. Sends 151.4 Hz; the WWARA list has 123.0. Place from the WWARA coordination list."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "N7EXH Portland, OR"
+call   = "N7EXH"
+location = "Portland, OR"
+output = "441.3500 MHz"
+offset = "5000 kHz"
+dcs = "023"
+modes  = ["FM"]
+notes  = "Morse ID heard: 124 times. AB7BS is also sent on it (31 times). Place from the ORRC coordination list."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "WB6EGS Colton, OR"
+call   = "WB6EGS"
+location = "Colton, OR"
+output = "441.4000 MHz"
+offset = "5000 kHz"
+tone   = 88.5
+modes  = ["FM"]
+notes  = "Morse ID heard: 5 times. Place from the ORRC coordination list."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "N3EG Rainier, OR"
+call   = "N3EG"
+location = "Rainier, OR"
+output = "441.7000 MHz"
+offset = "5000 kHz"
+modes  = ["DMR"]
+mode   = "dmr"
+bandwidth = "11 kHz"
+notes  = "Morse ID heard: 4 times. Color code 1, PNW Digital. On or next to the site. Place from pnwdigital.net."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "KB7APU"
+call   = "KB7APU"
+output = "442.9500 MHz"
+offset = "5000 kHz"
+modes  = ["FM", "DMR"]
+notes  = "Morse ID heard: once. Read in pieces as well (B7APU). Place not known."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "W7PRN"
+call   = "W7PRN"
+output = "443.2000 MHz"
+offset = "5000 kHz"
+modes  = ["FM"]
+notes  = "Morse ID heard: 8 times. Place not known."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "W7DTV Portland, OR"
+call   = "W7DTV"
+location = "Portland, OR"
+output = "443.6250 MHz"
+offset = "5000 kHz"
+tone   = 77.0
+modes  = ["FM"]
+notes  = "Morse ID heard: 8 times. Place from the KD7UZD Portland list."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "KK7DFM"
+call   = "KK7DFM"
+output = "444.4500 MHz"
+offset = "5000 kHz"
+modes  = ["DSTAR"]
+mode   = "dstar"
+bandwidth = "11 kHz"
+notes  = "Named in its D-STAR calls. Place not known."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "N7XAC Nicolai Mountain, OR"
+call   = "N7XAC"
+location = "Nicolai Mountain, OR"
+output = "444.5000 MHz"
+offset = "5000 kHz"
+tone   = 118.8
+modes  = ["FM"]
+notes  = "Morse ID heard: 2 times. Place from the BeachNet site (qsl.net/nm7r)."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "N7EI Saint Helens, OR"
+call   = "N7EI"
+location = "Saint Helens, OR"
+output = "444.6250 MHz"
+offset = "5000 kHz"
+tone   = 107.2
+modes  = ["FM"]
+locked_out = true
+notes  = "Locked out: everything recorded here was interference from a nearby digital repeater. Entry from the ORRC coordination list, not heard."
+
+[[profiles.rainier-70cm.repeaters]]
+name   = "N7UJK Neilton, WA"
+call   = "N7UJK"
+location = "Neilton, WA"
+output = "444.7000 MHz"
+offset = "5000 kHz"
+tone   = 118.8
+modes  = ["FM"]
+locked_out = true
+notes  = "Locked out: everything recorded here was interference. Entry from the WWARA coordination list, not heard."

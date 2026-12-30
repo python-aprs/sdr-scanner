@@ -53,7 +53,7 @@ name = "County Fire Tac Yellow"
 freq   = "154.1825 MHz"
 name   = "Fire Dispatch NXDN (patched to 154.235)"
 mode   = "nxdn"
-record = false             # digital; no decoder yet
+locked_out = true         # digital; no decoder yet
 
 [[profiles.cowlitz-vhf.channels]]
 freq = "154.2350 MHz"
@@ -64,7 +64,7 @@ tone = 156.7
 freq   = "154.3175 MHz"
 name   = "Fire Dispatch NXDN RAN 42 (patched to 154.235)"
 mode   = "nxdn"
-record = false             # digital; no decoder yet
+locked_out = true         # digital; no decoder yet
 
 [[profiles.cowlitz-vhf.channels]]
 freq = "154.3700 MHz"

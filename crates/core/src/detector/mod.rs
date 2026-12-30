@@ -179,6 +179,7 @@ pub const SSB_VOICE_LOW_HZ: f64 = 300.0;
 pub struct Detector {
     params: DetectorParams,
     bank: BankParams,
+    center_freq: f64,
     slots: Vec<WatchedSlot>,
     states: Vec<SlotState>,
     stats: Vec<SlotStats>,
@@ -368,6 +369,7 @@ impl Detector {
             preroll_blocks: blocks(params.preroll),
             params,
             bank,
+            center_freq,
             slots,
             states: vec![SlotState::Idle; count],
             stats: vec![SlotStats::default(); count],
@@ -385,6 +387,42 @@ impl Detector {
             returning: vec![0; count],
             skipped,
         }
+    }
+
+    /// Watch another channel plan from the next block on. Slots in both
+    /// (the same frequency, mode and channel) go on where they were, open or
+    /// not; the noise floor and what was learned about interference stay.
+    /// Close the others first: a transmission open on one is forgotten.
+    /// Returns, for each slot there was, its number now.
+    pub fn replan(&mut self, plan: &[Slot]) -> Vec<Option<usize>> {
+        let mut new = Detector::new(self.params.clone(), self.bank, self.center_freq, plan);
+        std::mem::swap(&mut new.spectrum, &mut self.spectrum);
+        std::mem::swap(&mut new.floor, &mut self.floor);
+        std::mem::swap(&mut new.interference, &mut self.interference);
+        new.blocks_seen = self.blocks_seen;
+        new.burst.blocks = self.burst.blocks;
+        new.overload.events = self.overload.events;
+        new.overload.blocks = self.overload.blocks;
+        let mut now = vec![None; self.slots.len()];
+        let mut from = vec![None; new.slots.len()];
+        for (i, a) in self.slots.iter().enumerate() {
+            let same = |b: &WatchedSlot| a.slot.same_channel(&b.slot);
+            if let Some(j) = new.slots.iter().position(same) {
+                now[i] = Some(j);
+                from[j] = Some(i);
+                new.states[j] = self.states[i];
+                new.stats[j] = self.stats[i].clone();
+                new.smooth[j] = self.smooth[i];
+                new.recent[j] = std::mem::take(&mut self.recent[i]);
+                new.attack_centre[j] = self.attack_centre[i];
+                new.back_at[j] = self.back_at[i];
+                new.returning[j] = self.returning[i];
+            }
+        }
+        new.background.carry_slots(&mut self.background, &from);
+        new.comb.carry_slots(&self.comb, &from);
+        *self = new;
+        now
     }
 
     pub fn slots(&self) -> &[WatchedSlot] {
@@ -920,11 +958,11 @@ impl Detector {
         self.states[i] = SlotState::Idle;
     }
 
-    /// Change whether slot `i` is recorded and whether it is a priority
+    /// Change whether slot `i` is locked out and whether it is a priority
     /// slot (lockout and priority edits while running).
-    pub fn set_flags(&mut self, i: usize, record: bool, priority: bool) {
+    pub fn set_flags(&mut self, i: usize, locked_out: bool, priority: bool) {
         let s = &mut self.slots[i].slot;
-        s.record = record;
+        s.locked_out = locked_out;
         s.priority = priority;
     }
 }
@@ -945,7 +983,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             wide_audio: false,
             decode: true,
             name: None,

@@ -262,7 +262,7 @@ function netPage(root, params, all, f) {
     return h('ul', { class: 'net-calls' }, recsOf(s).map((r, k) => h('li', { class: canPlay() ? 'clickable' : '', dataset: { rec: r.id }, onclick: canPlay() ? () => play(s, k) : null },
       h('span', { class: 'mono muted' }, f.secs.format(nsDate(r.start_ns))),
       h('span', { class: 'mono muted num' }, fmtSecs(r.audio_secs)),
-      h('div', {}, transcripts.said(r) || h('span', { class: 'muted' }, callLabel(r) || r.channel || `${MHZ(r.freq_hz, 4)} MHz`)))));
+      h('div', {}, transcripts.said(r) || h('span', { class: 'muted' }, callLabel(r) || recordingName(r) || `${MHZ(r.freq_hz, 4)} MHz`)))));
   }
   function row(s) {
     const recs = recsOf(s);

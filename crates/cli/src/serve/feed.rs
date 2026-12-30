@@ -120,7 +120,7 @@ pub struct Feed {
     over: Option<Over>,
     live: Vec<LiveAudio>,
     packets: Packets,
-    /// The profile's channels, for the node's channel where the scanner's
+    /// The listed channels, for the node's channel where the scanner's
     /// radio doesn't reach it (or there is none).
     plan: Vec<Slot>,
     /// Overs recorded.
@@ -176,6 +176,11 @@ impl Feed {
             plan,
             recorded: 0,
         }
+    }
+
+    /// The channel list was edited.
+    pub fn set_plan(&mut self, plan: &[Slot]) {
+        self.plan = plan.to_vec();
     }
 
     /// Handle what the node sent since the last call: pause or resume
@@ -262,7 +267,7 @@ impl Feed {
                 muting: false,
                 open: false,
                 live: false,
-                record: slot.record && !scanner.is_locked_out(freq),
+                record: !slot.locked_out && !scanner.is_locked_out(freq),
             }
         });
         // Packets come out whether or not the channel is recorded, as on an
@@ -453,7 +458,9 @@ fn slot(scanner: &Scanner, plan: &[Slot], freq: f64) -> Slot {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             wide_audio: false,
             decode: true,
             name: None,
@@ -542,7 +549,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             wide_audio: false,
             decode: true,
             name: Some("Node".into()),
@@ -646,7 +655,7 @@ mod tests {
         send(&tx, 0, 0);
         f.run(&mut s, 0.3, false, &mut out);
         assert!(out.is_empty());
-        s.set_slot_flags(FREQ, false, false, &mut out);
+        s.set_slot_flags(FREQ, true, false, &mut out);
         send(&tx, TRANSMITTING, 8000);
         f.run(&mut s, 0.3, false, &mut out);
         assert!(out.is_empty() && f.active().is_none());

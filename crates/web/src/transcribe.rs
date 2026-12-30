@@ -6,7 +6,8 @@
 //! timed segments. A transcript asked for with `follow` carries on along its
 //! QSO: when a new over joins that QSO, it is asked for too, so a QSO in
 //! progress is transcribed as it goes. So are the nets marked for it (see
-//! [`scanner_store::settings::NetInfo::auto_transcribe`]), while they last.
+//! [`scanner_store::settings::NetInfo::auto_transcribe`]), while they last,
+//! and everything on the channels marked for it.
 //!
 //! A transcribed QSO can also be summarized: [`Transcriber::summarize`] asks
 //! Mistral's chat model for a short overview (who, what about).
@@ -16,6 +17,7 @@
 use crate::mistral::{self, Failure, Mistral};
 use crate::{ChannelsHandle, StoredFeed};
 use jiff::tz::TimeZone;
+use scanner_core::config::same_freq;
 use scanner_store::settings::Settings;
 use scanner_store::transcripts::Segment;
 use scanner_store::{Index, Query, Stored, qso};
@@ -163,7 +165,7 @@ impl Worker {
                 continue;
             };
             if let Job::Stored(id) = job
-                && let Err(e) = self.follow(&ix, id).and_then(|()| self.net(&ix, id))
+                && let Err(e) = self.follow(&ix, id).and_then(|()| self.marked(&ix, id))
             {
                 eprintln!("transcripts: following #{id}: {e}");
             }
@@ -240,13 +242,23 @@ impl Worker {
         Ok(())
     }
 
-    /// A new recording is part of a net marked to be transcribed: ask for
-    /// it, unless another frequency's copy is asked for or stronger.
-    fn net(&self, ix: &Index, id: i64) -> Result<(), scanner_store::index::IndexError> {
-        let (Some((settings, tz)), Some(row)) = (&self.nets, ix.get(id)?) else {
+    /// A new recording is on a channel, or part of a net, marked to be
+    /// transcribed: ask for it, unless another frequency's copy is asked for
+    /// or stronger.
+    fn marked(&self, ix: &Index, id: i64) -> Result<(), scanner_store::index::IndexError> {
+        let Some(row) = ix.get(id)? else {
             return Ok(());
         };
-        let wanted = |freq, tg, start| crate::nets::wants_transcript(settings, tz, freq, tg, start);
+        let wanted = |freq: f64, tg, start| {
+            let on_channel = self.channels.read().is_ok_and(|list| {
+                let mut at = list.iter().filter(|c| same_freq(c.freq_hz, freq));
+                at.any(|c| c.transcribe)
+            });
+            on_channel
+                || self.nets.as_ref().is_some_and(|(settings, tz)| {
+                    crate::nets::wants_transcript(settings, tz, freq, tg, start)
+                })
+        };
         if row.transcript.is_some() || !wanted(row.freq_hz, row.dst_id, row.start_ns) {
             return Ok(());
         }

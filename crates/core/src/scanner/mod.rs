@@ -171,6 +171,11 @@ pub enum Output {
     Discard {
         id: u64,
     },
+    /// The channel an open recording is on has other names now.
+    Relabel {
+        id: u64,
+        slot: Slot,
+    },
     /// An AX.25 frame decoded on an `afsk1200` slot.
     Packet(Packet),
     /// A message decoded on an `ft8` slot.
@@ -308,6 +313,28 @@ struct Tapped {
     rate: f64,
 }
 
+/// A monitor for each FT8 slot: the one in `old` for that channel, else a
+/// new one.
+fn ft8_monitors(d: &Detector, bank: &mut FilterBank, mut old: Vec<Ft8Monitor>) -> Vec<Ft8Monitor> {
+    let ft8 = d.slots().iter().enumerate();
+    ft8.filter(|(_, ws)| ws.slot.mode == Mode::Ft8)
+        .map(
+            |(i, ws)| match old.iter().position(|m| m.tuned.same_channel(&ws.slot)) {
+                Some(k) => {
+                    let mut m = old.swap_remove(k);
+                    m.slot = i;
+                    m.tuned = ws.slot.clone();
+                    m
+                }
+                None => {
+                    let ex = bank.extractor(ws.offset_hz, ws.slot.bandwidth);
+                    Ft8Monitor::new(i, ws.slot.clone(), ex)
+                }
+            },
+        )
+        .collect()
+}
+
 impl Scanner {
     pub fn new(
         cfg: ScannerConfig,
@@ -331,16 +358,7 @@ impl Scanner {
         detector.set_parallel(cfg.parallel);
         let history_len = detector.preroll_blocks() as usize + 1;
         let mut bank = FilterBank::new(params, cfg.min_channel_rate);
-        let ft8 = detector
-            .slots()
-            .iter()
-            .enumerate()
-            .filter(|(_, ws)| ws.slot.mode == Mode::Ft8)
-            .map(|(i, ws)| {
-                let ex = bank.extractor(ws.offset_hz, ws.slot.bandwidth);
-                Ft8Monitor::new(i, ws.slot.clone(), ex)
-            })
-            .collect();
+        let ft8 = ft8_monitors(&detector, &mut bank, Vec::new());
         let packets = cfg.packets_apart.then(PacketWorker::new);
         Scanner {
             packets,
@@ -385,8 +403,9 @@ impl Scanner {
     /// Transmissions being recorded now: (frequency, current SNR dB,
     /// seconds since the transmission started, mode). The mode is the one
     /// the transmission has shown itself to be (an NBFM slot that found a
-    /// digital call), else its slot's.
-    pub fn active(&self) -> Vec<(f64, f32, f64, Mode)> {
+    /// digital call), else its slot's. Last the channel's name, or
+    /// where several repeaters share it, of the one whose tone it carries.
+    pub fn active(&self) -> Vec<(f64, f32, f64, Mode, Option<String>)> {
         let now = self.stats.samples as f64 / self.bank.params().sample_rate;
         self.chains
             .iter()
@@ -396,6 +415,7 @@ impl Scanner {
                     self.detector.snr_db(c.slot),
                     now - c.audio_t0 as f64 / self.bank.params().sample_rate,
                     c.demod.detected().unwrap_or(c.tuned.mode),
+                    c.tuned.name_for(c.demod.tags().tone.as_ref()),
                 )
             })
             .collect()
@@ -638,21 +658,21 @@ impl Scanner {
         self.history.clear();
     }
 
-    /// Set the record and priority flags of the watched slot at `freq` (Hz,
-    /// within 1 Hz). A recording in progress on a slot that stops being
-    /// recorded is closed now. Returns false if no watched slot is there.
+    /// Set the lockout and priority flags of the watched slot at `freq` (Hz,
+    /// within 1 Hz). A recording in progress on a slot that is locked out
+    /// is closed now. Returns false if no watched slot is there.
     pub fn set_slot_flags(
         &mut self,
         freq: f64,
-        record: bool,
+        locked_out: bool,
         priority: bool,
         out: &mut Vec<Output>,
     ) -> bool {
         let Some(i) = self.detector.slot_at(freq) else {
             return false;
         };
-        self.detector.set_flags(i, record, priority);
-        if !record {
+        self.detector.set_flags(i, locked_out, priority);
+        if locked_out {
             self.close_where(|c| c.slot == i, out);
         }
         true
@@ -670,6 +690,59 @@ impl Scanner {
             .filter(|&f| self.locked_out(f))
             .collect();
         self.close_where(|c| locked.contains(&c.tuned.freq), out);
+    }
+
+    /// Watch another channel plan, without stopping: the channel list was
+    /// edited. Channels that are the same as before (their names and flags
+    /// may differ) go on undisturbed, with the recordings open on them, whose
+    /// new names are put into `out`. A recording on any other channel is
+    /// closed now. Set the slots' flags and lockouts again afterwards.
+    pub fn replan(&mut self, plan: &[Slot], out: &mut Vec<Output>) {
+        let gone: Vec<bool> = self
+            .detector
+            .slots()
+            .iter()
+            .map(|w| !plan.iter().any(|s| w.slot.same_channel(s)))
+            .collect();
+        self.close_where(|c| gone[c.slot], out);
+        let now = self.detector.replan(plan);
+        let slots = self.detector.slots();
+        // Closed above, or without a last block there are none.
+        self.chains.retain(|c| now[c.slot].is_some());
+        for c in &mut self.chains {
+            c.slot = now[c.slot].expect("kept above");
+            let s = &slots[c.slot].slot;
+            c.tuned.priority = s.priority;
+            c.tuned.pair = s.pair;
+            c.tuned.transcribe = s.transcribe;
+            c.tuned.decode = s.decode;
+            if c.tuned.name != s.name || c.tuned.sites != s.sites {
+                c.tuned.name = s.name.clone();
+                c.tuned.sites = s.sites.clone();
+                if let Some(t) = self.tapped.get_mut(&c.id) {
+                    t.slot = c.tuned.clone();
+                }
+                let calls = c.calls.iter().flatten().map(|r| r.id);
+                for id in calls.chain(c.confirmed.then_some(c.id)) {
+                    out.push(Output::Relabel {
+                        id,
+                        slot: c.tuned.clone(),
+                    });
+                }
+            }
+        }
+        // A new slot has no past: nothing before now opens its audio.
+        for (_, snrs) in &mut self.history {
+            let mut v = vec![f32::NEG_INFINITY; slots.len()];
+            for (i, j) in now.iter().enumerate() {
+                if let Some(j) = *j {
+                    v[j] = snrs[i];
+                }
+            }
+            *snrs = v.into();
+        }
+        let old = std::mem::take(&mut self.ft8);
+        self.ft8 = ft8_monitors(&self.detector, &mut self.bank, old);
     }
 
     /// Close the transmissions of chains matching `pick` as if their signal
@@ -779,10 +852,10 @@ impl Scanner {
         for i in 0..self.ft8.len() {
             let m = &mut self.ft8[i];
             // A locked-out FT8 channel costs nothing: not even demodulated.
-            if self.detector.slots()[m.slot].slot.record {
-                m.process(block, &self.clock);
-            } else {
+            if self.detector.slots()[m.slot].slot.locked_out {
                 m.pause();
+            } else {
+                m.process(block, &self.clock);
             }
             let slots = m.take();
             self.emit_ft8(i, slots, out);
@@ -986,7 +1059,7 @@ impl Scanner {
                     return;
                 }
                 self.stats.opened += 1;
-                if !ws.slot.record || !demod::supports(ws.slot.mode) {
+                if ws.slot.locked_out || !demod::supports(ws.slot.mode) {
                     self.stats.not_recorded += 1;
                     return;
                 }
@@ -1289,7 +1362,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             wide_audio: false,
             decode: true,
             name: None,
@@ -1394,6 +1469,71 @@ mod tests {
         assert!(starts[1].1 > 2.95, "{starts:?}");
         let closed = out.iter().filter(|o| matches!(o, Output::Close(_)));
         assert_eq!(closed.count(), 2);
+    }
+
+    #[test]
+    fn a_new_plan_leaves_the_channels_that_stay_alone() {
+        // All on the air from 0.5 s to 5 s. At 2.5 s the first channel gets
+        // a name, the second another bandwidth, and the third is added in
+        // front of them, so every slot's number changes.
+        let on = |f: f64, tone: f64| (f, tone, 0.5, 5.0);
+        let x = scene(
+            6.0,
+            &[on(200e3, 1000.0), on(300e3, 700.0), on(-300e3, 500.0)],
+        );
+        let named = Slot {
+            name: Some("Net".into()),
+            priority: true,
+            ..slot(200e3)
+        };
+        let narrow = Slot {
+            bandwidth: 11e3,
+            ..slot(300e3)
+        };
+        let run = |replan: bool| {
+            let mut s = Scanner::with_params(
+                ScannerConfig::default(),
+                params(),
+                0.0,
+                SystemTime::UNIX_EPOCH,
+                &[slot(200e3), slot(300e3)],
+            );
+            let mut out = Vec::new();
+            for (i, c) in x.chunks(50_000).enumerate() {
+                if replan && i == 100 {
+                    s.replan(&[slot(-300e3), named.clone(), narrow.clone()], &mut out);
+                }
+                s.push(c, &mut out);
+            }
+            s.finish(&mut out);
+            out
+        };
+        let (before, after) = (run(false), run(true));
+        let opens = |out: &[Output], f: f64| -> Vec<u64> {
+            let id = |o: &Output| match o {
+                Output::Open(t) if t.slot.freq == f => Some(t.id),
+                _ => None,
+            };
+            out.iter().filter_map(id).collect()
+        };
+        assert_eq!(opens(&before, 200e3).len(), 1);
+        let kept = opens(&after, 200e3);
+        assert_eq!(kept.len(), 1);
+        // Sample for sample the recording there would have been.
+        let was = audio_of(&before, opens(&before, 200e3)[0]);
+        assert_eq!(audio_of(&after, kept[0]), was);
+        let labels: Vec<_> = after
+            .iter()
+            .filter_map(|o| match o {
+                Output::Relabel { id, slot } => Some((*id, slot.name.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, [(kept[0], Some("Net"))]);
+        assert_eq!(opens(&after, 300e3).len(), 2, "split where it changed");
+        assert_eq!(opens(&after, -300e3).len(), 1, "heard once it is watched");
+        let closed = after.iter().filter(|o| matches!(o, Output::Close(_)));
+        assert_eq!(closed.count(), 4);
     }
 
     fn audio_of(out: &[Output], id: u64) -> Vec<f32> {
@@ -1638,7 +1778,7 @@ mod tests {
     fn locked_out_slot_is_not_recorded() {
         let x = scene(2.0, &[(100e3, 1000.0, 0.3, 1.5)]);
         let mut s = slot(100e3);
-        s.record = false;
+        s.locked_out = true;
         let (out, stats) = collect(&x, &[s], ScannerConfig::default());
         assert!(out.is_empty());
         assert_eq!(stats.not_recorded, 1);
@@ -1671,6 +1811,25 @@ mod tests {
         (out, s.stats())
     }
 
+    #[test]
+    fn a_shared_channel_on_the_air_goes_by_the_tone_heard() {
+        let mut s = slot(100e3);
+        s.name = Some("First".into());
+        s.sites = [("First", 82.5), ("Second", 103.5)]
+            .map(|(name, t)| crate::config::SlotSite {
+                name: name.into(),
+                tone: Some(crate::tone::Tone::Ctcss(t)),
+            })
+            .into();
+        let x = scene_dev(4.0, &[(100e3, 103.5, 0.3, 3.9)], 600.0);
+        let mut names = Vec::new();
+        for at in [0.8, 3.5] {
+            let plan = [s.clone()];
+            collect_with_edit(&x, &plan, at, |s, _| names.push(s.active()[0].4.clone()));
+        }
+        assert_eq!(names, ["First", "Second"].map(|n| Some(n.to_string())));
+    }
+
     fn closes(out: &[Output]) -> Vec<&TxEnd> {
         out.iter()
             .filter_map(|o| match o {
@@ -1685,8 +1844,8 @@ mod tests {
         // On 0.3-3.0 s; locked out at 1.5 s, unlocked at never.
         let x = scene(4.0, &[(100e3, 1000.0, 0.3, 3.0)]);
         let (out, stats) = collect_with_edit(&x, &[slot(100e3)], 1.5, |s, out| {
-            assert!(s.set_slot_flags(100e3, false, false, out));
-            assert!(!s.set_slot_flags(123e3, false, false, out), "no slot there");
+            assert!(s.set_slot_flags(100e3, true, false, out));
+            assert!(!s.set_slot_flags(123e3, true, false, out), "no slot there");
         });
         let ends = closes(&out);
         assert_eq!(ends.len(), 1, "{stats:?}");
@@ -2094,7 +2253,7 @@ mod tests {
                 if let Some((off, on)) = lock {
                     let t = (i * 25_000) as f64 / fs;
                     let locked = t >= off && t < on;
-                    sc.set_slot_flags(dial, !locked, false, &mut out);
+                    sc.set_slot_flags(dial, locked, false, &mut out);
                 }
                 sc.push(c, &mut out);
             }

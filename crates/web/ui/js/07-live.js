@@ -186,7 +186,7 @@ function viewLive(root) {
       ctx.fillStyle = css('--accent');
       ctx.fillRect(x0, 0, Math.max(2 * dpr, x1 - x0), 2 * dpr);
       // Label only where it fits; the list beside the scope names them all.
-      const full = `${MHZ(a.freq_hz, 3)}${c && c.name ? ' ' + c.name : ''}`;
+      const full = [MHZ(a.freq_hz, 3), activeName(a) || (c && c.name)].filter(Boolean).join(' ');
       for (const label of [full, MHZ(a.freq_hz, 3)]) {
         const tw = ctx.measureText(label).width;
         const lx = Math.min(Math.max(x0, 2), w - tw - 4);
@@ -535,8 +535,9 @@ function viewLive(root) {
     e.dot.className = `air-dot ${r.active ? 'on' : hanging ? 'hang' : 'idle'}`;
     e.dot.title = r.active ? 'Receiving now' : hanging ? 'Signal ended' : 'Not heard yet';
     e.freq.textContent = MHZ(r.active ? r.freq : r.key, 4);
-    e.name.textContent = c && c.name ? c.name : (c ? kindLabel[c.kind] : '');
-    e.name.title = e.name.textContent ? `${e.name.textContent}: show in Channels${can('channels.edit') ? ' (lock out there)' : ''}` : '';
+    const name = r.name || (c && c.name);
+    e.name.textContent = name || unnamed(c);
+    e.name.title = name ? `${name}: notes and comments${can('channels.edit') ? ', lock out' : ''}` : 'What is this? Comments, and naming it';
     e.t.textContent = r.active ? `${fmtDb(r.snr)} · ${fmtSecs(r.secs)}`
       : hanging ? `${Math.max(0, Math.round((now - r.last) / 1000))} s ago` : '';
     const m = r.mode || (c && c.mode);
@@ -587,7 +588,7 @@ function viewLive(root) {
         return h('li', { dataset: { rec: r.id } },
           canPlay() ? playButton(items, i, { label: 'Latest recordings', title: 'Previous and next follow the latest recordings on the Live page' }) : null,
           h('span', { class: 'f' }, MHZ(r.freq_hz, 4)),
-          h('span', { class: 'meta' }, [timeFmt.format(when), r.channel || channelName(r.freq_hz), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')));
+          h('span', { class: 'meta' }, [timeFmt.format(when), recordingName(r), fmtSecs(r.audio_secs)].filter(Boolean).join(' · ')));
       })) : h('div', { class: 'empty' }, 'No recordings yet.'));
     } catch (e) {
       recentBody.replaceChildren(h('div', { class: 'empty' }, e.message));
