@@ -207,13 +207,15 @@ modes  = ["FM"]
 notes  = "Morse ID heard: 151 times. Place from arrg.org."
 
 [[profiles.rainier-2m.repeaters]]
-name   = "146.730 DMR"
+name   = "KB7APU SARDMR Vancouver, WA"
+call   = "KB7APU"
+location = "Vancouver, WA"
 output = "146.7300 MHz"
 offset = "-600 kHz"
 modes  = ["DMR"]
 mode   = "dmr"
 bandwidth = "11 kHz"
-notes  = "Color code 1, carries the Oregon Regional DMR Net. Callsign and place not confirmed."
+notes  = "Color code 1, carries the Oregon Regional DMR Net. The Vancouver VHF repeater of sardmr.com."
 
 [[profiles.rainier-2m.repeaters]]
 name   = "K7KFM Chehalis, WA"
@@ -352,8 +354,8 @@ location = "Longview, WA"
 output = "147.1000 MHz"
 offset = "600 kHz"
 tone   = 114.8
-modes  = ["FM", "DSTAR"]
-notes  = "Morse ID heard: 99 times. Place is where its 444.900 is listed. Place from the KD7UZD Portland list."
+modes  = ["FM"]
+notes  = "Morse ID heard: 99 times. The LCARA club repeater, at its clubhouse (w7dg.com)."
 
 [[profiles.rainier-2m.repeaters]]
 name   = "W7AC Portland, OR"
@@ -601,12 +603,3 @@ tone   = 118.8
 modes  = ["FM"]
 locked_out = true
 notes  = "Locked out: everything recorded here was interference. Entry from the WWARA coordination list, not heard."
-
-[[profiles.rainier-70cm.repeaters]]
-name   = "KF7HVM"
-call   = "KF7HVM"
-output = "444.8750 MHz"
-offset = "5000 kHz"
-tone   = 114.8
-modes  = ["FM"]
-notes  = "Morse ID heard: 12 times. Place not entered."

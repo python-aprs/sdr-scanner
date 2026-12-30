@@ -1017,6 +1017,16 @@ tone     = 123
 modes    = ["FM"]
 
 # 90 km
+[[profiles.rainier-70cm.repeaters]]
+name     = "AB7F Randle, WA"
+call     = "AB7F"
+location = "Randle, WA"
+source   = "WWARA"
+output   = "444.8750 MHz"
+offset   = "5000 kHz"
+tone     = 100
+modes    = ["FM"]
+
 # 11 km
 [[profiles.rainier-70cm.repeaters]]
 name     = "W7DG Longview, WA"
