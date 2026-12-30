@@ -13,6 +13,13 @@
 
 [[news]]
 date = "2026-12-29"
+title = "Hear digital calls from the middle"
+text = "Pinning a channel while a DMR, Fusion or D-STAR call is on it now plays that call right away, as it already did for FM. Before, you heard nothing until the next call."
+prs = [112]
+help = "listen"
+
+[[news]]
+date = "2026-12-29"
 title = "Channels you can edit"
 text = "Each channel now has a page, with notes and comments about who is heard there. With permission you can name an unidentified frequency, fix a name or tone, and add, change or remove channels, without a restart. A channel can be set to only play live, to have its recordings transcribed, or to leave them out of decoding. Where several repeaters share a frequency, Live now names the one whose tone is heard, and a tone that none of them has shows as an unrecognized repeater. Every change can be undone, and the list can be downloaded or loaded as a file."
 prs = [107]

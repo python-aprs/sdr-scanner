@@ -489,8 +489,12 @@ async fn run(
             m = rx.recv() => {
                 let m = match m {
                     Ok(m) => m,
-                    // Fell behind: skip what was missed.
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    // Fell behind: skip what was missed, which may include
+                    // starts and ends.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        reconcile(&mut sock, &mut sel, &hub, &s).await?;
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 };
                 match &*m {

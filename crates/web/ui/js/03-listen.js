@@ -146,7 +146,9 @@ const listen = {
     this.changed();
   },
   play(st, data) {
-    if (!this.ctx) { data.close(); return; }
+    // Nothing is heard until the audio clock runs: queueing it would play the
+    // call late once it does, not where it is now.
+    if (!this.ctx || this.ctx.state !== 'running') { data.close(); st.next = 0; return; }
     const n = data.numberOfFrames;
     const buf = this.ctx.createBuffer(1, n, data.sampleRate);
     data.copyTo(buf.getChannelData(0), { planeIndex: 0, format: 'f32-planar' });

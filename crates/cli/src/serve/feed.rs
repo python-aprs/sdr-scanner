@@ -301,6 +301,9 @@ impl Feed {
                 id: over.id,
                 samples: samples.clone(),
             });
+        } else if std::mem::take(&mut over.live) {
+            // Nobody listens any more.
+            self.live.push(LiveAudio::End { id: over.id });
         }
         over.pending.extend(samples);
         if !over.open && over.heard as f64 >= min_len * RATE as f64 {
@@ -762,6 +765,26 @@ mod tests {
         let tones = live_audio(&live).iter().filter(|x| **x != 0.0).count();
         assert!(tones <= 800, "{tones} samples of packet played");
         assert!(matches!(live.last(), Some(LiveAudio::End { .. })));
+    }
+
+    #[test]
+    fn listeners_can_join_and_leave_an_over() {
+        let (tx, mut f) = feed();
+        let (mut s, mut out) = (scanner(), Vec::new());
+        let voice: Vec<f32> = (0..4000).map(|i| 0.3 * (i as f32 * 0.3).sin()).collect();
+        let mut turn = |live| {
+            send_audio(&tx, RECEIVING, &voice);
+            f.run(&mut s, 0.3, live, &mut out);
+            f.take_live()
+        };
+        assert!(turn(false).is_empty());
+        for _ in 0..2 {
+            let joined = turn(true);
+            assert!(matches!(joined[0], LiveAudio::Start { .. }));
+            assert_eq!(live_audio(&joined).len(), voice.len());
+            let left = turn(false);
+            assert!(matches!(left[..], [LiveAudio::End { .. }]));
+        }
     }
 
     #[test]
