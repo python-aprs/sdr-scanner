@@ -4,8 +4,10 @@
 //! - `scanner info <recording>`: SigMF metadata and signal level
 //! - `scanner peaks <recording>`: averaged spectrum peaks, in RF frequency
 //! - `scanner config check <file> [--profile NAME]`: validate band profiles
+//! - `scanner config import|export <file> <recordings>`: load a file into the
+//!   scanner's channel list, or write the list as one
 //! - `scanner config retag <file> <recordings>`: rename recordings to the
-//!   config's channel names (on shared repeater outputs, by their tone)
+//!   current channel names (on shared repeater outputs, by their tone)
 //!
 //! Phase 1:
 //! - `scanner run <recording> --config FILE`: scan a recording and write one
@@ -22,6 +24,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use num_complex::Complex32;
+use scanner_core::channels::{Entry, ImportMode, Lists};
 use scanner_core::config::{ConfigFile, SlotOrigin};
 use scanner_core::psd::{Welch, find_peaks, noise_floor_db};
 use scanner_core::units::Hz;
@@ -543,6 +546,27 @@ struct Tuning {
     min_free_gb: f64,
 }
 
+/// The channel plan of a profile, with its warnings printed.
+pub fn plan_of(profile: &scanner_core::config::Profile) -> scanner_core::config::ChannelPlan {
+    let plan = profile.channel_plan();
+    for w in &plan.warnings {
+        eprintln!("warning: {w}");
+    }
+    use scanner_core::config::Mode;
+    let ambe = plan
+        .slots
+        .iter()
+        .any(|s| matches!(s.mode, Mode::Dmr | Mode::Ysf | Mode::Dstar) && !s.locked_out);
+    if ambe && !scanner_core::dmr::vocoder::available() {
+        eprintln!(
+            "note: no AMBE vocoder in this build: DMR, System Fusion and D-STAR calls are \
+             recorded with their ids and raw voice frames (.amb) but silent audio. Build \
+             with --features mbelib for audio, or decode later with `scanner ambe`."
+        );
+    }
+    plan
+}
+
 impl Tuning {
     fn load(
         &self,
@@ -550,6 +574,13 @@ impl Tuning {
         scanner_core::config::Profile,
         scanner_core::config::ChannelPlan,
     )> {
+        let profile = self.profile()?;
+        let plan = plan_of(&profile);
+        Ok((profile, plan))
+    }
+
+    /// The band profile, as the config file has it.
+    fn profile(&self) -> Result<scanner_core::config::Profile> {
         let cfg = ConfigFile::load(&self.config)?;
         let name = match &self.profile {
             Some(n) => n.clone(),
@@ -560,24 +591,7 @@ impl Tuning {
                 .cloned()
                 .context("config defines no profiles")?,
         };
-        let profile = cfg.profile(&name)?;
-        let plan = profile.channel_plan();
-        for w in &plan.warnings {
-            eprintln!("warning: {w}");
-        }
-        use scanner_core::config::Mode;
-        let ambe = plan
-            .slots
-            .iter()
-            .any(|s| matches!(s.mode, Mode::Dmr | Mode::Ysf | Mode::Dstar) && s.record);
-        if ambe && !scanner_core::dmr::vocoder::available() {
-            eprintln!(
-                "note: no AMBE vocoder in this build: DMR, System Fusion and D-STAR calls are \
-                 recorded with their ids and raw voice frames (.amb) but silent audio. Build \
-                 with --features mbelib for audio, or decode later with `scanner ambe`."
-            );
-        }
-        Ok((profile, plan))
+        Ok(cfg.profile(&name)?)
     }
 
     fn retention(&self) -> scanner_store::retention::Policy {
@@ -631,7 +645,37 @@ enum ConfigCmd {
         #[arg(long)]
         slots: bool,
     },
-    /// Rename recordings to the config's current channel names: on outputs
+    /// Load a config file's channels, repeaters and lockouts into the
+    /// scanner's channel list. (The Channels page does this too, without a
+    /// restart.)
+    Import {
+        file: PathBuf,
+        /// Recordings folder (the one with `settings.sqlite`).
+        recordings: PathBuf,
+        /// The list to load into, and the file's profile to load (default:
+        /// the only one there is).
+        #[arg(long)]
+        profile: Option<String>,
+        /// `add` what is on frequencies the list lacks, `update` entries too,
+        /// or `replace` the whole list.
+        #[arg(long, default_value = "update")]
+        mode: ImportMode,
+        /// Print what would change without changing it.
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+    },
+    /// Print the scanner's channel list as a config file.
+    Export {
+        /// The config file the scanner runs with, for the band's settings.
+        file: PathBuf,
+        /// Recordings folder (the one with `settings.sqlite`).
+        recordings: PathBuf,
+        /// Default: the first profile in the file, as for `scanner serve`.
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Rename recordings to the current channel names, from the scanner's
+    /// channel list or, where it has none for a profile, the file's: on outputs
     /// several repeaters share (`sites`), after the repeater whose tone each
     /// one carried. For recordings made before tone matching, or after a
     /// name, a site or its tone changed.
@@ -674,7 +718,7 @@ fn main() -> Result<()> {
         Cmd::Calibrate(a) => calibrate(a),
         Cmd::Pulse(a) => pulse_watch(a),
         Cmd::Serve(a) => {
-            let (profile, plan) = a.tuning.load()?;
+            let profile = a.tuning.profile()?;
             let sdrplay = a.radio.sdrplay(&profile);
             let airspy = a.radio.airspy(&profile);
             let tuned = match a.source {
@@ -724,7 +768,6 @@ fn main() -> Result<()> {
                 source: a.source,
                 sdrplay,
                 airspy,
-                profile_name: profile.name.clone(),
                 http,
                 public: scanner_web::Public {
                     live: !a.private_live,
@@ -747,8 +790,7 @@ fn main() -> Result<()> {
                     packets_apart: !a.packets_in_loop,
                     ..a.tuning.scanner_config(&profile)
                 },
-                plan: &plan.slots,
-                span: (profile.span.start.0, profile.span.stop.0),
+                profile,
                 out: &a.tuning.out,
                 opus: !a.tuning.no_opus,
                 dtmf: !a.tuning.no_dtmf,
@@ -781,6 +823,24 @@ fn main() -> Result<()> {
                     dry_run,
                 },
         } => config_retag(&file, &recordings, profile, dry_run),
+        Cmd::Config {
+            cmd:
+                ConfigCmd::Import {
+                    file,
+                    recordings,
+                    profile,
+                    mode,
+                    dry_run,
+                },
+        } => config_import(&file, &recordings, profile, mode, dry_run),
+        Cmd::Config {
+            cmd:
+                ConfigCmd::Export {
+                    file,
+                    recordings,
+                    profile,
+                },
+        } => config_export(&file, &recordings, profile),
     }
 }
 
@@ -1461,7 +1521,7 @@ fn config_check(file: PathBuf, only: Option<String>, list_slots: bool) -> Result
             count(SlotOrigin::RepeaterOutput),
             count(SlotOrigin::RepeaterInput),
             count(SlotOrigin::Grid),
-            plan.slots.iter().filter(|s| !s.record).count(),
+            plan.slots.iter().filter(|s| s.locked_out).count(),
         );
         for o in &p.overload_sources {
             let slot = plan
@@ -1486,7 +1546,11 @@ fn config_check(file: PathBuf, only: Option<String>, list_slots: bool) -> Result
                     Hz(s.bandwidth).to_string(),
                     s.mode,
                     if s.priority { " priority" } else { "" },
-                    if s.record { "" } else { " no-record" },
+                    match (s.locked_out, s.record) {
+                        (true, _) => " locked out",
+                        (_, false) => " live only",
+                        _ => "",
+                    },
                     s.label()
                 );
                 for site in &s.sites {
@@ -1502,6 +1566,96 @@ fn config_check(file: PathBuf, only: Option<String>, list_slots: bool) -> Result
     Ok(())
 }
 
+/// The settings database of a recordings folder that has one.
+fn channel_list(dir: &Path) -> Result<scanner_store::settings::Settings> {
+    if !dir.join("settings.sqlite").exists() {
+        bail!(
+            "{} has no channel list yet; `scanner serve` makes it from its --config",
+            dir.display()
+        );
+    }
+    serve::channels::settings(dir)
+}
+
+fn config_import(
+    file: &Path,
+    dir: &Path,
+    profile: Option<String>,
+    mode: ImportMode,
+    dry_run: bool,
+) -> Result<()> {
+    let settings = channel_list(dir)?;
+    let cfg = ConfigFile::load(file)?;
+    let there = settings.channel_profiles()?;
+    let name = match (profile, &there[..]) {
+        (Some(p), _) if there.contains(&p) => p,
+        (None, [one]) => one.clone(),
+        (_, []) => bail!(
+            "{} has no channel list yet: start this version of `scanner serve` once",
+            dir.display()
+        ),
+        _ => bail!(
+            "say which list with --profile: {} has {}",
+            dir.display(),
+            there.join(", ")
+        ),
+    };
+    let from = cfg.profile_for(&name).map_err(|e| anyhow::anyhow!(e))?;
+    let now: Vec<Entry> = settings
+        .channels(&name)?
+        .into_iter()
+        .map(|l| l.entry)
+        .collect();
+    let (changes, left_out) = Lists::import(&now, cfg.lists(from)?, mode);
+    for c in &changes {
+        match (&c.before, &c.after) {
+            (None, Some(a)) => println!("+ {}", a.title()),
+            (Some(b), None) => println!("- {}", b.title()),
+            (Some(b), Some(a)) if a.title() == b.title() => println!("~ {}", a.title()),
+            (Some(b), Some(a)) => println!("~ {} (was {})", a.title(), b.title()),
+            (None, None) => {}
+        }
+    }
+    for e in &left_out {
+        eprintln!("left out {e}");
+    }
+    if dry_run || changes.is_empty() {
+        eprintln!("{} changes to {name}, none made", changes.len());
+        return Ok(());
+    }
+    settings.change_channels(
+        &name,
+        &changes,
+        scanner_core::clock::now_ns(),
+        "scanner config",
+    )?;
+    eprintln!(
+        "{} changes to {name}. Restart the scanner to use them, and run `scanner config retag` \
+         to rename the recordings it has.",
+        changes.len()
+    );
+    Ok(())
+}
+
+fn config_export(file: &Path, dir: &Path, profile: Option<String>) -> Result<()> {
+    let settings = channel_list(dir)?;
+    let cfg = ConfigFile::load(file)?;
+    let name = profile.or_else(|| cfg.profiles.keys().next().cloned());
+    let name = name.context("config defines no profiles")?;
+    let band = cfg.profile(&name)?;
+    if !settings.channel_profiles()?.contains(&name) {
+        bail!("{} has no channel list for {name}", dir.display());
+    }
+    let lists = settings
+        .channels(&name)?
+        .into_iter()
+        .map(|l| l.entry)
+        .collect();
+    let text = scanner_web::channel_list::to_toml(&band, lists);
+    print!("{}", text.map_err(|e| anyhow::anyhow!(e))?);
+    Ok(())
+}
+
 fn config_retag(file: &Path, dir: &Path, only: Option<String>, dry_run: bool) -> Result<()> {
     use scanner_core::config::same_freq;
     use scanner_core::tone::Tone;
@@ -1510,9 +1664,22 @@ fn config_retag(file: &Path, dir: &Path, only: Option<String>, dry_run: bool) ->
         Some(n) => vec![n],
         None => cfg.profiles.keys().cloned().collect(),
     };
+    let settings = dir
+        .join("settings.sqlite")
+        .exists()
+        .then(|| channel_list(dir))
+        .transpose()?;
+    let listed = match &settings {
+        Some(s) => s.channel_profiles()?,
+        None => Vec::new(),
+    };
     let mut shared = Vec::new();
     for name in names {
-        let plan = cfg.profile(&name)?.channel_plan();
+        let mut band = cfg.profile(&name)?;
+        if let Some(s) = settings.as_ref().filter(|_| listed.contains(&name)) {
+            band = band.with_lists(s.channels(&name)?.into_iter().map(|l| l.entry).collect());
+        }
+        let plan = band.channel_plan();
         // Grid slots retune and carry no name: leave their rows alone.
         shared.extend(
             plan.slots

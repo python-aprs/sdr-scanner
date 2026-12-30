@@ -188,7 +188,10 @@ impl ToneDetector {
         if (self.buf.len() as f64) < Self::MIN_SECS * self.rate {
             return None;
         }
-        self.dcs().or_else(|| self.ctcss())
+        // CTCSS first: no code holds its power in one line as a tone does,
+        // but a long tone passes for a few words of a code now and then
+        // (118.8 Hz for D074 and D174).
+        self.ctcss().or_else(|| self.dcs())
     }
 
     fn ctcss(&self) -> Option<Tone> {
@@ -466,6 +469,40 @@ pub(crate) mod tests {
                 },
             };
             assert_eq!(detect(&x, rate), Some(want), "{code:o} {inv}");
+        }
+    }
+
+    /// Sliced at 134.4 bit/s, a tone reads as slow runs of bits, which for
+    /// 118.8 and 150 Hz are now and then words of a code (D074, D174).
+    #[test]
+    fn a_long_ctcss_tone_is_not_a_code() {
+        let rate = 8000.0;
+        let mut seed = 3;
+        let n = (20.0 * rate) as usize;
+        for f in [118.8, 150.0] {
+            for off in [0.0, 0.3] {
+                let v = voice(n, rate);
+                let z = noise(n, 0.1, &mut seed);
+                let x: Vec<f32> = (0..n)
+                    .map(|i| {
+                        let t = i as f64 / rate;
+                        0.06 * (2.0 * PI * (f as f64 + off) * t).sin() as f32 + v[i] + z[i]
+                    })
+                    .collect();
+                assert_eq!(detect(&x, rate), Some(Tone::Ctcss(f)), "{f} + {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_code_is_taken_for_a_ctcss_tone() {
+        let rate = 8000.0;
+        for &code in &DCS_CODES {
+            for secs in [0.7, 1.5] {
+                let x = dcs_wave(code, false, 0.15, rate, secs);
+                let got = detect(&x, rate);
+                assert!(!matches!(got, Some(Tone::Ctcss(_))), "{code:o}: {got:?}");
+            }
         }
     }
 }

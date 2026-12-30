@@ -2,6 +2,7 @@
 //! SQLite transmission index and the recorder thread that ties them to the
 //! scanner (PLAN.md 3.5), and retention by disk budget.
 
+pub mod channels;
 pub mod data;
 pub mod dmr_ids;
 pub mod index;

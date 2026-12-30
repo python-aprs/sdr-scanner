@@ -1,6 +1,7 @@
 """node-guard: stops Asterisk when a node transmits too much, whichever one."""
 
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -35,9 +36,11 @@ def guard(tmp_path):
         path = f"{tmp_path}:{os.environ['PATH']}"
         env = {"PATH": path, "HERE": str(tmp_path), "NODE_GUARD_EVERY": "0.05"}
         env["PACKET_MODE_ENV"] = str(tmp_path / "mode")
-        p = subprocess.Popen([GUARD, *(n[1:] for n in nodes)], env=env, stdout=subprocess.DEVNULL)
+        cmd = [GUARD, *(n[1:] for n in nodes)]
+        p = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, start_new_session=True)
         time.sleep(1)
-        p.kill()
+        # With its children: a stray fake asterisk would eat the next run's lines.
+        os.killpg(p.pid, signal.SIGKILL)
         p.wait()
         did = tmp_path / "did"
         return did.read_text().splitlines() if did.exists() else []

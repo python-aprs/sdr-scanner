@@ -54,8 +54,8 @@ impl Web {
             status: Default::default(),
             spectrum: Default::default(),
             spec: (
-                (o.span.0 - info.center_freq).max(-half),
-                (o.span.1 - info.center_freq).min(half),
+                (o.span().0 - info.center_freq).max(-half),
+                (o.span().1 - info.center_freq).min(half),
             ),
             audio: scanner_web::audio::AudioHub::new(),
             live_tx: None,
@@ -99,6 +99,7 @@ impl Web {
         state.spectrum = web.spectrum.clone();
         state.channels = channels.list.clone();
         state.settings = Some(channels.settings.clone());
+        state.band = Some(channels.band.clone());
         state.control = Some(control_tx);
         web.live_tx = Some(
             web.audio

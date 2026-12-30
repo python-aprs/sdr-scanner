@@ -35,6 +35,8 @@ cargo build --release
 scanner info  <recording>            # SigMF metadata, level, peak
 scanner peaks <recording> [--json]   # averaged spectrum peaks, RF frequencies
 scanner config check config/example-2m.toml [--profile 2m-25k] [--slots]
+scanner config export config/rainier.toml out/ > list.toml   # the channel list, see below
+scanner config import list.toml out/ [--mode update] [-n]
 scanner run <recording> --config config/rainier.toml --profile rainier-2m \
     --out out/ [--open-db 6 --close-db 3 --hang 1.5 --min-len 0.3] [--json]
 ```
@@ -54,29 +56,70 @@ it: Goertzel filters at the 51 standard tones over 1 s windows, and for DCS
 the 134.4 bit/s stream sliced at 8 clock phases with every 23-bit window
 checked against the Golay code and the 104 standard codes. A DCS code and
 its inverted partner are the same waveform (023 N is 047 I); the
-normal-polarity name wins.
+normal-polarity name wins. CTCSS is tried first: a long 118.8 or 150 Hz tone
+sliced as bits passes for a few words of D074 or D174.
 
-The tone also picks the repeater on an output several repeaters share. A
+The tone also tells whose a recording on a repeater's frequency is. For an
+output several repeaters share, a
 `[[repeaters]]` entry can list `sites = [{ call, location, tone | dcs }, ...]`
 (plus `tone_out`/`dcs_out` where a site transmits a different tone than it
 takes: output recordings match on that, input recordings on the access tone);
-the slot (output and input) keeps the entry's combined `name`, and a
-recording on it whose tone matches one site's (CTCSS within 1 Hz, DCS by
-code in either polarity) has its `channel` set to that site's name, or to
-the matching sites joined with ` / ` when linked sites share a tone. No
-tone, or one no site lists, leaves the combined name: the recording could
-be any of them. The channel list (`/api/v1/channels`) carries `sites` and
-the Channels page shows each with its tone. `scanner config retag <config>
+the slot (output and input) is named after the first, and a recording on it
+whose tone matches one site's (CTCSS within 1 Hz, DCS by code in either
+polarity) has its `channel` set to that site's name. With no tone it keeps
+the first's name (a repeater may identify without its tone). A tone that
+isn't any listed repeater's, on a shared output or not, leaves `channel`
+null, and the UI shows "Unrecognized repeater"; where a repeater there has no
+tone listed, it goes by that one. While a transmission is on the air the live
+status goes by the same rule as soon as the tone is heard. The channel
+list (`/api/v1/channels`) carries `sites`, and the Channels page shows the
+others under the first. `scanner config retag <config>
 <recordings folder>` (`-n` to preview) renames recordings already in the
-index to the config's current names, by the same rule, after a name, a site
-or a tone changes.
+index to the current names, by the same rule, from the recordings folder's
+channel list or, where it has none, the file's. The Channels page does this
+by itself for each channel edited there.
 
 A config file can pull in others with a top-level `include = ["file.toml"]`
 (relative to the including file, resolved by `ConfigFile::load`). Their
 profiles' channels, repeaters and lockouts add to the same-named profile;
 a setting such as `span` may come from only one of the files. `rainier.toml`
-uses it for `rainier-custom.toml`, the hand-kept entries that survive a
-regeneration of the generated repeater lists.
+uses it for `rainier-heard.toml`, the repeaters identified from recordings, and
+`rainier-custom.toml`, other hand-kept entries. Both survive a regeneration of
+the generated repeater lists.
+
+### The channel list
+
+The channels, repeaters and lockout ranges in a config file are where `serve`
+starts from. The first time it runs with a profile it copies them into
+`<out>/settings.sqlite`, and from then on it uses that list, which people edit
+on the Channels page, and ignores the file's (it says so at startup). The
+band's settings (`span`, `spacing`, `bandwidth`, `segments`,
+`overload_sources` and the like) still come from the file every time.
+
+To bring later edits of a file in, such as a regenerated repeater list, load
+it on the Channels page, which shows what it would change first and needs no
+restart, or run `scanner config import <file> <recordings folder>` and restart
+the scanner. `--mode add` only adds what is on frequencies the list lacks,
+`update` (the default) also replaces entries the file has another version of,
+but keeps their notes if the file has none, and `replace` makes the list the
+file's. `scanner config export`, or Download on the page, writes the list as a
+config file. `scanner run` has no database and uses the file as it is.
+
+An entry is the config file's own struct (`scanner_core::channels::Entry`),
+kept as JSON, so a field added to `ChannelEntry` or `RepeaterEntry` needs no
+migration, only a place in the form (`entryForm` in `11-channels.js`) and, if
+it changes nothing about what is recorded, in `clear_labels`. An edit reaches
+the running scanner as `Control::Plan`: `Scanner::replan` leaves alone the
+channels, and the recordings being made on them, that the edit doesn't touch.
+
+What happens to a signal on a channel is up to five settings of its entry, in
+this order: `locked_out` (never opened), `priority` (opened even over the
+limit), `record` (false only plays it live), `transcribe` (speech to text
+of each recording, see `transcribe.rs`; switching it on takes
+`transcripts.request` too) and `decode` (false keeps its recordings from the
+offline decoder). The Lock out and Priority buttons override the
+first two; changing them in the form saves them to the entry and takes the
+override off.
 
 `overload_sources` (a profile list of `freq` and optional `name`) names
 transmitters close enough to overload the radio, such as a repeater on the
@@ -265,7 +308,7 @@ there, for when no new one waits, and `--once` ends when nothing does.
   picture's file when someone first looks at it. Each site decodes its own.
 
 FM audio is recorded up to 3.4 kHz (8 kHz sample rate). A channel or repeater
-with `wide_audio = true` in the config file is recorded up to 6.8 kHz (16 kHz
+with `wide_audio = true` (Wide audio in its form) is recorded up to 6.8 kHz (16 kHz
 sample rate), which data modes that fill the channel need, such as VARA FM
 wide. Its files are twice the size.
 
@@ -418,13 +461,27 @@ load can only use what earlier files declare.
 
 A tab shows only to those with its permission.
 
-With `channels.edit`, the Channels page can lock out a channel, unlock it, or
+The Channels page has a page for each frequency, with its notes, comments and
+history. What someone may do there:
+
+- `channels.comment`: comment on any frequency, and delete their own.
+- `channels.label`: names, callsigns, tones and notes, also on a frequency
+  nobody has listed. It changes nothing about what is recorded.
+- `channels.edit`: everything else, such as adding and removing channels,
+  their mode and bandwidth, loading a list, and deleting anyone's comment.
+
+Only the admins group has the first two to begin with; add them to other
+groups on the Admin page. An edit renames the recordings already made on that
+frequency, is refused if someone else changed the entry meanwhile, and can be
+undone from the history. The routes are at the top of `crates/web/src/lib.rs`.
+
+With `channels.edit`, the Channels page can also lock out a channel, unlock it, or
 make it a priority channel. A lockout stops decoding and recording for
 everyone, so Lock out asks to be clicked twice; the Live page has no Lock out
 button (its Mute only silences a channel in your own tab), but a row's
 channel name links to that channel on the Channels page. Changes take effect at once: a recording on a
 channel that gets locked out ends there. They are saved in
-`<out>/settings.sqlite` and override the config file until you press Reset
+`<out>/settings.sqlite` and override the channel list until you press Reset
 (`DELETE /api/v1/channels/{freq_hz}/override`). A lockout on a frequency
 that isn't a watched channel, such as an off-grid signal or a birdie that a
 grid slot retunes onto, covers ±5 kHz. Every change goes in the audit log

@@ -9,15 +9,16 @@
 //! [`Slot`]s the detector watches: explicitly listed channels first, then
 //! repeater outputs and inputs, then a fallback grid for anything unlisted.
 
+use crate::channels::Lists;
 use crate::tone::Tone;
 use crate::units::Hz;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Demodulation mode of a channel slot (PLAN.md 3.8). Only `Nbfm` is
 /// implemented today; the others parse so channel lists can be written ahead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     #[default]
@@ -95,7 +96,7 @@ pub const FT8_BANDWIDTH: f64 = 3000.0;
 /// Lowest audio frequency an FT8 channel passes.
 pub const FT8_LOW_HZ: f64 = 100.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub start: Hz,
@@ -115,87 +116,158 @@ impl Span {
 }
 
 /// An explicitly listed channel; unset fields fall back to the profile.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelEntry {
     pub freq: Hz,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deviation: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub priority: bool,
+    /// Never opened: not decoded, played or recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked_out: bool,
+    /// False only plays it live. Defaults to true.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<bool>,
+    /// Have every recording on it transcribed (speech to text), which costs
+    /// money.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub transcribe: bool,
     /// Record FM audio up to about 6.8 kHz instead of 3.4 (see
     /// [`Slot::wide_audio`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wide_audio: Option<bool>,
     /// False keeps the channel's recordings out of the decode queue (see
     /// [`Slot::decode`]). Defaults to true.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub decode: Option<bool>,
     /// CTCSS tone in Hz the channel is known to use, informational for now
     /// (compare with the tone tagged on each recording).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<f64>,
+    /// What is known about who or what uses it, shown on the Channels page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 /// A repeater pair: creates an output slot and, if `monitor_input`, an input
 /// slot at `output + offset`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepeaterEntry {
     pub name: String,
     pub output: Hz,
     pub offset: Hz,
-    /// CTCSS tone in Hz, informational (a recording keeps the tone it
-    /// carried); see `sites` for outputs shared by several repeaters.
+    /// CTCSS tone in Hz. A recording with another one is not this
+    /// repeater's; see `sites` for outputs shared by several.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<f64>,
-    /// DCS code (octal, `"023"`), informational like `tone`.
+    /// DCS code (octal, `"023"`), used like `tone`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dcs: Option<String>,
     /// For an output shared by several repeaters (frequency reuse, or a
     /// linked system whose sites use different tones): each repeater with
     /// its tone. A recording on the slot whose tone matches one site's is
-    /// named after that site; with no tone, or one no site lists, it keeps
-    /// the entry's `name`.
-    #[serde(default)]
+    /// named after that site; the slot itself, and a recording with no tone,
+    /// is named after the first. A tone no site lists names nobody.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<RepeaterSite>,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub monitor_input: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deviation: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub priority: bool,
-    /// Defaults to true. Importers set false for digital-only repeaters
-    /// until their decoder exists.
+    /// See [`ChannelEntry::locked_out`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked_out: bool,
+    /// See [`ChannelEntry::record`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<bool>,
+    /// See [`ChannelEntry::transcribe`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub transcribe: bool,
     /// As for a channel (see [`ChannelEntry::wide_audio`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wide_audio: Option<bool>,
     /// As for a channel (see [`ChannelEntry::decode`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub decode: Option<bool>,
     /// Informational fields carried through from coordinator lists.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<String>,
+    /// What else is known about it, shown on the Channels page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+impl RepeaterEntry {
+    /// Why its tones or sites make no sense, if they don't.
+    pub fn check(&self) -> Result<(), String> {
+        let bad = |msg: String| format!("repeater {:?}: {msg}", self.name);
+        if let Some(d) = &self.dcs {
+            parse_dcs(d).map_err(bad)?;
+        }
+        if self.sites.len() == 1 {
+            return Err(bad(
+                "`sites` lists one site; put its tone on the entry".into()
+            ));
+        }
+        if !self.sites.is_empty() && (self.tone.is_some() || self.dcs.is_some()) {
+            return Err(bad("with `sites`, give each site its tone instead".into()));
+        }
+        for site in &self.sites {
+            if site.label().is_none() {
+                return Err(bad("a site needs a `name`, `call` or `location`".into()));
+            }
+            site.tone().map_err(bad)?;
+            site.tone_out().map_err(bad)?;
+        }
+        Ok(())
+    }
 }
 
 /// One of the repeaters sharing an output (see [`RepeaterEntry::sites`]).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepeaterSite {
     /// Defaults to `call location`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
     /// CTCSS tone in Hz: the access tone stations send on the input, and
     /// the output's too unless `tone_out`/`dcs_out` says otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<f64>,
     /// DCS code (octal, `"023"`); either polarity matches.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dcs: Option<String>,
     /// The CTCSS tone the repeater itself transmits on its output, where
     /// it differs from the access tone.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tone_out: Option<f64>,
     /// The DCS code it transmits, where it differs from the access code.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dcs_out: Option<String>,
 }
 
@@ -253,12 +325,14 @@ fn parse_dcs(text: &str) -> Result<Tone, String> {
 }
 
 /// A frequency or range whose slots stay on the spectrum but are not recorded.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LockoutEntry {
     pub start: Hz,
     /// If absent, the lockout covers the single channel at `start`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
@@ -269,10 +343,11 @@ pub struct LockoutEntry {
 /// recordings (see `DetectorParams::overload_sources`). Its own channel is
 /// still recorded: a listed channel or repeater output at `freq` is used,
 /// otherwise one is added.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverloadSourceEntry {
     pub freq: Hz,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
@@ -280,7 +355,7 @@ pub struct OverloadSourceEntry {
 /// 2 m. Fallback grid slots inside it use its mode, bandwidth and spacing
 /// instead of the profile's, and listed channels inside it default to its
 /// mode and bandwidth.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SegmentEntry {
     pub start: Hz,
@@ -288,10 +363,13 @@ pub struct SegmentEntry {
     pub mode: Mode,
     /// Grid spacing inside the segment; defaults to the bandwidth, so the
     /// windows tile it edge to edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub spacing: Option<Hz>,
     /// Channel bandwidth; defaults to the mode's (2.7 kHz for SSB), else
     /// the profile's.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
@@ -307,46 +385,65 @@ fn default_true() -> bool {
     true
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
 /// A profile exactly as written in the file, before inheritance.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawProfile {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inherit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<Span>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub spacing: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deviation: Option<Hz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deemphasis: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
     /// Add fallback grid slots between listed channels (default true).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub grid: Option<bool>,
     /// Also put grid slots on every multiple of this step (e.g. 10 kHz for
     /// 2 m simplex, which sits on 10 and 20 kHz steps off the 25 kHz grid).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub simplex_spacing: Option<Hz>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<ChannelEntry>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repeaters: Vec<RepeaterEntry>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lockouts: Vec<LockoutEntry>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<SegmentEntry>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overload_sources: Vec<OverloadSourceEntry>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
     /// Other config files merged into this one by [`ConfigFile::load`],
     /// relative to this file. A profile in an included file adds its
     /// channels, repeaters and lockouts to the same-named profile here, and
     /// may set a setting only where this file leaves it out.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, RawProfile>,
 }
 
@@ -464,6 +561,38 @@ impl ConfigFile {
 
     /// Resolve `name`, applying its `inherit` chain.
     pub fn profile(&self, name: &str) -> Result<Profile, ConfigError> {
+        Profile::from_raw(name, self.merged(name)?)
+    }
+
+    /// The profile of this file to load into the list of `name`: the one
+    /// called that, else the only one.
+    pub fn profile_for(&self, name: &str) -> Result<&str, String> {
+        if let Some((own, _)) = self.profiles.get_key_value(name) {
+            return Ok(own);
+        }
+        let names: Vec<&str> = self.profiles.keys().map(|k| k.as_str()).collect();
+        match names[..] {
+            [one] => Ok(one),
+            [] => Err("the file has no [profiles.…] in it".into()),
+            _ => Err(format!(
+                "the file has no profile {name:?}, but {}",
+                names.join(", ")
+            )),
+        }
+    }
+
+    /// The channels, repeaters and lockouts of `name` and what it inherits.
+    /// The profile need not be complete: a file may hold only these.
+    pub fn lists(&self, name: &str) -> Result<Lists, ConfigError> {
+        let r = self.merged(name)?;
+        Ok(Lists {
+            channels: r.channels,
+            repeaters: r.repeaters,
+            lockouts: r.lockouts,
+        })
+    }
+
+    fn merged(&self, name: &str) -> Result<RawProfile, ConfigError> {
         let mut chain = Vec::new();
         let mut cur = name.to_string();
         loop {
@@ -507,7 +636,7 @@ impl ConfigFile {
                 .overload_sources
                 .extend(r.overload_sources.iter().cloned());
         }
-        Profile::from_raw(name, merged)
+        Ok(merged)
     }
 }
 
@@ -533,6 +662,51 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Its channels, repeaters and lockouts.
+    pub fn lists(&self) -> Lists {
+        Lists {
+            channels: self.channels.clone(),
+            repeaters: self.repeaters.clone(),
+            lockouts: self.lockouts.clone(),
+        }
+    }
+
+    /// This profile with other channels, repeaters and lockouts.
+    pub fn with_lists(&self, l: Lists) -> Profile {
+        Profile {
+            channels: l.channels,
+            repeaters: l.repeaters,
+            lockouts: l.lockouts,
+            ..self.clone()
+        }
+    }
+
+    /// The profile as a config file that gives it back.
+    pub fn to_config(&self) -> ConfigFile {
+        let raw = RawProfile {
+            inherit: None,
+            span: Some(self.span),
+            spacing: self.spacing,
+            offset: Some(self.offset).filter(|o| o.0 != 0.0),
+            bandwidth: Some(self.bandwidth),
+            deviation: Some(self.deviation),
+            audio_rate: Some(self.audio_rate),
+            deemphasis: Some(self.deemphasis),
+            mode: Some(self.mode),
+            grid: Some(self.grid),
+            simplex_spacing: self.simplex_spacing,
+            channels: self.channels.clone(),
+            repeaters: self.repeaters.clone(),
+            lockouts: self.lockouts.clone(),
+            segments: self.segments.clone(),
+            overload_sources: self.overload_sources.clone(),
+        };
+        ConfigFile {
+            include: Vec::new(),
+            profiles: [(self.name.clone(), raw)].into(),
+        }
+    }
+
     fn from_raw(name: &str, r: RawProfile) -> Result<Self, ConfigError> {
         let missing = |field| ConfigError::Missing {
             profile: name.to_string(),
@@ -587,25 +761,7 @@ impl Profile {
             }
         }
         for rep in &r.repeaters {
-            let bad = |msg: String| invalid(format!("repeater {:?}: {msg}", rep.name));
-            if let Some(d) = &rep.dcs {
-                parse_dcs(d).map_err(bad)?;
-            }
-            if rep.sites.len() == 1 {
-                return Err(bad(
-                    "`sites` lists one site; put its tone on the entry".into()
-                ));
-            }
-            if !rep.sites.is_empty() && (rep.tone.is_some() || rep.dcs.is_some()) {
-                return Err(bad("with `sites`, give each site its tone instead".into()));
-            }
-            for site in &rep.sites {
-                if site.label().is_none() {
-                    return Err(bad("a site needs a `name`, `call` or `location`".into()));
-                }
-                site.tone().map_err(bad)?;
-                site.tone_out().map_err(bad)?;
-            }
+            rep.check().map_err(invalid)?;
         }
         Ok(Profile {
             name: name.to_string(),
@@ -661,7 +817,9 @@ impl Profile {
             deviation: self.deviation.0,
             mode,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             wide_audio: false,
             decode: true,
             name: None,
@@ -708,7 +866,9 @@ impl Profile {
                     deviation: c.deviation.unwrap_or(self.deviation).0,
                     mode,
                     priority: c.priority,
+                    locked_out: c.locked_out,
                     record: c.record.unwrap_or(true),
+                    transcribe: c.transcribe,
                     wide_audio: c.wide_audio.unwrap_or(false),
                     decode: c.decode.unwrap_or(true),
                     name: c.name.clone(),
@@ -720,6 +880,18 @@ impl Profile {
             );
         }
         for r in &self.repeaters {
+            // One with its output to itself is a site too, if its tone is
+            // known: another tone there is another repeater's.
+            let alone = [RepeaterSite {
+                name: Some(r.name.clone()),
+                tone: r.tone,
+                dcs: r.dcs.clone(),
+                ..Default::default()
+            }];
+            let sharing = match &r.sites[..] {
+                [] if r.tone.is_some() || r.dcs.is_some() => &alone[..],
+                sites => sites,
+            };
             // Repeaters are FM-family: a segment's mode is not theirs.
             let mode = r.mode.unwrap_or(self.mode);
             let bandwidth = r
@@ -733,18 +905,22 @@ impl Profile {
                 deviation: r.deviation.unwrap_or(self.deviation).0,
                 mode,
                 priority: r.priority,
+                locked_out: r.locked_out,
                 record: r.record.unwrap_or(true),
+                transcribe: r.transcribe,
+                name: sharing
+                    .first()
+                    .and_then(RepeaterSite::label)
+                    .or_else(|| Some(r.name.clone())),
                 wide_audio: r.wide_audio.unwrap_or(false),
                 decode: r.decode.unwrap_or(true),
-                name: Some(r.name.clone()),
                 origin: SlotOrigin::RepeaterOutput,
                 pair: r.monitor_input.then_some(r.output.0 + r.offset.0),
-                sites: r
-                    .sites
+                sites: sharing
                     .iter()
                     .map(|s| SlotSite {
-                        name: s.label().expect("validated"),
-                        tone: s.tone_out().expect("validated"),
+                        name: s.label().unwrap_or_default(),
+                        tone: s.tone_out().unwrap_or_default(),
                     })
                     .collect(),
             };
@@ -754,12 +930,11 @@ impl Profile {
                     freq: r.output.0 + r.offset.0,
                     origin: SlotOrigin::RepeaterInput,
                     pair: Some(r.output.0),
-                    sites: r
-                        .sites
+                    sites: sharing
                         .iter()
                         .map(|s| SlotSite {
-                            name: s.label().expect("validated"),
-                            tone: s.tone().expect("validated"),
+                            name: s.label().unwrap_or_default(),
+                            tone: s.tone().unwrap_or_default(),
                         })
                         .collect(),
                     ..base.clone()
@@ -791,7 +966,9 @@ impl Profile {
                     deviation: self.deviation.0,
                     mode,
                     priority: false,
+                    locked_out: false,
                     record: true,
+                    transcribe: false,
                     wide_audio: false,
                     decode: true,
                     name: o.name.clone(),
@@ -877,7 +1054,7 @@ impl Profile {
                     None => (s.freq - l.start.0).abs() <= s.bandwidth / 2.0,
                 };
                 if hit {
-                    s.record = false;
+                    s.locked_out = true;
                 }
             }
         }
@@ -918,8 +1095,12 @@ pub struct Slot {
     pub deviation: f64,
     pub mode: Mode,
     pub priority: bool,
-    /// False for locked-out slots: shown on the spectrum, never recorded.
+    /// Shown on the spectrum, but never opened.
+    pub locked_out: bool,
+    /// False only plays it live.
     pub record: bool,
+    /// Have its recordings transcribed.
+    pub transcribe: bool,
     /// FM audio is recorded at [`WIDE_AUDIO_RATE`], for data modes that use
     /// more than the voice band (VARA FM wide). It takes twice the space.
     pub wide_audio: bool,
@@ -931,9 +1112,9 @@ pub struct Slot {
     /// For a repeater with its input monitored too: the other half's
     /// frequency (the input for an output slot, and the reverse).
     pub pair: Option<f64>,
-    /// For a repeater output shared by several repeaters (and its input):
-    /// each one with its tone, to tell recordings apart by the tone heard.
-    /// Empty otherwise.
+    /// For a repeater output (and its input): each repeater on it with its
+    /// tone, to tell recordings apart by the tone heard. Empty for one
+    /// repeater alone whose tone isn't known, and for other channels.
     pub sites: Vec<SlotSite>,
 }
 
@@ -946,10 +1127,15 @@ pub struct SlotSite {
 
 /// Whether a heard tone is the one a site lists: CTCSS within 1 Hz (the
 /// closest standard tones are 2.5 Hz apart), DCS by code in either polarity.
+/// Recordings from before 2026-12-29 can have 118.8 Hz tagged as D074 or
+/// D174 (see [`crate::tone::ToneDetector::detect`]).
 fn tone_matches(heard: &Tone, listed: &Tone) -> bool {
     match (heard, listed) {
         (Tone::Ctcss(a), Tone::Ctcss(b)) => (a - b).abs() < 1.0,
         (Tone::Dcs { code: a, .. }, Tone::Dcs { code: b, .. }) => a == b,
+        (Tone::Dcs { code, .. }, Tone::Ctcss(b)) => {
+            matches!(code, 0o074 | 0o174) && (b - 118.8).abs() < 1.0
+        }
         _ => false,
     }
 }
@@ -975,26 +1161,41 @@ impl Slot {
         }
     }
 
-    /// The channel name for a transmission on this slot that carried
-    /// `tone`. On a slot shared by several repeaters, the sites whose tone
-    /// matches (usually one; several when linked sites share a tone);
-    /// with no tone heard, or one no site lists, the slot's own name,
-    /// which names them all.
-    pub fn name_for(&self, tone: Option<&Tone>) -> Option<String> {
-        let matched: Vec<&str> = match tone {
-            Some(t) => self
-                .sites
-                .iter()
-                .filter(|s| s.tone.as_ref().is_some_and(|l| tone_matches(t, l)))
-                .map(|s| s.name.as_str())
-                .collect(),
-            None => Vec::new(),
+    /// Whether a transmission on this slot could go on as one on `other`:
+    /// the same frequency, received the same way. Names, flags and the
+    /// repeater's other half may differ.
+    pub fn same_channel(&self, other: &Slot) -> bool {
+        let radio = |s: &Slot| Slot {
+            freq: 0.0,
+            priority: false,
+            locked_out: false,
+            record: true,
+            transcribe: false,
+            decode: true,
+            name: None,
+            pair: None,
+            sites: Vec::new(),
+            ..s.clone()
         };
-        if matched.is_empty() || matched.len() == self.sites.len() {
-            self.name.clone()
-        } else {
-            Some(matched.join(" / "))
-        }
+        same_freq(self.freq, other.freq) && radio(self) == radio(other)
+    }
+
+    /// The channel name for a transmission on this slot that carried
+    /// `tone`: the first repeater whose tone it is, or failing that the
+    /// first whose tone isn't known. `None` where every repeater here has
+    /// another tone: it is one the list doesn't have. With no tone heard
+    /// (a repeater may identify without its tone), the slot's own name,
+    /// which is its first repeater's.
+    pub fn name_for(&self, tone: Option<&Tone>) -> Option<String> {
+        let Some(heard) = tone.filter(|_| !self.sites.is_empty()) else {
+            return self.name.clone();
+        };
+        let matches = |s: &&SlotSite| s.tone.as_ref().is_some_and(|t| tone_matches(heard, t));
+        self.sites
+            .iter()
+            .find(matches)
+            .or_else(|| self.sites.iter().find(|s| s.tone.is_none()))
+            .map(|s| s.name.clone())
     }
 
     pub fn label(&self) -> String {
@@ -1237,9 +1438,9 @@ deviation = "2.5 kHz"
     #[test]
     fn lockout_range_disables_recording() {
         let p = plan("2m-25k");
-        assert!(!slot_at(&p, 144.1e6).record);
-        assert!(!slot_at(&p, 144.3e6).record);
-        assert!(slot_at(&p, 144.325e6).record);
+        assert!(slot_at(&p, 144.1e6).locked_out);
+        assert!(slot_at(&p, 144.3e6).locked_out);
+        assert!(!slot_at(&p, 144.325e6).locked_out);
     }
 
     #[test]
@@ -1325,6 +1526,16 @@ offset = "600 kHz"
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_file_is_loaded_from_its_profile_of_that_name_or_its_only_one() {
+        let two = ConfigFile::parse("[profiles.a]\n[profiles.b]\n").unwrap();
+        assert_eq!(two.profile_for("b"), Ok("b"));
+        assert!(two.profile_for("c").is_err());
+        let one = ConfigFile::parse("[profiles.a]\n").unwrap();
+        assert_eq!(one.profile_for("c"), Ok("a"));
+        assert!(ConfigFile::default().profile_for("c").is_err());
     }
 
     #[test]
@@ -1428,7 +1639,7 @@ sites = [
             .unwrap()
             .channel_plan();
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
-        let all = Some("NM7R / W7LT Meglar Mtn, WA / Portland, OR".to_string());
+        let first = Some("NM7R Meglar Mtn, WA".to_string());
         // The input slot (users keying up with the tone) resolves the same way.
         for f in [147.18e6, 147.78e6] {
             let s = slot_at(&p, f);
@@ -1442,11 +1653,8 @@ sites = [
                 name(Some(Tone::Ctcss(82.5))).as_deref(),
                 Some("NM7R Meglar Mtn, WA")
             );
-            // Linked sites sharing a tone stay together.
-            assert_eq!(
-                name(Some(Tone::Ctcss(100.0))).as_deref(),
-                Some("Linked A / Linked B")
-            );
+            // Of linked sites sharing a tone, the first.
+            assert_eq!(name(Some(Tone::Ctcss(100.0))).as_deref(), Some("Linked A"));
             // Either DCS polarity.
             let d = |inverted| {
                 Some(Tone::Dcs {
@@ -1456,16 +1664,23 @@ sites = [
             };
             assert_eq!(name(d(true)).as_deref(), Some("Digital"));
             assert_eq!(name(d(false)).as_deref(), Some("Digital"));
-            // No tone, or one nobody lists: still every candidate.
-            assert_eq!(name(None), all);
-            assert_eq!(name(Some(Tone::Ctcss(123.0))), all);
-            assert_eq!(
-                name(Some(Tone::Dcs {
+            // No tone: the first.
+            assert_eq!(name(None), first);
+            // One nobody lists: the one whose tone isn't known, if any,
+            // else a repeater the list doesn't have.
+            let mut known = s.clone();
+            known.sites.retain(|s| s.tone.is_some());
+            for t in [
+                Tone::Ctcss(123.0),
+                Tone::Dcs {
                     code: 0o754,
-                    inverted: false
-                })),
-                all
-            );
+                    inverted: false,
+                },
+            ] {
+                assert_eq!(s.name_for(Some(&t)).as_deref(), Some("Unknown"));
+                assert_eq!(known.name_for(Some(&t)), None);
+            }
+            assert_eq!(known.name_for(None), first);
         }
         // A site's own output tone is what the output carries; the input
         // carries the access tone.
@@ -1473,15 +1688,38 @@ sites = [
         let inp = slot_at(&p, 147.78e6);
         let named = |s: &Slot, f: f32| s.name_for(Some(&Tone::Ctcss(f)));
         assert_eq!(named(out, 156.7).as_deref(), Some("Out differs"));
-        assert_eq!(named(out, 88.5), all);
+        assert_eq!(named(out, 88.5).as_deref(), Some("Unknown"));
         assert_eq!(named(inp, 88.5).as_deref(), Some("Out differs"));
-        assert_eq!(named(inp, 156.7), all);
+        assert_eq!(named(inp, 156.7).as_deref(), Some("Unknown"));
         // A slot with no sites is just its name.
         let plain = Slot {
             sites: Vec::new(),
             ..slot_at(&p, 147.18e6).clone()
         };
-        assert_eq!(plain.name_for(Some(&Tone::Ctcss(103.5))), all);
+        assert_eq!(plain.name_for(Some(&Tone::Ctcss(103.5))), first);
+    }
+
+    #[test]
+    fn another_tone_on_a_lone_repeater_is_not_its_own() {
+        let one = |tone: &str| {
+            let text = format!(
+                "{}name = \"W7BU\"\noutput = \"145.45 MHz\"\noffset = \"-600 kHz\"\n{tone}",
+                SHARED.split("name = ").next().unwrap()
+            );
+            let p = ConfigFile::parse(&text).unwrap().profile("p").unwrap();
+            slot_at(&p.channel_plan(), 145.45e6).clone()
+        };
+        let named = |s: &Slot, t: &str| s.name_for(Tone::parse(t).as_ref());
+        let w7bu = Some("W7BU".to_string());
+        let s = one("tone = 118.8");
+        assert_eq!(named(&s, "118.8"), w7bu);
+        assert_eq!(named(&s, "110.9"), None);
+        assert_eq!(s.name_for(None), w7bu);
+        // How 118.8 Hz was sometimes tagged.
+        assert_eq!(named(&s, "D174N"), w7bu);
+        assert_eq!(named(&s, "D023N"), None);
+        // Nobody knows its tone: it may be this one.
+        assert_eq!(named(&one(""), "110.9"), w7bu);
     }
 
     #[test]

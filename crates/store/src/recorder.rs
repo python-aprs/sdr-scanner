@@ -286,6 +286,8 @@ impl Recorder {
 
     pub fn handle(&mut self, o: Output) -> Result<(), RecorderError> {
         match o {
+            // Only played live: what comes after for its id finds nothing.
+            Output::Open(start) if !start.slot.record => {}
             Output::Open(start) => {
                 let mut rel = relative_path(&start);
                 // Two slots can start in the same millisecond on the same
@@ -359,6 +361,12 @@ impl Recorder {
                         o.opus = None;
                         self.opus_failed(&orel, e);
                     }
+                }
+            }
+            Output::Relabel { id, slot } => {
+                if let Some(o) = self.open.get_mut(&id) {
+                    self.index.set_channel(o.row, slot.name.as_deref())?;
+                    o.start.slot = slot;
                 }
             }
             Output::Packet(p) => {
@@ -521,7 +529,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             wide_audio: false,
             decode: true,
             name: Some("NM7R / W7LT".into()),
@@ -542,6 +552,7 @@ mod tests {
             (1, Some(Tone::Ctcss(103.5))),
             (2, None),
             (3, Some(Tone::Ctcss(82.5))),
+            (4, Some(Tone::Ctcss(100.0))),
         ] {
             r.handle(Output::Open(TxStart {
                 id,
@@ -570,7 +581,11 @@ mod tests {
         let mut rows = r.index().recent(5).unwrap();
         rows.sort_by_key(|r| r.start_ns);
         let names: Vec<_> = rows.iter().map(|r| r.channel.as_deref()).collect();
-        assert_eq!(names, [Some("W7LT"), Some("NM7R / W7LT"), Some("NM7R")]);
+        // The last is a repeater the list doesn't have.
+        assert_eq!(
+            names,
+            [Some("W7LT"), Some("NM7R / W7LT"), Some("NM7R"), None]
+        );
     }
 
     #[test]
@@ -585,7 +600,9 @@ mod tests {
                 deviation: 5e3,
                 mode: Mode::Nbfm,
                 priority: false,
+                locked_out: false,
                 record: true,
+                transcribe: false,
                 wide_audio: false,
                 decode: true,
                 name: None,
@@ -630,7 +647,9 @@ mod tests {
                     deviation: 5e3,
                     mode: Mode::Nbfm,
                     priority: false,
+                    locked_out: false,
                     record: true,
+                    transcribe: false,
                     wide_audio: false,
                     decode,
                     name: None,
@@ -685,7 +704,9 @@ mod tests {
                 deviation: 5e3,
                 mode: Mode::Nbfm,
                 priority: true,
+                locked_out: false,
                 record: true,
+                transcribe: false,
                 wide_audio: false,
                 decode: true,
                 name: Some("Calling".into()),
@@ -743,6 +764,16 @@ mod tests {
 
         // A discarded recording leaves no files and no row.
         let mut start = start;
+        start.id = 9;
+        // One on a channel that only plays live leaves none either.
+        start.slot.record = false;
+        r.handle(Output::Open(start.clone())).unwrap();
+        r.handle(Output::Audio {
+            id: 9,
+            samples: vec![0.1; 8000],
+        })
+        .unwrap();
+        start.slot.record = true;
         start.id = 8;
         start.start_time += Duration::from_secs(60);
         r.handle(Output::Open(start)).unwrap();
@@ -776,7 +807,9 @@ mod tests {
                 deviation: 0.0,
                 mode: Mode::Dmr,
                 priority: false,
+                locked_out: false,
                 record: true,
+                transcribe: false,
                 wide_audio: false,
                 decode: true,
                 name: Some("DMR simplex".into()),
@@ -857,7 +890,9 @@ mod tests {
             deviation: 5e3,
             mode: Mode::Nbfm,
             priority: false,
+            locked_out: false,
             record: true,
+            transcribe: false,
             wide_audio: false,
             decode: true,
             name: None,

@@ -36,6 +36,7 @@ use axum::response::{IntoResponse, Response};
 use scanner_store::Stored;
 use scanner_store::index::PacketRow;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -64,9 +65,13 @@ pub struct ChannelInfo {
     pub mode: String,
     pub bandwidth_hz: f64,
     pub priority: bool,
-    /// Shown on the spectrum but never recorded.
+    /// Shown on the spectrum but never opened.
     pub locked_out: bool,
-    /// Recorded with wide audio (`wide_audio` in the config file).
+    /// False if it is only played live.
+    pub record: bool,
+    /// Each recording is transcribed.
+    pub transcribe: bool,
+    /// Recorded with wide audio (`wide_audio` of its entry).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wide_audio: bool,
     /// Its recordings are left out of the decode queue (`decode = false` in
@@ -76,7 +81,7 @@ pub struct ChannelInfo {
     /// For a repeater, the frequency of its other half (input or output)
     /// when that is watched too.
     pub pair_hz: Option<f64>,
-    /// Lockout or priority differs from the config file because of an edit
+    /// Lockout or priority differs from the channel list because of an edit
     /// (undo with `DELETE /api/v1/channels/{freq_hz}/override`).
     pub overridden: bool,
     /// Locked out automatically as a steady carrier, until an admin
@@ -306,6 +311,7 @@ async fn run(
                         let snap = s.status.read().map(|g| g.clone()).unwrap_or_default();
                         let mut v = serde_json::to_value(&snap).unwrap_or_default();
                         v["type"] = "status".into();
+                        v["channels_rev"] = s.channels_rev.load(Relaxed).into();
                         v["budget"] = serde_json::to_value(level).unwrap_or_default();
                         v
                     } else {

@@ -1,6 +1,8 @@
-//! Live status, the channel list and channel overrides.
+//! Live status, the watched channels, and lockouts and priorities set with
+//! one click. Editing the channel list itself is in [`crate::channel_list`].
 
 use super::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -9,7 +11,10 @@ pub(crate) struct ChannelEdit {
     priority: Option<bool>,
 }
 
-pub(crate) fn settings_err(_: scanner_store::settings::SettingsError) -> ApiError {
+pub(crate) fn settings_err(e: scanner_store::settings::SettingsError) -> ApiError {
+    if let scanner_store::settings::SettingsError::Conflict(_) = e {
+        return ApiError(StatusCode::CONFLICT, e.to_string().into());
+    }
     ApiError(
         StatusCode::INTERNAL_SERVER_ERROR,
         "settings database error".into(),
@@ -17,7 +22,7 @@ pub(crate) fn settings_err(_: scanner_store::settings::SettingsError) -> ApiErro
 }
 
 impl AppState {
-    fn settings(&self) -> Result<Arc<Settings>, ApiError> {
+    pub(crate) fn settings(&self) -> Result<Arc<Settings>, ApiError> {
         self.settings.clone().ok_or(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "channel settings can't be changed on this scanner".into(),
@@ -28,17 +33,30 @@ impl AppState {
     /// applied it (so the next channel list reflects the change).
     async fn apply_overrides(&self, settings: Arc<Settings>) -> Result<(), ApiError> {
         let list = blocking(move || settings.overrides().map_err(settings_err)).await?;
+        self.tell_scanner(|done| Control::Overrides { list, done })
+            .await
+    }
+
+    /// Send the DSP thread a command and wait until it has done it.
+    pub(crate) async fn tell_scanner(
+        &self,
+        command: impl FnOnce(tokio::sync::oneshot::Sender<()>) -> Control,
+    ) -> Result<(), ApiError> {
+        self.channels_rev.fetch_add(1, Relaxed);
         let Some(tx) = &self.control else {
             return Ok(());
         };
         let (done, rx) = tokio::sync::oneshot::channel();
-        tx.send(Control::Overrides { list, done }).map_err(|_| {
+        tx.send(command(done)).map_err(|_| {
             ApiError(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the scanner has stopped".into(),
             )
         })?;
-        match tokio::time::timeout(std::time::Duration::from_secs(3), rx).await {
+        let r = tokio::time::timeout(std::time::Duration::from_secs(3), rx).await;
+        // Whoever fetched the channels while this was going on has old ones.
+        self.channels_rev.fetch_add(1, Relaxed);
+        match r {
             Ok(Ok(())) => Ok(()),
             _ => Err(ApiError(
                 StatusCode::SERVICE_UNAVAILABLE,

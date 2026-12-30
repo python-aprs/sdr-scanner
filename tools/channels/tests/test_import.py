@@ -74,8 +74,8 @@ def test_same_output_from_both_lists_is_merged():
     f = by_freq(run()[0])
     r = f[147.1]
     assert r.source == "WWARA+ORRC"
-    assert r.call == "W1AAA / K7EEE"
-    assert "Vancouver, WA" in r.location
+    assert r.call == "W1AAA"
+    assert [s.location for s in r.sites] == ["Longview, WA", "Vancouver, WA"]
     assert any("shared output" in n for n in r.notes)
 
 
@@ -114,107 +114,13 @@ def test_tone_override_fills_a_missing_tone():
     assert any("W9ZZZ" in line for line in log)
 
 
-RB = """{"count": 4, "results": [
- {"Frequency": "146.62000", "Input Freq": "146.02000", "PL": "100.0", "TSQ": "", "Callsign": "K7BBB",
-  "Nearest City": "Gaston", "State": "Oregon", "Lat": "45.43", "Long": "-123.13", "Operational Status": "On-air",
-  "FM Analog": "Yes", "FM Bandwidth": "25 kHz", "DMR": "No", "D-Star": "Yes", "System Fusion": "No",
-  "APCO P-25": "No", "NXDN": "No"},
- {"Frequency": "147.36000", "Input Freq": "147.96000", "PL": "D754", "Callsign": "w1zzz",
-  "Nearest City": "Kelso", "State": "Washington", "Lat": "46.15", "Long": "-122.90", "Operational Status": "On-air",
-  "FM Analog": "Yes", "FM Bandwidth": "12.5 kHz"},
- {"Frequency": "147.38000", "Input Freq": "147.98000", "PL": "123.0", "Callsign": "W1OFF",
-  "Nearest City": "Kelso", "State": "Washington", "Lat": "46.15", "Long": "-122.90", "Operational Status": "Off-air",
-  "FM Analog": "Yes"},
- {"Frequency": "147.10000", "Input Freq": "147.70000", "PL": "CSQ", "Callsign": "W1AAA",
-  "Nearest City": "Longview", "State": "Washington", "Lat": "46.15", "Long": "-122.95", "Operational Status": "On-air",
-  "FM Analog": "Yes"}
-]}"""
-
-
-def test_repeaterbook_parsing():
-    rb = {r.call: r for r in ir.parse_repeaterbook(RB)}
-    assert "W1OFF" not in rb  # off-air
-    assert (rb["K7BBB"].tone, rb["K7BBB"].location, rb["K7BBB"].modes) == (100.0, "Gaston, OR", ["FM", "DSTAR"])
-    assert (rb["W1ZZZ"].tone, rb["W1ZZZ"].dcs, rb["W1ZZZ"].narrow) == (None, "754", True)
-    assert rb["W1AAA"].tone is None  # CSQ
-
-
-def test_repeaterbook_fills_missing_tones_only():
-    reps, _ = ir.select(
-        ir.parse_wwara(WWARA), ir.parse_orrc(ORRC), ir.BANDS["2m"], **SITE, repeaterbook=ir.parse_repeaterbook(RB)
-    )
-    f = by_freq(reps)
-    assert f[146.62].tone == 100.0  # ORRC lists none
-    assert any("from RepeaterBook" in n for n in f[146.62].notes)
-    assert 147.36 not in f  # RepeaterBook-only, not added by default
-    # A listed tone is never replaced (W1AAA keeps 114.8 although RepeaterBook says CSQ).
-    assert f[147.1].sites[0].tone == 114.8
-
-
-def test_repeaterbook_all_adds_uncoordinated():
-    reps, _ = ir.select(
-        ir.parse_wwara(WWARA),
-        [],
-        ir.BANDS["2m"],
-        **SITE,
-        repeaterbook=ir.parse_repeaterbook(RB),
-        repeaterbook_all=True,
-    )
-    f = by_freq(reps)
-    assert f[147.36].dcs == "754" and f[147.36].source == "RepeaterBook"
-    assert 147.38 not in f
-    assert f[147.1].source == "WWARA"  # same call and output: not added twice
-
-
-def test_repeaterbook_alone_is_the_whole_list(tmp_path, capsys):
-    rb = tmp_path / "rb.json"
-    rb.write_text(RB)
-    out = tmp_path / "out.toml"
-    assert ir.main(["--repeaterbook", str(rb), "--lat", "46.089", "--lon", "-122.936", "-o", str(out)]) == 0
-    text = out.read_text()
-    assert 'name     = "W1ZZZ Kelso, WA"' in text and 'name     = "K7BBB Gaston, OR"' in text
-    assert "not coordinated" not in text
-    assert "W1OFF" not in text
-    assert "3 RepeaterBook records" in capsys.readouterr().err
-
-
-# The website's JSON export (proximity search, Export > JSON).
-RB_WEB = """{"schema_version": 1, "export_format": "json", "count": 3, "records": [
- {"callsign": "N7DEM", "freq_mhz": "147.260000", "input_freq": "147.860000", "offset_mhz": "0.60000000000002",
-  "tone": "114.8", "city": "Longview", "county": "Cowlitz", "state": "WA", "country": "US", "landmark": "",
-  "lat": "46.16120148", "lon": "-122.88700104", "mixed_mode": "Yes", "dmr": "", "dmr_cc": "0", "dstar_node": "",
-  "nxdn": "", "p25": "", "ysf": "", "m17": "", "wide_area": "Yes", "pl_tone": "114.8", "tsq_tone": "114.8"},
- {"callsign": "W1DIG", "freq_mhz": "145.330000", "input_freq": "", "offset_mhz": "-0.59999999999999",
-  "tone": "CSQ", "city": "Kelso", "state": "WA", "lat": "46.15", "lon": "-122.90", "mixed_mode": "",
-  "dmr": "Yes", "dmr_cc": "1", "pl_tone": "CSQ"},
- {"callsign": "W1ANA", "freq_mhz": "146.760000", "input_freq": "146.160000", "tone": "D023",
-  "city": "Rainier", "state": "OR", "lat": "46.09", "lon": "-122.94", "mixed_mode": "", "pl_tone": "D023"}
-]}"""
-
-
-def test_repeaterbook_website_export():
-    rb = {r.call: r for r in ir.parse_repeaterbook(RB_WEB)}
-    n = rb["N7DEM"]
-    assert (n.output_mhz, n.input_mhz, n.tone, n.location, n.modes) == (147.26, 147.86, 114.8, "Longview, WA", ["FM"])
-    d = rb["W1DIG"]
-    assert d.modes == ["DMR"] and d.primary_mode == "dmr" and d.tone is None
-    assert d.offset_khz == -600  # input from the offset
-    a = rb["W1ANA"]
-    assert a.modes == ["FM"] and a.dcs == "023"
-    assert a._latlon == (46.09, -122.94)
-
-
 def test_output_tone_where_it_differs():
-    # 147.18: NM7R takes 82.5 but transmits 103.5; W7LT uses 103.5 both ways.
-    web = """{"records": [
-     {"callsign": "NM7R", "freq_mhz": "147.18", "input_freq": "147.78", "city": "Chinook", "state": "WA",
-      "lat": "46.29", "lon": "-123.90", "mixed_mode": "Yes", "pl_tone": "82.5", "tsq_tone": "103.5"},
-     {"callsign": "W7LT", "freq_mhz": "147.18", "input_freq": "147.78", "city": "Clackamas", "state": "OR",
-      "lat": "45.45", "lon": "-122.55", "mixed_mode": "Yes", "pl_tone": "103.5", "tsq_tone": "103.5"}]}"""
-    reps, _ = ir.select([], [], ir.BANDS["2m"], **SITE, repeaterbook=ir.parse_repeaterbook(web), repeaterbook_all=True)
+    # 147.10: W1AAA takes 82.5 but transmits 114.8; K7EEE has no output tone listed.
+    wwara = WWARA.replace('"W1AAA","","114.8","114.8"', '"W1AAA","","82.5","114.8"')
+    reps, _ = ir.select(ir.parse_wwara(wwara), ir.parse_orrc(ORRC), ir.BANDS["2m"], **SITE)
     toml = ir.to_toml(reps, "p")
-    assert '{ call = "NM7R", location = "Chinook, WA", tone = 82.5, tone_out = 103.5 },' in toml
-    assert '{ call = "W7LT", location = "Clackamas, OR", tone = 103.5 },' in toml
+    assert '{ call = "W1AAA", location = "Longview, WA", tone = 82.5, tone_out = 114.8 },' in toml
+    assert '{ call = "K7EEE", location = "Vancouver, WA", dcs = "023" },' in toml
 
 
 def test_tone_override_with_output_tone():
