@@ -50,6 +50,12 @@ freq  = "442.4375 MHz"
 name  = "Copy of 452.4375"
 notes = "Not a real signal here: DMR on 452.4375 (color code 5) folded down by the receiver."
 
+# On scanner2, from the 2 m repeater on the same tower.
+[[profiles.rainier-70cm.channels]]
+freq  = "440.7000 MHz"
+name  = "Bleedover of 146.900 NW7RA"
+notes = "Not a real signal here, it appears: NW7RA on 146.900, from the same tower, heard through overload (82.5 Hz, D-STAR, its Morse ID). W7DTV Molalla, OR is coordinated on 440.700 (ORRC list, no tone given) but has not been heard."
+
 [[profiles.rainier-70cm.overload_sources]]
 freq = "441.7000 MHz"
 name = "441.700 DMR (on site)"

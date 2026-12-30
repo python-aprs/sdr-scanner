@@ -275,7 +275,7 @@ output = "146.9000 MHz"
 offset = "-600 kHz"
 tone   = 82.5
 modes  = ["FM", "DSTAR"]
-notes  = "Morse ID heard: 44 times. On the same tower as the scanner."
+notes  = "Morse ID heard: 44 times. Owned and managed by Glen N7UIG. On the same tower as the scanner."
 
 [[profiles.rainier-2m.repeaters]]
 name   = "W7LT Mount Scott, OR"
@@ -484,16 +484,6 @@ offset = "5000 kHz"
 tone   = 123.0
 modes  = ["FM"]
 notes  = "Morse ID read in pieces. Place from the ORRC coordination list."
-
-[[profiles.rainier-70cm.repeaters]]
-name   = "NW7RA Rainier, OR"
-call   = "NW7RA"
-location = "Rainier, OR"
-output = "440.7000 MHz"
-offset = "5000 kHz"
-tone   = 82.5
-modes  = ["FM", "DSTAR"]
-notes  = "Morse ID heard: 218 times. Place is a guess from how strong it is."
 
 [[profiles.rainier-70cm.repeaters]]
 name   = "K7PP Ko Peak, WA"
