@@ -635,7 +635,8 @@ struct Image {
 
 impl Image {
     /// Take out the specks that clicks in the audio leave: single rows that
-    /// stand out against both the one above and the one below.
+    /// stand out against both the one above and the one below. A click hits
+    /// the time of one colour; what stands out in more is in the picture.
     fn despeckle(&mut self, width: usize) {
         let row = width * 3;
         let old = self.rgb.clone();
@@ -643,11 +644,15 @@ impl Image {
             if !(self.have[y - 1] && self.have[y] && self.have[y + 1]) {
                 continue;
             }
-            for i in y * row..(y + 1) * row {
-                let [up, v, down] = [old[i - row], old[i], old[i + row]].map(i32::from);
-                let (a, b) = (v - up, v - down);
-                if a.abs() > SPECK && b.abs() > SPECK && (a > 0) == (b > 0) {
-                    self.rgb[i] = ((up + down) / 2) as u8;
+            for pixel in (y * row..(y + 1) * row).step_by(3) {
+                let mut out = (pixel..pixel + 3).filter_map(|i| {
+                    let [up, v, down] = [old[i - row], old[i], old[i + row]].map(i32::from);
+                    let (a, b) = (v - up, v - down);
+                    (a.abs() > SPECK && b.abs() > SPECK && (a > 0) == (b > 0))
+                        .then_some((i, ((up + down) / 2) as u8))
+                });
+                if let (Some((i, v)), None) = (out.next(), out.next()) {
+                    self.rgb[i] = v;
                 }
             }
         }
@@ -966,6 +971,19 @@ pub(crate) mod tests {
             assert!(top[0] > 200 && top[1] < 60 && top[2] < 60, "{name} {top:?}");
             assert!(low[2] > 200 && low[0] < 60 && low[1] < 60, "{name} {low:?}");
         }
+    }
+
+    #[test]
+    fn specks_go_and_thin_lines_stay() {
+        let mut image = Image {
+            rgb: vec![100; 2 * 3 * 5],
+            have: vec![true; 5],
+        };
+        // A click in green, and a thin line.
+        image.rgb[2 * 6 + 1] = 250;
+        image.rgb[2 * 6 + 3..][..3].fill(250);
+        image.despeckle(2);
+        assert_eq!(image.rgb[2 * 6..][..6], [100, 100, 100, 250, 250, 250]);
     }
 
     #[test]
