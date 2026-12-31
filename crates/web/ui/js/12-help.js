@@ -97,6 +97,7 @@ const HELP = [
         'The **speaker** next to the mode buttons mutes all live audio in this tab; the slider beside it is the live volume.',
         'Pins, mutes and the mode belong to this browser tab, so two tabs can listen to different things. They survive a reload.',
         'Packet bursts (the APRS screech) are muted automatically.',
+        'If the computer sleeps or the network drops out, live audio picks up at what is on the air now. What you missed isn’t played late; find it under Recordings.',
       ] },
       { tip: 'Browsers won’t play sound until you have clicked something on the page. If you see **Resume audio**, click it.' },
     ],

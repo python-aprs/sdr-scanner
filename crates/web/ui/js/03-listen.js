@@ -14,6 +14,8 @@
 // (sessionStorage), so other tabs and visitors keep their own.
 const LISTEN_KEY = siteKey('scanner.listen');
 const MATCH_HZ = 3e3;   // a transmission within this of a pin or mute matches
+const LATE_MS = 2000;   // audio this far behind the air is dropped, not played
+const CLOCK_WRAP_MS = 2 ** 24 * 10;   // the frames' time field starts over
 const listen = {
   supported: typeof AudioDecoder !== 'undefined' && typeof AudioContext !== 'undefined',
   mode: 'selected',       // selected | best | all
@@ -26,6 +28,11 @@ const listen = {
   volume: 0.8,
   streams: new Map(),     // id -> {freq, decoder, next, started}
   tail: 0,                // audio clock time the last scheduled sound ends
+  sources: new Set(),     // sounds scheduled and not over yet
+  gen: 0,                 // goes up when everything queued is dropped
+  mark: null,             // {wall, t}: the audio clock at the last check
+  stalled: false,         // the audio clock stands still (computer asleep)
+  base: null,             // Date.now() at the server's time 0, or null
   retry: 1000,
   listeners: new Set(),   // fn() on any change
 
@@ -85,32 +92,88 @@ const listen = {
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : this.volume;
       this.master.connect(this.ctx.destination);
-      this.ctx.onstatechange = () => this.changed();
+      this.ctx.onstatechange = () => {
+        this.mark = null;
+        this.stalled = false;
+        if (this.ready()) this.join(); else this.drop();
+        this.changed();
+      };
     }
     if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+  },
+  /** Whether sound scheduled now would be heard now. */
+  ready() { return !!this.ctx && this.ctx.state === 'running' && !this.stalled; },
+  /** Compare the audio clock with the wall clock. It stands still while the
+   * computer sleeps or has no sound output, and calls queued meanwhile would
+   * all play at once afterwards: drop them and the connection (with whatever
+   * the network still holds for it), and join again once the clock runs. */
+  watch() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const wall = Date.now(), t = this.ctx.currentTime, m = this.mark;
+    if (m && wall >= m.wall && wall - m.wall < 1000) return;
+    this.mark = { wall, t };
+    if (!m || wall < m.wall) return;
+    const stalled = (wall - m.wall) / 1000 - (t - m.t) > 0.6;
+    if (stalled === this.stalled) return;
+    this.stalled = stalled;
+    if (stalled) this.drop(); else this.join();
+    this.changed();
+  },
+  /** Leave the stream and silence everything queued. */
+  drop() {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) { ws.onopen = ws.onmessage = ws.onclose = null; ws.close(); }
+    this.gen++;
+    for (const st of this.streams.values()) try { st.decoder.close(); } catch (_) { /* closed */ }
+    this.streams.clear();
+    for (const src of this.sources) src.stop();
+    this.sources.clear();
+    this.tail = 0;
+    duck.end();
+  },
+  join() { if (this.wants() && canListen() && this.supported) this.connect(); },
+  /** How long ago (ms) a frame was on the air, beyond the least delay seen
+   * on this connection. `t` is its time field, in 10 ms. */
+  lag(t) {
+    if (this.base === null) return 0;   // an older server: no times
+    let d = (Date.now() - this.base - t * 10) % CLOCK_WRAP_MS;
+    if (d > CLOCK_WRAP_MS / 2) d -= CLOCK_WRAP_MS;
+    if (d < -CLOCK_WRAP_MS / 2) d += CLOCK_WRAP_MS;
+    if (d < 0) { this.base += d; d = 0; }
+    return d;
   },
   suspended() { return !!this.ctx && this.ctx.state !== 'running' && this.wants() && !this.muted; },
   setVolume(v) { this.volume = v; if (this.master && !this.muted) this.master.gain.value = v; this.save(); },
   send() {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'listen', mode: this.muted ? 'off' : this.mode, pins: this.list('pin'), mutes: this.list('mute') }));
+      this.ws.send(JSON.stringify({ type: 'listen', mode: this.muted ? 'off' : this.mode, pins: this.list('pin'), mutes: this.list('mute'), acks: true }));
     }
   },
   connect() {
-    if (this.ws || this.paused) return;
+    // Audio nobody would hear isn't asked for: `join` runs when the clock does.
+    if (this.ws || this.paused || !this.ready()) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}${API}/audio`);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    this.base = null;
     ws.onopen = () => { this.retry = 1000; this.send(); };
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
         let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
-        if (m.type === 'start') this.start(m);
+        // Without an answer the server takes it that we are asleep.
+        if (m.type === 'ping') ws.send('{"type":"pong"}');
+        else if (m.type === 'hello') this.base = m.clock ? Date.now() : null;
+        else if (m.type === 'start') this.start(m);
         else if (m.type === 'end') this.end(m.id);
         else if (m.type === 'budget') { this.paused = true; setBudget(m.level); }
       } else {
+        this.watch();
+        if (this.ws !== ws) return;
         const dv = new DataView(ev.data);
+        // A backlog (the network was away): skip it by starting over.
+        if (this.lag(dv.getUint32(0, true) >>> 8) > LATE_MS) { this.drop(); this.connect(); return; }
         const st = this.streams.get(dv.getUint32(4, true));
         if (!st || st.decoder.state !== 'configured') return;
         const seq = dv.getUint32(8, true);
@@ -127,7 +190,7 @@ const listen = {
     };
   },
   start(m) {
-    const st = { freq: m.freq_hz, next: 0, decoder: null, started: Date.now() };
+    const st = { freq: m.freq_hz, next: 0, decoder: null, started: Date.now(), gen: this.gen };
     st.decoder = new AudioDecoder({
       output: (data) => this.play(st, data),
       error: () => {},
@@ -148,7 +211,7 @@ const listen = {
   play(st, data) {
     // Nothing is heard until the audio clock runs: queueing it would play the
     // call late once it does, not where it is now.
-    if (!this.ctx || this.ctx.state !== 'running') { data.close(); st.next = 0; return; }
+    if (st.gen !== this.gen || !this.ready()) { data.close(); st.next = 0; return; }
     const n = data.numberOfFrames;
     const buf = this.ctx.createBuffer(1, n, data.sampleRate);
     data.copyTo(buf.getChannelData(0), { planeIndex: 0, format: 'f32-planar' });
@@ -159,6 +222,8 @@ const listen = {
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.master);
+    src.onended = () => this.sources.delete(src);
+    this.sources.add(src);
     src.start(st.next);
     st.next += buf.duration;
     this.tail = Math.max(this.tail, st.next);
@@ -166,12 +231,17 @@ const listen = {
   /** Seconds of live audio still queued to play. */
   queued() { return this.ctx ? Math.max(0, this.tail - this.ctx.currentTime) : 0; },
   /** Whether live audio is actually reaching the speakers. */
-  audible() { return !!this.ctx && this.ctx.state === 'running' && !this.muted; },
+  audible() { return this.ready() && !this.muted; },
   playing() { return [...this.streams.values()].map((s) => s.freq); },
   isPlaying(hz) { return this.playing().some((f) => Math.abs(f - hz) <= MATCH_HZ); },
   changed() { for (const fn of this.listeners) fn(); },
 };
 listen.restore();
+// The live socket's status counts too: hidden tabs' timers may run only once
+// a minute.
+setInterval(() => listen.watch(), 1000);
+live.listeners.add((kind) => { if (kind === 'status') listen.watch(); });
+document.addEventListener('visibilitychange', () => listen.watch());
 // After a reload the audio clock waits for a click (autoplay rules).
 for (const ev of ['pointerdown', 'keydown']) {
   document.addEventListener(ev, () => { if (listen.ctx && listen.wants()) listen.unlock(); }, { capture: true });
