@@ -19,6 +19,13 @@ prs = [114]
 help = "pictures"
 
 [[news]]
+date = "2026-12-30"
+title = "No more pile-up after sleep"
+text = "Opening a laptop that slept while listening no longer plays every missed call at once. Live audio picks up at what is on the air now, and what you missed is under Recordings. After a network dropout, the calls on a channel play one after the other instead of on top of each other."
+prs = [113]
+help = "listen"
+
+[[news]]
 date = "2026-12-29"
 title = "Hear digital calls from the middle"
 text = "Pinning a channel while a DMR, Fusion or D-STAR call is on it now plays that call right away, as it already did for FM. Before, you heard nothing until the next call."

@@ -524,7 +524,9 @@ unpinned or unmuted. A row's frequency links to that channel's
 recordings, and its name to the channel on the Channels page
 (`#/channels?freq=146.5200` scrolls to and marks it). The audio is Opus at about 12 kb/s in 40 ms frames, sent over
 `/api/v1/audio` (format in `crates/web/src/audio.rs`) and decoded by the
-browser's WebCodecs. Squelched channels send nothing. The scanner encodes
+browser's WebCodecs. Squelched channels send nothing. A page whose audio
+clock stood still (the computer slept) drops what is queued and its
+connection, and joins again when the clock runs. The scanner encodes
 only while someone is listening, and it uses a tap that doesn't wait for
 the recordings' squelch-tail hold-back, so audio arrives about a quarter
 second after the air. Listening needs the same permission as recording

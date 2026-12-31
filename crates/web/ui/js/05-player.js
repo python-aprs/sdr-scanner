@@ -261,10 +261,10 @@ const liveBar = {
   tick: null,
   rows: new Map(),   // stream id -> elements
   /** What the bar lists: the streams playing, or while live audio is
-   * muted, what would be playing by this tab's mode, pins and mutes
-   * (from the status, since the server sends no audio then). */
+   * muted or waits for a click, what would be playing by this tab's mode,
+   * pins and mutes (from the status, since the server sends no audio then). */
   calls() {
-    if (!listen.muted) {
+    if (!listen.muted && !listen.suspended()) {
       return [...listen.streams.values()].sort((a, b) => a.started - b.started)
         .map((st) => ({ freq: st.freq, started: st.started, row: onAir.find(st.freq) }));
     }
@@ -294,7 +294,7 @@ const liveBar = {
     const c = channelAt(st.freq);
     // Pin and mute the channel slot, as the Live page's rows do.
     e.key = r ? r.key : c && c.kind !== 'grid' ? c.freq_hz : st.freq;
-    setHp(e.hp, e.key, !listen.muted);
+    setHp(e.hp, e.key, listen.audible());
     setChMute(e.mute, e.key);
     e.freq.textContent = MHZ(st.freq, 4);
     e.name.textContent = (r && r.name ? `${r.name}${c && c.kind === 'repeater_input' ? ' (input)' : ''}` : channelName(st.freq)) || (c ? kindLabel[c.kind] : '');
@@ -367,7 +367,7 @@ listen.listeners.add(() => liveBar.render());
 new ResizeObserver(([e]) => {
   document.body.style.setProperty('--player-h', `${Math.ceil(e.borderBoxSize ? e.borderBoxSize[0].blockSize : e.target.offsetHeight)}px`);
 }).observe($('#player'));
-live.listeners.add((kind) => { if (kind === 'status' && (listen.streams.size || listen.muted || liveBar.rows.size)) liveBar.render(); });
+live.listeners.add((kind) => { if (kind === 'status' && (listen.streams.size || listen.muted || listen.suspended() || liveBar.rows.size)) liveBar.render(); });
 $('#player-prev').onclick = () => player.step(-1);
 $('#player-next').onclick = () => player.step(1);
 $('#player-close').onclick = () => player.close();
