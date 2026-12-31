@@ -623,6 +623,10 @@ fn swapped(tracks: &[Track], mode: &Mode, grid: &Grid, first: i64, last: i64) ->
     even > odd + 200.0
 }
 
+/// How much brighter or darker than the rows above and below a colour of a
+/// pixel may be, before it is taken for a click in the audio.
+const SPECK: i32 = 48;
+
 struct Image {
     rgb: Vec<u8>,
     /// Which rows came.
@@ -630,6 +634,25 @@ struct Image {
 }
 
 impl Image {
+    /// Take out the specks that clicks in the audio leave: single rows that
+    /// stand out against both the one above and the one below.
+    fn despeckle(&mut self, width: usize) {
+        let row = width * 3;
+        let old = self.rgb.clone();
+        for y in 1..self.have.len().saturating_sub(1) {
+            if !(self.have[y - 1] && self.have[y] && self.have[y + 1]) {
+                continue;
+            }
+            for i in y * row..(y + 1) * row {
+                let [up, v, down] = [old[i - row], old[i], old[i + row]].map(i32::from);
+                let (a, b) = (v - up, v - down);
+                if a.abs() > SPECK && b.abs() > SPECK && (a > 0) == (b > 0) {
+                    self.rgb[i] = ((up + down) / 2) as u8;
+                }
+            }
+        }
+    }
+
     fn read(tracks: &[Track], mode: &Mode, grid: &Grid, first: i64, last: i64) -> Self {
         let (w, h) = (mode.width, mode.height);
         let mut rgb = vec![96; w * h * 3];
@@ -684,7 +707,9 @@ impl Image {
                 }
             }
         }
-        Image { rgb, have }
+        let mut image = Image { rgb, have };
+        image.despeckle(w);
+        image
     }
 }
 

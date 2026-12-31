@@ -432,6 +432,39 @@ impl Index {
         Ok(all[lo..=hi].to_vec())
     }
 
+    /// The FM recordings of a session together with those at its time on the
+    /// next 2.5 kHz steps: a weak signal may be put on either. Oldest first.
+    pub fn with_neighbours(&self, parts: &[Part]) -> Result<Vec<Part>, IndexError> {
+        let mut all = parts.to_vec();
+        let (Some(first), Some(end)) = (parts.first(), parts.iter().map(|p| p.job.end_ns).max())
+        else {
+            return Ok(all);
+        };
+        let mut st = self.db.prepare_cached(
+            "SELECT id, wav_path, start_ns, end_ns, freq_hz, audio_rate, channel
+             FROM transmissions
+             WHERE status = 'complete' AND mode = 'nbfm' AND wav_path > ''
+               AND ABS(freq_hz - ?1) BETWEEN 500 AND 3000
+               AND start_ns BETWEEN ?2 AND ?3 AND end_ns > ?4",
+        )?;
+        let near = params![
+            first.job.freq_hz,
+            first.job.start_ns - SESSION_MAX_NS,
+            end + SESSION_GAP_NS,
+            first.job.start_ns - SESSION_GAP_NS
+        ];
+        for p in st.query_map(near, |r| {
+            Ok(Part {
+                job: job(r)?,
+                channel: r.get(6)?,
+            })
+        })? {
+            all.push(p?);
+        }
+        all.sort_by_key(|p| (p.job.start_ns, p.job.recording));
+        Ok(all)
+    }
+
     /// Set the state of a session's held or running recordings.
     fn set_held(&self, parts: &[Part], status: &str) -> Result<(), IndexError> {
         let mut st = self.db.prepare_cached(

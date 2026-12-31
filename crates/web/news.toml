@@ -12,6 +12,13 @@
 # admin  true if visitors usually can't use it (optional)
 
 [[news]]
+date = "2026-12-31"
+title = "More slow-scan TV pictures"
+text = "Pictures from weak stations are now put together when the signal drops out on the way, and are found when their start wasn't heard. Missing lines stay grey, and the picture says how much of it was received. Pictures in the Wraase SC2 modes are read too."
+prs = [114]
+help = "pictures"
+
+[[news]]
 date = "2026-12-29"
 title = "Hear digital calls from the middle"
 text = "Pinning a channel while a DMR, Fusion or D-STAR call is on it now plays that call right away, as it already did for FM. Before, you heard nothing until the next call."

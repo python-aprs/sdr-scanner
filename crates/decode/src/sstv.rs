@@ -1,6 +1,7 @@
 //! SSTV pictures, with the `slowrx` library: PD 120/180/240, Robot
 //! 24/36/72, Scottie 1/2/DX and Martin 1/2. A picture starts with a code
-//! that names its mode; one whose start was missed isn't found.
+//! that names its mode; one whose start was missed, or that is in several
+//! recordings, is left to [`crate::lines`].
 
 use crate::Found;
 use crate::level::steadiness;

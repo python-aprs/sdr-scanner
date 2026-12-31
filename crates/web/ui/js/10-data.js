@@ -113,7 +113,7 @@ function pictureParts(d) {
   const alt = `Picture received on ${MHZ(d.freq_hz, 4)} MHz, ${dayLabel(nsDate(d.start_ns))} ${timeFmt.format(nsDate(d.start_ns))}`;
   return {
     head: [h('strong', {}, 'Picture'), d.mode ? h('span', { class: 'badge' }, d.mode) : null,
-      cut ? h('span', { class: 'badge prio', title: 'The signal ended or was lost before the picture did' }, `First ${Math.floor((100 * x.lines) / x.height)}%`) : null],
+      cut ? h('span', { class: 'badge prio', title: x.gaps ? 'The signal dropped out, so some lines are missing' : 'The signal ended or was lost before the picture did' }, `${x.gaps ? '' : 'First '}${Math.floor((100 * x.lines) / x.height)}%${x.gaps ? ' received' : ''}`) : null],
     facts,
     image: d.image_url
       ? h('a', { class: 'data-picture', href: d.image_url, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: d.image_url, alt, loading: 'lazy', width: x.width || null, height: x.height || null }))

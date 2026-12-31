@@ -214,10 +214,11 @@ const HELP = [
   {
     id: 'pictures', title: 'Pictures (SSTV)',
     blocks: [
-      'Slow-scan TV sends a picture as sound, over half a minute to a few minutes. The scanner looks for one in every FM and SSB recording and shows it on [Pictures](#/data?view=pictures). It reads Robot, Scottie, Martin and PD modes, among others.',
+      'Slow-scan TV sends a picture as sound, over half a minute to a few minutes. The scanner looks for one in every FM and SSB recording and shows it on [Pictures](#/data?view=pictures). It reads the Robot, Scottie, Martin, PD and Wraase SC2 modes.',
       { ul: [
         'Click a picture for its full size. **Play sound** plays what it was sent as.',
         '**First 60%** means the signal ended or was lost before the picture did. The rest is left grey.',
+        '**92% received** means a weak signal dropped out now and then, and the picture was put together from what was heard. Missing lines are grey.',
         'On [Recordings](#/recordings), a recording that holds a picture says so and links to it.',
         'A picture is deleted together with its recording when space runs out, unless the recording is starred.',
       ] },
@@ -242,7 +243,7 @@ const HELP = [
       { ul: [
         '**Play sound** plays the first recording of it. The range in Hz says how low and how high it sounded, which helps to tell what it was.',
         'It can be wrong. Music or a noisy signal may end up here, and very narrow modes such as PSK31 are missed.',
-        'A slow-scan TV picture whose start wasn’t heard shows up here too.',
+        'A slow-scan TV picture too weak or too short to draw may show up here too.',
       ] },
     ],
   },

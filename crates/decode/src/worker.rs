@@ -228,9 +228,10 @@ fn read_pictures(
     parts: &[Part],
     stats: &mut Stats,
 ) -> Result<Vec<Part>, IndexError> {
-    let ids: Vec<i64> = parts.iter().map(|p| p.job.recording).collect();
+    let all = ix.with_neighbours(parts)?;
+    let ids: Vec<i64> = all.iter().map(|p| p.job.recording).collect();
     let mut old = ix.pictures_of(&ids)?;
-    let base = parts[0].job.start_ns;
+    let base = all[0].job.start_ns;
     let secs = |ns: i64| (ns - base) as f64 / 1e9;
     let lines = |d: &serde_json::Value| d["lines"].as_u64().unwrap_or(0);
     let whole: Vec<(f64, f64)> = old
@@ -239,7 +240,7 @@ fn read_pictures(
         .map(|d| (secs(d.start_ns), secs(d.end_ns)))
         .collect();
     let found = std::panic::catch_unwind(|| {
-        let tracks = parts.iter().filter_map(|p| {
+        let tracks = all.iter().filter_map(|p| {
             // One whose audio is gone leaves a gap.
             let (rate, x) = scanner_store::wav::read(&o.dir.join(&p.job.wav_path)).ok()?;
             Track::new(secs(p.job.start_ns), &x, rate)
@@ -258,10 +259,10 @@ fn read_pictures(
             continue;
         }
         let Some(png) = &f.picture else { continue };
-        let first = parts
+        let first = all
             .iter()
             .find(|p| p.job.end_ns > start_ns)
-            .unwrap_or(&parts[0]);
+            .unwrap_or(&all[0]);
         let taken = |rel: &String| old.iter().any(|d| d.file_path.as_ref() == Some(rel));
         let rel = (0..)
             .map(|n| picture_path(&first.job.wav_path, n))
@@ -407,13 +408,17 @@ mod tests {
     use scanner_store::wav::WavWriter;
 
     fn record(dir: &Path, ix: &Index, start_ns: i64, samples: &[f32]) -> i64 {
+        record_on(145.5e6, dir, ix, start_ns, samples)
+    }
+
+    fn record_on(freq_hz: f64, dir: &Path, ix: &Index, start_ns: i64, samples: &[f32]) -> i64 {
         let rel = format!("2026/12/29/{start_ns}.wav");
         let mut w = WavWriter::create(&dir.join(&rel), 8000).unwrap();
         w.write(samples).unwrap();
         let (_, bytes) = w.finish(8000).unwrap();
         let id = ix
             .insert(&NewRow {
-                freq_hz: 145.5e6,
+                freq_hz,
                 channel: None,
                 origin: "grid",
                 mode: "nbfm",
@@ -490,10 +495,10 @@ mod tests {
         let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
         let start = 1_798_400_000 * S;
         let x = crate::lines::tests::sent("Scottie 2");
-        // The first part is a picture cut short; both sound like data.
-        let ids = [(0, 25), (27, 60)].map(|(from, to)| {
+        // The first part is a picture cut short, and was a little off.
+        let ids = [(0, 25, 145.4975e6), (27, 60, 145.5e6)].map(|(from, to, hz)| {
             let part = &x[from * 8000..to * 8000];
-            let id = record(dir.path(), &ix, start + from as i64 * S, part);
+            let id = record_on(hz, dir.path(), &ix, start + from as i64 * S, part);
             ix.queue_decode(id, 1).unwrap();
             id
         });
