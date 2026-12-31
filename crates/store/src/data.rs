@@ -496,6 +496,47 @@ impl Index {
         Ok(())
     }
 
+    /// The pictures found in these recordings.
+    pub fn pictures_of(&self, recordings: &[i64]) -> Result<Vec<Data>, IndexError> {
+        let mut st = self.db.prepare_cached(
+            "SELECT * FROM data WHERE transmission_id = ?1 AND kind = 'picture' ORDER BY start_ns",
+        )?;
+        let mut all = Vec::new();
+        for id in recordings {
+            for d in st.query_map([id], data)? {
+                all.push(d?);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Store a picture read from several recordings, with the one it began
+    /// in, in place of the pictures `old`: parts of it. Returns their files,
+    /// which nothing refers to any more.
+    pub fn replace_pictures(
+        &self,
+        old: &[i64],
+        recording: i64,
+        new: &NewData,
+        now_ns: i64,
+    ) -> Result<Vec<String>, IndexError> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut files = Vec::new();
+        for id in old {
+            let file: Option<Option<String>> = tx
+                .query_row(
+                    "DELETE FROM data WHERE id = ?1 AND kind = 'picture' RETURNING file_path",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            files.extend(file.flatten().filter(|f| !f.is_empty()));
+        }
+        insert(&tx, recording, new, now_ns)?;
+        tx.commit()?;
+        Ok(files)
+    }
+
     /// Whether the scanner decoded packets on a frequency in this time.
     pub fn has_packets(
         &self,
