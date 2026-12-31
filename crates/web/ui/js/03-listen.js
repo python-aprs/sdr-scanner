@@ -14,8 +14,6 @@
 // (sessionStorage), so other tabs and visitors keep their own.
 const LISTEN_KEY = siteKey('scanner.listen');
 const MATCH_HZ = 3e3;   // a transmission within this of a pin or mute matches
-const LATE_MS = 2000;   // audio this far behind the air is dropped, not played
-const CLOCK_WRAP_MS = 2 ** 24 * 10;   // the frames' time field starts over
 const listen = {
   supported: typeof AudioDecoder !== 'undefined' && typeof AudioContext !== 'undefined',
   mode: 'selected',       // selected | best | all
@@ -32,7 +30,8 @@ const listen = {
   gen: 0,                 // goes up when everything queued is dropped
   mark: null,             // {wall, t}: the audio clock at the last check
   stalled: false,         // the audio clock stands still (computer asleep)
-  base: null,             // Date.now() at the server's time 0, or null
+  tails: new Map(),       // Hz -> audio clock time its last call ends
+  ending: new Set(),      // calls that ended, until their last sound is queued
   retry: 1000,
   listeners: new Set(),   // fn() on any change
 
@@ -130,24 +129,15 @@ const listen = {
     for (const src of this.sources) src.stop();
     this.sources.clear();
     this.tail = 0;
+    this.tails.clear();
     duck.end();
   },
   join() { if (this.wants() && canListen() && this.supported) this.connect(); },
-  /** How long ago (ms) a frame was on the air, beyond the least delay seen
-   * on this connection. `t` is its time field, in 10 ms. */
-  lag(t) {
-    if (this.base === null) return 0;   // an older server: no times
-    let d = (Date.now() - this.base - t * 10) % CLOCK_WRAP_MS;
-    if (d > CLOCK_WRAP_MS / 2) d -= CLOCK_WRAP_MS;
-    if (d < -CLOCK_WRAP_MS / 2) d += CLOCK_WRAP_MS;
-    if (d < 0) { this.base += d; d = 0; }
-    return d;
-  },
   suspended() { return !!this.ctx && this.ctx.state !== 'running' && this.wants() && !this.muted; },
   setVolume(v) { this.volume = v; if (this.master && !this.muted) this.master.gain.value = v; this.save(); },
   send() {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'listen', mode: this.muted ? 'off' : this.mode, pins: this.list('pin'), mutes: this.list('mute'), acks: true }));
+      this.ws.send(JSON.stringify({ type: 'listen', mode: this.muted ? 'off' : this.mode, pins: this.list('pin'), mutes: this.list('mute') }));
     }
   },
   connect() {
@@ -157,23 +147,17 @@ const listen = {
     const ws = new WebSocket(`${proto}//${location.host}${API}/audio`);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
-    this.base = null;
     ws.onopen = () => { this.retry = 1000; this.send(); };
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
         let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
-        // Without an answer the server takes it that we are asleep.
-        if (m.type === 'ping') ws.send('{"type":"pong"}');
-        else if (m.type === 'hello') this.base = m.clock ? Date.now() : null;
-        else if (m.type === 'start') this.start(m);
+        if (m.type === 'start') this.start(m);
         else if (m.type === 'end') this.end(m.id);
         else if (m.type === 'budget') { this.paused = true; setBudget(m.level); }
       } else {
         this.watch();
         if (this.ws !== ws) return;
         const dv = new DataView(ev.data);
-        // A backlog (the network was away): skip it by starting over.
-        if (this.lag(dv.getUint32(0, true) >>> 8) > LATE_MS) { this.drop(); this.connect(); return; }
         const st = this.streams.get(dv.getUint32(4, true));
         if (!st || st.decoder.state !== 'configured') return;
         const seq = dv.getUint32(8, true);
@@ -191,8 +175,12 @@ const listen = {
   },
   start(m) {
     const st = { freq: m.freq_hz, next: 0, decoder: null, started: Date.now(), gen: this.gen };
+    // Decoders run side by side: wait for the channel's last call to be
+    // queued to its end, so this one goes after it.
+    const before = [...this.ending].filter((o) => Math.abs(o.freq - st.freq) <= MATCH_HZ).map((o) => o.queued);
+    st.after = before.length ? Promise.all(before) : null;
     st.decoder = new AudioDecoder({
-      output: (data) => this.play(st, data),
+      output: (data) => { if (st.after) st.after.then(() => this.play(st, data)); else this.play(st, data); },
       error: () => {},
     });
     st.decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
@@ -205,7 +193,11 @@ const listen = {
     if (!st) return;
     this.streams.delete(id);
     if (!this.streams.size) duck.end();
-    st.decoder.flush().catch(() => {}).finally(() => { try { st.decoder.close(); } catch (_) { /* closed */ } });
+    this.ending.add(st);
+    st.queued = st.decoder.flush().catch(() => {}).then(() => {
+      try { st.decoder.close(); } catch (_) { /* closed */ }
+      return st.after;
+    }).then(() => { this.ending.delete(st); });
     this.changed();
   },
   play(st, data) {
@@ -217,8 +209,10 @@ const listen = {
     data.copyTo(buf.getChannelData(0), { planeIndex: 0, format: 'f32-planar' });
     data.close();
     const now = this.ctx.currentTime;
-    // Late (start, or a network hiccup): restart a quarter second ahead.
-    if (st.next < now + 0.02) st.next = now + 0.25;
+    // Late (start, or a network hiccup): restart a quarter second ahead, or
+    // after the channel's call before this one. A network that comes back
+    // delivers the calls it held all at once: they play in turn.
+    if (st.next < now + 0.02) st.next = Math.max(now + 0.25, this.channelTail(st.freq));
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.master);
@@ -227,6 +221,13 @@ const listen = {
     src.start(st.next);
     st.next += buf.duration;
     this.tail = Math.max(this.tail, st.next);
+    this.tails.set(st.freq, Math.max(this.tails.get(st.freq) || 0, st.next));
+  },
+  /** Audio clock time the last call queued on this channel ends. */
+  channelTail(hz) {
+    let t = 0;
+    for (const [f, end] of this.tails) if (Math.abs(f - hz) <= MATCH_HZ) t = Math.max(t, end);
+    return t;
   },
   /** Seconds of live audio still queued to play. */
   queued() { return this.ctx ? Math.max(0, this.tail - this.ctx.currentTime) : 0; },

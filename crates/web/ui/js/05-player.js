@@ -262,8 +262,7 @@ const liveBar = {
   rows: new Map(),   // stream id -> elements
   /** What the bar lists: the streams playing, or while live audio is
    * muted or waits for a click, what would be playing by this tab's mode,
-   * pins and mutes
-   * (from the status, since the server sends no audio then). */
+   * pins and mutes (from the status, since the server sends no audio then). */
   calls() {
     if (!listen.muted && !listen.suspended()) {
       return [...listen.streams.values()].sort((a, b) => a.started - b.started)

@@ -14,7 +14,7 @@
 [[news]]
 date = "2026-12-30"
 title = "No more pile-up after sleep"
-text = "Opening a laptop that slept while listening no longer plays every missed call at once. Live audio picks up at what is on the air now, also after the network drops out, and the scanner stops sending audio to a computer that is asleep. What you missed is under Recordings."
+text = "Opening a laptop that slept while listening no longer plays every missed call at once. Live audio picks up at what is on the air now, and what you missed is under Recordings. After a network dropout, the calls on a channel play one after the other instead of on top of each other."
 prs = [113]
 help = "listen"
 

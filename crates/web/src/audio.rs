@@ -6,11 +6,9 @@
 //! - Text `{"type":"start","id":7,"freq_hz":146520000.0,"priority":false}`
 //!   when a transmission this listener gets begins, and `{"type":"end","id":7}`
 //!   when it ends.
-//! - Text `{"type":"ping"}` now and then while audio is sent (see below).
-//! - Binary audio frames, little-endian: `u8` kind (2), `u24` when the frame
-//!   was made, in 10 ms since the `hello` (it wraps; `"clock":true` in the
-//!   hello says it is there), `u32` transmission id, `u32` frame sequence
-//!   number, then one Opus packet of 40 ms (mono, at the transmission's audio rate, 8 kHz by
+//! - Binary audio frames, little-endian: `u8` kind (2), three reserved
+//!   bytes, `u32` transmission id, `u32` frame sequence number, then one
+//!   Opus packet of 40 ms (mono, at the transmission's audio rate, 8 kHz by
 //!   default; about 12 kb/s).
 //!
 //! Client to server: text
@@ -23,11 +21,6 @@
 //!   (pins don't matter here).
 //! - `all`: everything that isn't muted, mixed by the browser.
 //! - `off`: nothing.
-//!
-//! A client that sends `"acks":true` with it answers each `ping` with
-//! `{"type":"pong"}`. One that stops answering is asleep or gone, so the
-//! connection is dropped rather than filled with audio that would all play
-//! late; the page connects again when it wakes.
 //!
 //! Older pages' `follow` means `best`, and `freqs` with `"freqs": [...]`
 //! means `selected` with those pins.
@@ -47,7 +40,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::broadcast;
 
 /// Opus frame length.
@@ -56,29 +49,12 @@ pub const FRAME_MS: usize = 40;
 pub const BITRATE: i32 = 12_000;
 const HEADER_LEN: usize = 12;
 const RECHECK: Duration = Duration::from_secs(30);
-/// How often a listener getting audio is asked whether it is still there.
-const PING_EVERY: Duration = Duration::from_secs(2);
-/// A listener that hasn't answered (or taken a frame) for this long is gone.
-const ANSWER: Duration = Duration::from_secs(10);
-/// Audio older than this isn't sent.
-const STALE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HubMsg {
-    Start {
-        id: u64,
-        freq: f64,
-        priority: bool,
-    },
-    Frame {
-        id: u64,
-        seq: u32,
-        at: Instant,
-        packet: Vec<u8>,
-    },
-    End {
-        id: u64,
-    },
+    Start { id: u64, freq: f64, priority: bool },
+    Frame { id: u64, seq: u32, packet: Vec<u8> },
+    End { id: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -232,7 +208,6 @@ impl Encoding {
                 out(HubMsg::Frame {
                     id,
                     seq: self.seq,
-                    at: Instant::now(),
                     packet: packet[..n].to_vec(),
                 });
             }
@@ -244,10 +219,9 @@ impl Encoding {
 }
 
 /// Encode an audio frame message (see the module docs).
-pub fn encode_frame(id: u64, seq: u32, since_hello: Duration, packet: &[u8]) -> Vec<u8> {
+pub fn encode_frame(id: u64, seq: u32, packet: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(HEADER_LEN + packet.len());
-    v.push(2);
-    v.extend_from_slice(&((since_hello.as_millis() / 10) as u32).to_le_bytes()[..3]);
+    v.extend_from_slice(&[2, 0, 0, 0]);
     v.extend_from_slice(&(id as u32).to_le_bytes());
     v.extend_from_slice(&seq.to_le_bytes());
     v.extend_from_slice(packet);
@@ -281,33 +255,6 @@ struct ClientMsg {
     mutes: Option<Vec<f64>>,
     /// The pins, as pages before "selected" sent them (mode "freqs").
     freqs: Option<Vec<f64>>,
-    /// It answers pings.
-    #[serde(default)]
-    acks: bool,
-}
-
-/// Whether a listener is still there, by its answers to pings.
-struct Presence {
-    /// It said it answers (pages before that never do).
-    acks: bool,
-    last_ping: Instant,
-    waiting: bool,
-}
-
-impl Presence {
-    fn gone(&self, now: Instant) -> bool {
-        self.acks && self.waiting && now.duration_since(self.last_ping) > ANSWER
-    }
-
-    /// Whether to send a ping now; the caller then does.
-    fn ping(&mut self, now: Instant) -> bool {
-        let due = self.acks && !self.waiting && now.duration_since(self.last_ping) >= PING_EVERY;
-        if due {
-            self.last_ping = now;
-            self.waiting = true;
-        }
-        due
-    }
 }
 
 fn near(list: &[f64], freq: f64) -> bool {
@@ -514,14 +461,8 @@ async fn run(
     check.tick().await;
     let mut best_tick = tokio::time::interval(BEST_EVERY);
     best_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let opened = Instant::now();
-    let mut presence = Presence {
-        acks: false,
-        last_ping: opened,
-        waiting: false,
-    };
     sock.send(Message::Text(
-        serde_json::json!({"type": "hello", "frame_ms": FRAME_MS, "clock": true})
+        serde_json::json!({"type": "hello", "frame_ms": FRAME_MS})
             .to_string()
             .into(),
     ))
@@ -533,13 +474,9 @@ async fn run(
                 match msg? {
                     Message::Text(t) => {
                         let Ok(m) = serde_json::from_str::<ClientMsg>(&t) else { continue };
-                        if m.kind == "pong" {
-                            presence.waiting = false;
-                        }
                         if m.kind != "listen" {
                             continue;
                         }
-                        presence.acks = m.acks;
                         sel.set(m);
                         guard.set(sel.listening());
                         // Re-evaluate what this listener gets right away.
@@ -564,8 +501,8 @@ async fn run(
                     HubMsg::Start { .. } | HubMsg::End { .. } => {
                         reconcile(&mut sock, &mut sel, &hub, &s).await?;
                     }
-                    HubMsg::Frame { id, seq, at, packet } => {
-                        if sel.sending.contains(id) && at.elapsed() < STALE {
+                    HubMsg::Frame { id, seq, packet } => {
+                        if sel.sending.contains(id) {
                             if sock.meter.level() == crate::egress::Level::Spent {
                                 // Out of data for the month: say so and stop.
                                 let v = serde_json::json!({"type": "budget", "level": "spent"});
@@ -573,19 +510,7 @@ async fn run(
                                 let _ = sock.send(Message::Close(None)).await;
                                 return Ok(());
                             }
-                            let now = Instant::now();
-                            if presence.gone(now) {
-                                return Ok(());
-                            }
-                            let since = at.saturating_duration_since(opened);
-                            let frame = Message::Binary(encode_frame(*id, *seq, since, packet).into());
-                            match tokio::time::timeout(ANSWER, sock.send(frame)).await {
-                                Ok(sent) => sent?,
-                                Err(_) => return Ok(()),
-                            }
-                            if presence.ping(now) {
-                                sock.send(Message::Text(r#"{"type":"ping"}"#.into())).await?;
-                            }
+                            sock.send(Message::Binary(encode_frame(*id, *seq, packet).into())).await?;
                         }
                     }
                 }
@@ -840,32 +765,9 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_that_stops_answering_is_gone() {
-        let t = Instant::now();
-        let s = |n| t + Duration::from_secs(n);
-        let mut p = Presence {
-            acks: true,
-            last_ping: t,
-            waiting: false,
-        };
-        assert!(!p.ping(s(1)));
-        assert!(p.ping(s(2)));
-        assert!(!p.ping(s(5)), "one at a time");
-        assert!(!p.gone(s(12)));
-        assert!(p.gone(s(13)));
-        p.waiting = false;
-        assert!(!p.gone(s(3600)), "answered, then silence on the air");
-        // Pages that never said they answer are left alone.
-        p.acks = false;
-        assert!(!p.ping(s(4000)));
-        p.waiting = true;
-        assert!(!p.gone(s(4000)));
-    }
-
-    #[test]
-    fn frames_carry_time_id_and_sequence() {
-        let f = encode_frame(7, 42, Duration::from_millis(5_130), &[9, 8, 7]);
-        assert_eq!(&f[..4], &[2, 1, 2, 0], "kind, then 513 in 24 bits");
+    fn frames_carry_id_and_sequence() {
+        let f = encode_frame(7, 42, &[9, 8, 7]);
+        assert_eq!(&f[..4], &[2, 0, 0, 0]);
         assert_eq!(u32::from_le_bytes(f[4..8].try_into().unwrap()), 7);
         assert_eq!(u32::from_le_bytes(f[8..12].try_into().unwrap()), 42);
         assert_eq!(&f[12..], &[9, 8, 7]);
