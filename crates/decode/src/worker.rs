@@ -1,11 +1,12 @@
 //! Works through the queue of recordings.
 
+use crate::lines::{self, Track};
 use crate::modem::Programs;
 use crate::session::{self, Sessions};
-use crate::{Found, Sounds, VERSION, decode, sounds};
+use crate::{Found, Sounds, VERSION, data_sounds, decode, sounds};
 use scanner_core::clock::now_ns;
 use scanner_store::Index;
-use scanner_store::data::{Job, NewData, Part, picture_path};
+use scanner_store::data::{Data, Job, NewData, Part, picture_path};
 use scanner_store::index::IndexError;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,14 +134,23 @@ fn read_session(
     stats: &mut Stats,
 ) -> Result<(), IndexError> {
     let started = Instant::now();
+    let rest = read_pictures(o, ix, parts, stats)?;
     // Which kind it is was found when each part was looked through; cheaper
     // to find again than to keep.
-    let is_vara = parts.iter().any(|p| {
-        scanner_store::wav::read(&o.dir.join(&p.job.wav_path))
-            .is_ok_and(|(rate, x)| crate::ofdm::is_vara(&x, rate))
-    });
-    let r = std::panic::catch_unwind(|| session::decode(&o.dir, parts, is_vara, &o.programs, stop))
-        .unwrap_or_else(|_| Err("the decoder broke on it".into()));
+    let like: Vec<Sounds> = rest
+        .iter()
+        .map(|p| {
+            scanner_store::wav::read(&o.dir.join(&p.job.wav_path))
+                .map_or(Sounds::Other, |(rate, x)| data_sounds(&x, rate))
+        })
+        .collect();
+    let is_vara = like.contains(&Sounds::Vara);
+    let r = if like.iter().all(|l| *l == Sounds::Other) {
+        Ok(Sessions::default())
+    } else {
+        std::panic::catch_unwind(|| session::decode(&o.dir, &rest, is_vara, &o.programs, stop))
+            .unwrap_or_else(|_| Err("the decoder broke on it".into()))
+    };
     if stop.load(Ordering::Relaxed) && r.is_err() {
         // Taken up again next time.
         return Ok(());
@@ -209,6 +219,89 @@ fn read_session(
     Ok(())
 }
 
+/// Read the pictures in a session's recordings joined together, in place of
+/// the parts of them that were found in single ones. Returns the recordings
+/// without a picture.
+fn read_pictures(
+    o: &Options,
+    ix: &Index,
+    parts: &[Part],
+    stats: &mut Stats,
+) -> Result<Vec<Part>, IndexError> {
+    let all = ix.with_neighbours(parts)?;
+    let ids: Vec<i64> = all.iter().map(|p| p.job.recording).collect();
+    let mut old = ix.pictures_of(&ids)?;
+    let base = all[0].job.start_ns;
+    let secs = |ns: i64| (ns - base) as f64 / 1e9;
+    let lines = |d: &serde_json::Value| d["lines"].as_u64().unwrap_or(0);
+    let whole: Vec<(f64, f64)> = old
+        .iter()
+        .filter(|d| lines(&d.detail) >= d.detail["height"].as_u64().unwrap_or(0))
+        .map(|d| (secs(d.start_ns), secs(d.end_ns)))
+        .collect();
+    let found = std::panic::catch_unwind(|| {
+        let tracks = all.iter().filter_map(|p| {
+            // One whose audio is gone leaves a gap.
+            let (rate, x) = scanner_store::wav::read(&o.dir.join(&p.job.wav_path)).ok()?;
+            Track::new(secs(p.job.start_ns), &x, rate)
+        });
+        lines::pictures(tracks.collect(), &whole)
+    })
+    .unwrap_or_default();
+    for f in found {
+        let at = |s: f64| base + (s * 1e9) as i64;
+        let (start_ns, end_ns) = (at(f.start), at(f.end));
+        let over = |d: &Data| d.start_ns < end_ns && start_ns < d.end_ns;
+        if old
+            .iter()
+            .any(|d| over(d) && lines(&d.detail) >= lines(&f.detail))
+        {
+            continue;
+        }
+        let Some(png) = &f.picture else { continue };
+        let first = all
+            .iter()
+            .find(|p| p.job.end_ns > start_ns)
+            .unwrap_or(&all[0]);
+        let taken = |rel: &String| old.iter().any(|d| d.file_path.as_ref() == Some(rel));
+        let rel = (0..)
+            .map(|n| picture_path(&first.job.wav_path, n))
+            .find(|rel| !taken(rel))
+            .unwrap_or_default();
+        if let Err(e) = write(&o.dir.join(&rel), png) {
+            eprintln!("writing {rel}: {e}");
+            stats.failed += 1;
+            continue;
+        }
+        let new = NewData {
+            kind: f.kind,
+            mode: Some(&f.mode),
+            start_ns,
+            end_ns,
+            text: None,
+            detail: f.detail.clone(),
+            file: Some((&rel, png.len() as u64)),
+        };
+        let gone: Vec<i64> = old.iter().filter(|d| over(d)).map(|d| d.id).collect();
+        for file in ix.replace_pictures(&gone, first.job.recording, &new, now_ns())? {
+            let _ = std::fs::remove_file(o.dir.join(file));
+        }
+        old = ix.pictures_of(&ids)?;
+        stats.found += 1;
+        eprintln!(
+            "{:.4} MHz: {} from {} of its lines, in {rel}",
+            first.job.freq_hz / 1e6,
+            f.mode,
+            lines(&f.detail)
+        );
+    }
+    let free = |p: &&Part| {
+        !old.iter()
+            .any(|d| d.start_ns < p.job.end_ns && p.job.start_ns < d.end_ns)
+    };
+    Ok(parts.iter().filter(free).cloned().collect())
+}
+
 /// Wait, unless stopped; says whether it was.
 fn pause(t: Duration, stop: &AtomicBool) -> bool {
     let end = Instant::now() + t;
@@ -275,7 +368,7 @@ fn look(o: &Options, ix: &Index, job: &Job) -> Result<Result<Vec<Found>, String>
         let _ = std::fs::remove_file(dir.join(old));
     }
     let hold = match like {
-        Sounds::Vara => true,
+        Sounds::Vara | Sounds::Picture => true,
         // Packet radio is as steady, and the scanner read it already.
         Sounds::Data { lasting } if lasting || o.programs.modem73.is_some() => {
             !ix.has_packets(job.freq_hz, job.start_ns, job.end_ns)?
@@ -294,11 +387,7 @@ fn found_in(dir: &Path, job: &Job) -> Result<(Vec<Found>, Sounds), String> {
     // A decoder that breaks on one recording must not stop the others.
     std::panic::catch_unwind(|| {
         let found = decode(&samples, rate)?;
-        let like = if found.is_empty() {
-            sounds(&samples, rate)
-        } else {
-            Sounds::Other
-        };
+        let like = sounds(&samples, rate, &found);
         Ok((found, like))
     })
     .unwrap_or_else(|_| Err("the decoder broke on it".into()))
@@ -319,13 +408,17 @@ mod tests {
     use scanner_store::wav::WavWriter;
 
     fn record(dir: &Path, ix: &Index, start_ns: i64, samples: &[f32]) -> i64 {
+        record_on(145.5e6, dir, ix, start_ns, samples)
+    }
+
+    fn record_on(freq_hz: f64, dir: &Path, ix: &Index, start_ns: i64, samples: &[f32]) -> i64 {
         let rel = format!("2026/12/29/{start_ns}.wav");
         let mut w = WavWriter::create(&dir.join(&rel), 8000).unwrap();
         w.write(samples).unwrap();
         let (_, bytes) = w.finish(8000).unwrap();
         let id = ix
             .insert(&NewRow {
-                freq_hz: 145.5e6,
+                freq_hz,
                 channel: None,
                 origin: "grid",
                 mode: "nbfm",
@@ -393,6 +486,58 @@ mod tests {
         let s = run(&o, &stop).unwrap();
         assert_eq!((s.looked_at, s.found, s.failed), (1, 0, 1));
         let _ = gone;
+    }
+
+    #[test]
+    fn a_picture_in_several_recordings_replaces_its_parts() {
+        const S: i64 = 1_000_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        let start = 1_798_400_000 * S;
+        let x = crate::lines::tests::sent("Scottie 2");
+        // The first part is a picture cut short, and was a little off.
+        let ids = [(0, 25, 145.4975e6), (27, 60, 145.5e6)].map(|(from, to, hz)| {
+            let part = &x[from * 8000..to * 8000];
+            let id = record_on(hz, dir.path(), &ix, start + from as i64 * S, part);
+            ix.queue_decode(id, 1).unwrap();
+            id
+        });
+        let o = Options {
+            dir: dir.path().into(),
+            backfill: false,
+            once: true,
+            programs: Programs::default(),
+        };
+        run(&o, &AtomicBool::new(false)).unwrap();
+        let q = PacketQuery {
+            limit: 10,
+            ..Default::default()
+        };
+        let all = ix.data(&[], &q).unwrap();
+        assert_eq!(all.len(), 1, "{all:?}");
+        let d = &all[0];
+        assert_eq!((d.recording, d.kind.as_str()), (Some(ids[0]), "picture"));
+        assert_eq!(d.mode.as_deref(), Some("SSTV Scottie 2"));
+        assert!(d.end_ns > start + 59 * S);
+        let lines = d.detail["lines"].as_i64().unwrap();
+        assert!((200..210).contains(&lines), "{lines}");
+        // Only its own file is left.
+        let day = dir.path().join("2026/12/29");
+        let files = std::fs::read_dir(day).unwrap();
+        let pngs: Vec<_> = files
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|f| f.ends_with(".png"))
+            .collect();
+        assert_eq!(pngs.len(), 1);
+        assert!(d.file_path.as_ref().unwrap().ends_with(&pngs[0]));
+        // Looked through again, it is found again, once.
+        ix.queue_backfill(VERSION + 1, 1).unwrap();
+        let mut o = o;
+        o.backfill = true;
+        run(&o, &AtomicBool::new(false)).unwrap();
+        let again = ix.data(&[], &q).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].detail, d.detail);
     }
 
     #[test]

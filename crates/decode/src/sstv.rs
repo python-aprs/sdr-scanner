@@ -1,6 +1,7 @@
 //! SSTV pictures, with the `slowrx` library: PD 120/180/240, Robot
 //! 24/36/72, Scottie 1/2/DX and Martin 1/2. A picture starts with a code
-//! that names its mode; one whose start was missed isn't found.
+//! that names its mode; one whose start was missed, or that is in several
+//! recordings, is left to [`crate::lines`].
 
 use crate::Found;
 use crate::level::steadiness;
@@ -96,24 +97,25 @@ fn picture(image: &SstvImage, samples: &[f32], start: usize, rate: u32) -> Optio
             "height": image.height,
             "lines": lines,
         }),
-        picture: Some(png(image, lines)?),
+        picture: Some(png(&pixels(image, lines), image.width, image.height)?),
     })
 }
 
-/// `image` as a PNG file; lines from `lines` on, never received, are grey.
-fn png(image: &SstvImage, lines: u32) -> Option<Vec<u8>> {
+/// The pixels of `image`; lines from `lines` on, never received, are grey.
+fn pixels(image: &SstvImage, lines: u32) -> Vec<u8> {
     let known = (lines * image.width) as usize;
-    let rgb: Vec<u8> = image
-        .pixels
-        .iter()
-        .enumerate()
-        .flat_map(|(i, p)| if i < known { *p } else { [96; 3] })
-        .collect();
+    let rows = image.pixels.iter().enumerate();
+    rows.flat_map(|(i, p)| if i < known { *p } else { [96; 3] })
+        .collect()
+}
+
+/// A picture as a PNG file.
+pub(crate) fn png(rgb: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut e = png::Encoder::new(&mut out, image.width, image.height);
+    let mut e = png::Encoder::new(&mut out, width, height);
     e.set_color(png::ColorType::Rgb);
     e.set_depth(png::BitDepth::Eight);
-    e.write_header().ok()?.write_image_data(&rgb).ok()?;
+    e.write_header().ok()?.write_image_data(rgb).ok()?;
     Some(out)
 }
 

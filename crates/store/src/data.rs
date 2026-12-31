@@ -432,6 +432,39 @@ impl Index {
         Ok(all[lo..=hi].to_vec())
     }
 
+    /// The FM recordings of a session together with those at its time on the
+    /// next 2.5 kHz steps: a weak signal may be put on either. Oldest first.
+    pub fn with_neighbours(&self, parts: &[Part]) -> Result<Vec<Part>, IndexError> {
+        let mut all = parts.to_vec();
+        let (Some(first), Some(end)) = (parts.first(), parts.iter().map(|p| p.job.end_ns).max())
+        else {
+            return Ok(all);
+        };
+        let mut st = self.db.prepare_cached(
+            "SELECT id, wav_path, start_ns, end_ns, freq_hz, audio_rate, channel
+             FROM transmissions
+             WHERE status = 'complete' AND mode = 'nbfm' AND wav_path > ''
+               AND ABS(freq_hz - ?1) BETWEEN 500 AND 3000
+               AND start_ns BETWEEN ?2 AND ?3 AND end_ns > ?4",
+        )?;
+        let near = params![
+            first.job.freq_hz,
+            first.job.start_ns - SESSION_MAX_NS,
+            end + SESSION_GAP_NS,
+            first.job.start_ns - SESSION_GAP_NS
+        ];
+        for p in st.query_map(near, |r| {
+            Ok(Part {
+                job: job(r)?,
+                channel: r.get(6)?,
+            })
+        })? {
+            all.push(p?);
+        }
+        all.sort_by_key(|p| (p.job.start_ns, p.job.recording));
+        Ok(all)
+    }
+
     /// Set the state of a session's held or running recordings.
     fn set_held(&self, parts: &[Part], status: &str) -> Result<(), IndexError> {
         let mut st = self.db.prepare_cached(
@@ -494,6 +527,47 @@ impl Index {
             )?;
         }
         Ok(())
+    }
+
+    /// The pictures found in these recordings.
+    pub fn pictures_of(&self, recordings: &[i64]) -> Result<Vec<Data>, IndexError> {
+        let mut st = self.db.prepare_cached(
+            "SELECT * FROM data WHERE transmission_id = ?1 AND kind = 'picture' ORDER BY start_ns",
+        )?;
+        let mut all = Vec::new();
+        for id in recordings {
+            for d in st.query_map([id], data)? {
+                all.push(d?);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Store a picture read from several recordings, with the one it began
+    /// in, in place of the pictures `old`: parts of it. Returns their files,
+    /// which nothing refers to any more.
+    pub fn replace_pictures(
+        &self,
+        old: &[i64],
+        recording: i64,
+        new: &NewData,
+        now_ns: i64,
+    ) -> Result<Vec<String>, IndexError> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut files = Vec::new();
+        for id in old {
+            let file: Option<Option<String>> = tx
+                .query_row(
+                    "DELETE FROM data WHERE id = ?1 AND kind = 'picture' RETURNING file_path",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            files.extend(file.flatten().filter(|f| !f.is_empty()));
+        }
+        insert(&tx, recording, new, now_ns)?;
+        tx.commit()?;
+        Ok(files)
     }
 
     /// Whether the scanner decoded packets on a frequency in this time.

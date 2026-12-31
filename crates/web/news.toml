@@ -12,6 +12,13 @@
 # admin  true if visitors usually can't use it (optional)
 
 [[news]]
+date = "2026-12-31"
+title = "More slow-scan TV pictures"
+text = "Pictures from weak stations are now put together when the signal drops out on the way, and are found when their start wasn't heard. Missing lines stay grey, and the picture says how much of it was received. Pictures in the Wraase SC2 modes are read too."
+prs = [114]
+help = "pictures"
+
+[[news]]
 date = "2026-12-30"
 title = "No more pile-up after sleep"
 text = "Opening a laptop that slept while listening no longer plays every missed call at once. Live audio picks up at what is on the air now, and what you missed is under Recordings. After a network dropout, the calls on a channel play one after the other instead of on top of each other."

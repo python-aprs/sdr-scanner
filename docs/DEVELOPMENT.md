@@ -267,6 +267,14 @@ there, for when no new one waits, and `--once` ends when nothing does.
   code and draws the picture, kept as a PNG next to the recording's WAV. A
   picture cut short is kept if at least 15 % of it came. Pictures count
   towards the disk budget and go with their recording.
+- **Weak SSTV** (`crates/decode/src/lines.rs`): the squelch cuts a weak
+  picture into several recordings, and its start code may be lost. If a
+  recording has the even sync pulses of a picture's lines but no whole
+  picture was read, it is `held`. Once the frequency has been quiet for 30 s,
+  the lines are looked for in all the session's recordings on one time scale,
+  those on the next 2.5 kHz steps included. The spacing of the pulses tells
+  the mode. What comes out replaces the parts already stored. The ignored
+  test `real_recordings` draws the pictures in a folder of recordings.
 - **VARA FM and Modem73** (`crates/decode/src/session.rs`): a session is many
   short transmissions, so a recording that sounds like one is only marked
   `held`. Once its frequency has been quiet for 30 s, all the recordings
